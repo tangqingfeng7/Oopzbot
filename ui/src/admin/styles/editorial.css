@@ -1939,3 +1939,188 @@ body {
   line-height: 1.65;
   font-family: var(--font-sans);
 }
+
+/* ---------- Area Invite Drawer Trigger & Join Area Dialog ---------- */
+
+.ed-invite-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ed-invite-btn.has-pending {
+  border-color: rgba(255, 198, 92, 0.45);
+  background: rgba(255, 198, 92, 0.12);
+  color: #ffd584;
+}
+
+.ed-invite-btn.has-pending:hover {
+  border-color: rgba(255, 198, 92, 0.7);
+  background: rgba(255, 198, 92, 0.2);
+}
+
+.ed-invite-btn__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 18px;
+  block-size: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f5b942;
+  color: #161410;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.ed-invite-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--rule);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+dialog.ed-join-dialog {
+  padding: 0;
+  margin: auto;
+  inline-size: min(480px, calc(100vw - 32px));
+  max-inline-size: none;
+  border-radius: 20px;
+  border: 1px solid var(--rule-strong);
+  background: rgba(20, 22, 30, 0.9);
+  color: var(--ink);
+  backdrop-filter: blur(36px) saturate(180%);
+  -webkit-backdrop-filter: blur(36px) saturate(180%);
+  box-shadow: var(--specular), 0 28px 80px rgba(0, 0, 0, 0.58);
+  overflow: hidden;
+}
+
+dialog.ed-join-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.ed-join-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ed-join-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.ed-join-dialog__body {
+  display: grid;
+  gap: 14px;
+  padding: 18px 22px 20px;
+}
+
+.ed-join-dialog__err {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 69, 58, 0.35);
+  background: rgba(255, 69, 58, 0.12);
+  color: #ff8a80;
+  font-size: 12.5px;
+}
+
+.ed-join-dialog__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-block-start: 4px;
+}
+
+/* Top-layer entry & exit transitions for native modal dialogs */
+dialog.ed-icon-picker,
+dialog.ed-join-dialog {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.24s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.ed-icon-picker,
+  dialog.ed-join-dialog {
+    transform: translateY(14px) scale(0.95);
+  }
+}
+
+:is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing])) {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing])) {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@starting-style {
+  :is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing])) {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing])) {
+      transform: translateY(14px) scale(0.95);
+    }
+  }
+}
+
+dialog.ed-icon-picker::backdrop,
+dialog.ed-join-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(4, 6, 12, 0);
+  backdrop-filter: blur(0px);
+  -webkit-backdrop-filter: blur(0px);
+  transition-property: background-color, backdrop-filter, -webkit-backdrop-filter, display, overlay;
+  transition-duration: 0.24s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+}
+
+:is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing]))::backdrop {
+  background-color: rgba(4, 6, 12, 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+@starting-style {
+  :is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing]))::backdrop {
+    background-color: rgba(4, 6, 12, 0);
+    backdrop-filter: blur(0px);
+    -webkit-backdrop-filter: blur(0px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.ed-icon-picker,
+  dialog.ed-join-dialog,
+  dialog.ed-icon-picker::backdrop,
+  dialog.ed-join-dialog::backdrop {
+    transition-duration: 0.1s;
+  }
+}
+
+.ed-area-skeleton .ed-skel-line {
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.04));
+  background-size: 200% 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ed-area-skeleton .ed-skel-line {
+    animation: ed-shimmer 1.5s infinite linear;
+  }
+}
+

@@ -303,6 +303,58 @@ class AdminAreaInviteApiTest(unittest.TestCase):
         mark_processed.assert_awaited_once_with("kz0nlt", "rejected")
         sender.bot.areas.enter_area.assert_not_awaited()
 
+    def test_join_area_by_direct_id(self) -> None:
+        areas_svc = SimpleNamespace(
+            get_joined_areas=AsyncMock(
+                side_effect=[[], [SimpleNamespace(area_id="01M0TBKSY3PMC2ZZDF9CRJW3QG", name="新域")]]
+            ),
+            enter_area=AsyncMock(return_value=SimpleNamespace(ok=True, message="")),
+        )
+        sender = SimpleNamespace(bot=SimpleNamespace(areas=areas_svc))
+        response = self._request(
+            sender,
+            "POST",
+            "/admin/api/areas/join",
+            {"area": "01M0TBKSY3PMC2ZZDF9CRJW3QG"},
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["area"], "01M0TBKSY3PMC2ZZDF9CRJW3QG")
+        self.assertEqual(data["name"], "新域")
+        areas_svc.enter_area.assert_awaited_once_with(area="01M0TBKSY3PMC2ZZDF9CRJW3QG", recover=False)
+
+    def test_join_area_by_numeric_code_resolves_via_find(self) -> None:
+        transport = SimpleNamespace(
+            request_data=AsyncMock(return_value={"id": "01M0TBKSY3PMC2ZZDF9CRJW3QG", "name": "测试"})
+        )
+        areas_svc = SimpleNamespace(
+            get_joined_areas=AsyncMock(return_value=[]),
+            enter_area=AsyncMock(return_value=SimpleNamespace(ok=True, message="")),
+        )
+        sender = SimpleNamespace(bot=SimpleNamespace(areas=areas_svc, rest=SimpleNamespace(transport=transport)))
+        response = self._request(sender, "POST", "/admin/api/areas/join", {"area": "603840324"})
+        self.assertEqual(response.status_code, 200)
+        transport.request_data.assert_awaited_once_with(
+            "GET", "/client/v1/area/v1/find", params={"code": "603840324"}
+        )
+        areas_svc.enter_area.assert_awaited_once_with(area="01M0TBKSY3PMC2ZZDF9CRJW3QG", recover=False)
+        self.assertEqual(response.json()["name"], "测试")
+
+    def test_join_area_rejects_already_joined_and_invalid_input(self) -> None:
+        areas_svc = SimpleNamespace(
+            get_joined_areas=AsyncMock(return_value=[SimpleNamespace(area_id="01M0TBKSY3PMC2ZZDF9CRJW3QG", name="测试")]),
+            enter_area=AsyncMock(),
+        )
+        sender = SimpleNamespace(bot=SimpleNamespace(areas=areas_svc))
+
+        dup = self._request(sender, "POST", "/admin/api/areas/join", {"area": "01M0TBKSY3PMC2ZZDF9CRJW3QG"})
+        self.assertEqual(dup.status_code, 409)
+        areas_svc.enter_area.assert_not_awaited()
+
+        bad = self._request(sender, "POST", "/admin/api/areas/join", {"area": "bad id!!"})
+        self.assertEqual(bad.status_code, 400)
+
 
 class AreaInviteUiContractTest(unittest.TestCase):
     def test_area_admin_page_exposes_private_message_approval_flow(self) -> None:
@@ -311,6 +363,7 @@ class AreaInviteUiContractTest(unittest.TestCase):
         self.assertIn("/admin/api/area-invites", areas_page)
         self.assertIn("/admin/api/area-invites/accept", areas_page)
         self.assertIn("/admin/api/area-invites/reject", areas_page)
+        self.assertIn("/admin/api/areas/join", areas_page)
         self.assertIn("接受域邀请", areas_page)
         self.assertIn("拒绝域邀请", areas_page)
         self.assertIn("confirm(", areas_page)

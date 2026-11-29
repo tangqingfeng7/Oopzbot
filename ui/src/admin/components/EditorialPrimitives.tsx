@@ -1,8 +1,49 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useSpring } from "framer-motion";
 import { Check, ChevronDown, Search, X } from "lucide-react";
 import type { AreaItem, NavItem } from "../lib/api";
+
+/* ---------- Top-Layer Dialog Exit Helper ---------- */
+
+let _supportsDisplayTransition: boolean | undefined;
+
+function canTransitionDisplay(): boolean {
+  if (_supportsDisplayTransition !== undefined) return _supportsDisplayTransition;
+  if (typeof window === "undefined" || !window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
+    return false;
+  }
+  const probe = document.createElement("div");
+  probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = "none";
+  _supportsDisplayTransition = getComputedStyle(probe).display === "block";
+  probe.remove();
+  return _supportsDisplayTransition;
+}
+
+function supportsTopLayerExit(): boolean {
+  return typeof window !== "undefined" && Boolean(window.CSS?.supports?.("overlay", "auto")) && canTransitionDisplay();
+}
+
+export async function closeTopLayerDialog(dialog: HTMLDialogElement | null): Promise<void> {
+  if (!dialog || !dialog.open) return;
+  if (!supportsTopLayerExit()) {
+    if (dialog.hasAttribute("data-closing")) return;
+    dialog.setAttribute("data-closing", "");
+    const animations = dialog.getAnimations({ subtree: true });
+    if (animations.length > 0) {
+      await Promise.race([
+        Promise.allSettled(animations.map((a) => a.finished)),
+        new Promise((r) => window.setTimeout(r, 400)),
+      ]);
+    }
+    if (!dialog.hasAttribute("data-closing")) return;
+    dialog.removeAttribute("data-closing");
+  }
+  if (dialog.open) dialog.close();
+}
 
 /* ---------- Smooth Rolling Number ---------- */
 
@@ -572,6 +613,7 @@ export function AreaStrip({
   onReorder: (next: AreaItem[]) => void;
 }) {
   const dragIdRef = useRef<string | null>(null);
+  const pillLayoutId = `area-active-pill-${useId()}`;
 
   return (
     <div className="ed-area-strip" role="tablist">
@@ -583,7 +625,7 @@ export function AreaStrip({
         >
           {value === "__all__" && (
             <motion.span
-              layoutId="area-active-pill"
+              layoutId={pillLayoutId}
               className="ed-area-tab__pill"
               transition={{ type: "spring", stiffness: 460, damping: 34 }}
             />
@@ -622,7 +664,7 @@ export function AreaStrip({
           >
             {active && (
               <motion.span
-                layoutId="area-active-pill"
+                layoutId={pillLayoutId}
                 className="ed-area-tab__pill"
                 transition={{ type: "spring", stiffness: 460, damping: 34 }}
               />

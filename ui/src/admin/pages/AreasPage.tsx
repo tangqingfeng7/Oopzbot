@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { Mail, Plus, RefreshCw, X } from "lucide-react";
 import {
   AreaStrip,
+  closeTopLayerDialog,
   EdButton,
   EditorialSelect,
   SlideSheet,
@@ -9,33 +12,218 @@ import {
 import { apiReq, applyAreaOrder, saveAreaOrder, setPendingArticleTarget, type AreaItem } from "../lib/api";
 import { useApp } from "../lib/context";
 
+interface AreaConfigForm {
+  name: string;
+  default_channel: string;
+  auto_assign_role_id: string;
+  auto_assign_role_name: string;
+  welcome_message: string;
+  leave_message: string;
+  admin_uids: string;
+  plugins_enabled: string;
+  plugins_disabled: string;
+  use_announcement_style: string;
+  screen_share_role_ids: number[];
+}
+
+interface AreaDetailSnapshot {
+  roles: any[];
+  channels: any[];
+  voiceChannels: any[];
+  ac: AreaConfigForm;
+  ts: number;
+}
+
+const EMPTY_AC: AreaConfigForm = {
+  name: "",
+  default_channel: "",
+  auto_assign_role_id: "",
+  auto_assign_role_name: "",
+  welcome_message: "",
+  leave_message: "",
+  admin_uids: "",
+  plugins_enabled: "",
+  plugins_disabled: "",
+  use_announcement_style: "",
+  screen_share_role_ids: [],
+};
+
+const AREA_DETAIL_CACHE_TTL_MS = 30_000;
+let _cachedAreasList: AreaItem[] = [];
+let _cachedInvitesList: any[] = [];
+const _cachedAreaDetails = new Map<string, AreaDetailSnapshot>();
+
+function JoinAreaDialog({
+  open,
+  onClose,
+  onJoined,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onJoined: (areaId: string, message: string) => Promise<void> | void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open) {
+      dialog.removeAttribute("data-closing");
+      setInput("");
+      setErr("");
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      void closeTopLayerDialog(dialog);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const handleClose = () => {
+      dialog.removeAttribute("data-closing");
+      dialog.returnValue = "";
+      onClose();
+    };
+    const handleCancel = (e: Event) => {
+      e.preventDefault();
+      void closeTopLayerDialog(dialog);
+    };
+    dialog.addEventListener("close", handleClose);
+    dialog.addEventListener("cancel", handleCancel);
+
+    if ("closedBy" in HTMLDialogElement.prototype) {
+      return () => {
+        dialog.removeEventListener("close", handleClose);
+        dialog.removeEventListener("cancel", handleCancel);
+      };
+    }
+
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) void closeTopLayerDialog(dialog);
+      pressedOutside = false;
+    };
+    dialog.addEventListener("pointerdown", onDown);
+    dialog.addEventListener("pointerup", onUp);
+    return () => {
+      dialog.removeEventListener("close", handleClose);
+      dialog.removeEventListener("cancel", handleCancel);
+      dialog.removeEventListener("pointerdown", onDown);
+      dialog.removeEventListener("pointerup", onUp);
+    };
+  }, [onClose]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = input.trim();
+    if (!trimmed) {
+      setErr("请输入域 ID、数字域号或邀请链接");
+      return;
+    }
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await apiReq<{ ok: boolean; area: string; name?: string; message?: string }>(
+        "/admin/api/areas/join",
+        { method: "POST", body: JSON.stringify({ area: trimmed }) },
+      );
+      await closeTopLayerDialog(dialogRef.current);
+      await onJoined(res.area || "", res.message || "Bot 已加入该域");
+    } catch (error: any) {
+      setErr(error?.message || "加入域失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="ed-join-dialog"
+      aria-labelledby={titleId}
+      {...({ closedby: "any" } as Record<string, string>)}
+    >
+      <header className="ed-icon-picker__head">
+        <div className="ed-icon-picker__head-left">
+          <h1 id={titleId} className="ed-icon-picker__title">加入新域</h1>
+        </div>
+        <button
+          type="button"
+          className="ed-sheet__close"
+          onClick={() => void closeTopLayerDialog(dialogRef.current)}
+          aria-label="关闭"
+        >
+          <X size={15} />
+        </button>
+      </header>
+
+      <form className="ed-join-dialog__body" onSubmit={submit}>
+        <div className="ed-field">
+          <label className="ed-field__label" htmlFor={`${titleId}-input`}>域 ID / 数字域号 / 邀请链接</label>
+          <input
+            id={`${titleId}-input`}
+            autoFocus
+            className="ed-input"
+            value={input}
+            disabled={busy}
+            placeholder="例如：01M0TBKS...、603840324 或 https://oopz.cn/i/xxxx"
+            onChange={(e) => {
+              setInput(e.target.value);
+              if (err) setErr("");
+            }}
+          />
+        </div>
+        <div className="ed-mono-sub" style={{ marginTop: 0, lineHeight: 1.6 }}>
+          支持直接填 Oopz 内部域 ID、客户端显示的纯数字域号，或完整邀请链接；加入后会自动切换到该域。
+        </div>
+        {err && <div className="ed-join-dialog__err" role="alert">{err}</div>}
+        <div className="ed-join-dialog__foot">
+          <EdButton variant="ghost" disabled={busy} onClick={() => void closeTopLayerDialog(dialogRef.current)}>取消</EdButton>
+          <EdButton type="submit" variant="primary" disabled={busy || !input.trim()}>
+            {busy ? "加入中..." : "确认加入"}
+          </EdButton>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 export function AreasPage() {
   const { setStatus, toast, confirm, hasPlugin, navigate } = useApp();
   const showScreenShare = hasPlugin("screen-share");
+  const reduceMotion = useReducedMotion();
 
-  const [areas, setAreas] = useState<AreaItem[]>([]);
-  const [currentArea, setCurrentArea] = useState("");
-  const [invites, setInvites] = useState<any[]>([]);
-  const [roles, setRoles] = useState<any[]>([]);
-  const [channels, setChannels] = useState<any[]>([]);
-  const [voiceChannels, setVoiceChannels] = useState<any[]>([]);
+  const initialArea = _cachedAreasList[0]?.id || "";
+  const initialSnap = initialArea ? _cachedAreaDetails.get(initialArea) : undefined;
+
+  const [areas, setAreas] = useState<AreaItem[]>(_cachedAreasList);
+  const [currentArea, setCurrentArea] = useState(initialArea);
+  const [switchDir, setSwitchDir] = useState(1);
+  const [invites, setInvites] = useState<any[]>(_cachedInvitesList);
+  const [roles, setRoles] = useState<any[]>(initialSnap?.roles || []);
+  const [channels, setChannels] = useState<any[]>(initialSnap?.channels || []);
+  const [voiceChannels, setVoiceChannels] = useState<any[]>(initialSnap?.voiceChannels || []);
+  const [detailLoading, setDetailLoading] = useState(!initialSnap);
+  const detailSeqRef = useRef(0);
 
   // Area config state
-  const [ac, setAc] = useState({
-    name: "",
-    default_channel: "",
-    auto_assign_role_id: "",
-    auto_assign_role_name: "",
-    welcome_message: "",
-    leave_message: "",
-    admin_uids: "",
-    plugins_enabled: "",
-    plugins_disabled: "",
-    use_announcement_style: "",
-    screen_share_role_ids: [] as number[],
-  });
+  const [ac, setAc] = useState<AreaConfigForm>(initialSnap?.ac || EMPTY_AC);
 
   // Modals / sheets
+  const [invitesOpen, setInvitesOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [newCh, setNewCh] = useState({ name: "", type: "text", secret: false });
 
@@ -45,8 +233,22 @@ export function AreasPage() {
 
   const [dispatchInfo, setDispatchInfo] = useState<{ uid: string; name: string; from: string; to: string } | null>(null);
 
-  const loadAreaDetail = useCallback(async (areaId: string) => {
+  const loadAreaDetail = useCallback(async (areaId: string, opts?: { force?: boolean }) => {
     if (!areaId) return;
+    const seq = ++detailSeqRef.current;
+    const cached = !opts?.force ? _cachedAreaDetails.get(areaId) : undefined;
+    const warm = Boolean(cached && Date.now() - cached.ts < AREA_DETAIL_CACHE_TTL_MS);
+
+    if (cached && warm) {
+      setRoles(cached.roles);
+      setChannels(cached.channels);
+      setVoiceChannels(cached.voiceChannels);
+      setAc(cached.ac);
+      setDetailLoading(false);
+    } else {
+      setDetailLoading(true);
+    }
+
     try {
       const [metaRes, chRes, vcRes, cfgRes] = await Promise.all([
         apiReq<any>(`/admin/api/areas/${encodeURIComponent(areaId)}/meta`).catch(() => ({ roles: [] })),
@@ -54,12 +256,10 @@ export function AreasPage() {
         apiReq<any>(`/admin/api/voice-channels?area=${encodeURIComponent(areaId)}`).catch(() => ({ voice_channels: [] })),
         apiReq<any>(`/admin/api/area-configs/${encodeURIComponent(areaId)}`).catch(() => ({ config: {} })),
       ]);
-      setRoles(metaRes.roles || []);
-      setChannels(chRes.channels || []);
-      setVoiceChannels(vcRes.voice_channels || []);
+      if (seq !== detailSeqRef.current) return;
       const c = cfgRes.config || {};
       const ann = c.use_announcement_style;
-      setAc({
+      const nextAc: AreaConfigForm = {
         name: c.name || "",
         default_channel: c.default_channel || "",
         auto_assign_role_id: c.auto_assign_role_id || "",
@@ -71,26 +271,51 @@ export function AreasPage() {
         plugins_disabled: (c.plugins_disabled || []).join(", "),
         use_announcement_style: ann === true ? "true" : ann === false ? "false" : "",
         screen_share_role_ids: Array.isArray(c.screen_share_role_ids) ? c.screen_share_role_ids : [],
+      };
+      const nextRoles = metaRes.roles || [];
+      const nextChannels = chRes.channels || [];
+      const nextVoiceChannels = vcRes.voice_channels || [];
+      _cachedAreaDetails.set(areaId, {
+        roles: nextRoles,
+        channels: nextChannels,
+        voiceChannels: nextVoiceChannels,
+        ac: nextAc,
+        ts: Date.now(),
       });
+      setRoles(nextRoles);
+      setChannels(nextChannels);
+      setVoiceChannels(nextVoiceChannels);
+      setAc(nextAc);
     } catch (e: any) {
-      toast(e.message, "error");
+      if (seq === detailSeqRef.current) toast(e.message, "error");
+    } finally {
+      if (seq === detailSeqRef.current) setDetailLoading(false);
     }
   }, [toast]);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (preferredArea?: string) => {
     try {
       const [aRes, invRes] = await Promise.all([
         apiReq<any>("/admin/api/areas"),
         apiReq<any>("/admin/api/area-invites").catch(() => ({ invites: [] })),
       ]);
       const ordered = applyAreaOrder<AreaItem>(aRes.areas || []);
+      const nextInvites = invRes.invites || [];
+      _cachedAreasList = ordered;
+      _cachedInvitesList = nextInvites;
       setAreas(ordered);
-      setInvites(invRes.invites || []);
-      const nextArea = ordered.some((a) => a.id === currentArea) ? currentArea : (ordered[0]?.id || "");
-      setCurrentArea(nextArea);
-      if (nextArea) await loadAreaDetail(nextArea);
+      setInvites(nextInvites);
+      const target = preferredArea && ordered.some((a) => a.id === preferredArea)
+        ? preferredArea
+        : ordered.some((a) => a.id === currentArea)
+          ? currentArea
+          : (ordered[0]?.id || "");
+      setCurrentArea(target);
+      if (target) await loadAreaDetail(target, { force: true });
+      else setDetailLoading(false);
       setStatus("已同步", "success");
     } catch (e: any) {
+      setDetailLoading(false);
       toast(e.message, "error");
     }
   }, [currentArea, loadAreaDetail, setStatus, toast]);
@@ -223,7 +448,24 @@ export function AreasPage() {
           <h2 className="ed-chapter-bar__title">域管理</h2>
         </div>
         <div className="ed-chapter-bar__actions">
-          <EdButton size="sm" variant="ghost" onClick={loadAll}>刷新</EdButton>
+          <button
+            type="button"
+            className={`ed-btn ed-btn--sm ed-btn--ghost ed-invite-btn${invites.length > 0 ? " has-pending" : ""}`}
+            onClick={() => setInvitesOpen(true)}
+          >
+            <Mail size={14} aria-hidden="true" />
+            <span>域邀请</span>
+            {invites.length > 0 && <span className="ed-invite-btn__badge">{invites.length}</span>}
+          </button>
+          <button
+            type="button"
+            className="ed-btn ed-btn--sm ed-btn--primary ed-invite-btn"
+            onClick={() => setJoinOpen(true)}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span>加入域</span>
+          </button>
+          <EdButton size="sm" variant="ghost" onClick={() => loadAll()}>刷新</EdButton>
           <EdButton size="sm" variant="danger" disabled={!currentArea} onClick={leaveArea}>退出当前域</EdButton>
         </div>
       </div>
@@ -231,104 +473,60 @@ export function AreasPage() {
       <AreaStrip
         areas={areas}
         value={currentArea}
-        onChange={(id) => { setCurrentArea(id); loadAreaDetail(id); }}
-        onReorder={(next) => { setAreas(next); saveAreaOrder(next.map((a) => a.id)); }}
+        onChange={(id) => {
+          if (id === currentArea) return;
+          const oldIdx = areas.findIndex((a) => a.id === currentArea);
+          const newIdx = areas.findIndex((a) => a.id === id);
+          setSwitchDir(newIdx >= oldIdx ? 1 : -1);
+          setCurrentArea(id);
+          loadAreaDetail(id);
+        }}
+        onReorder={(next) => {
+          _cachedAreasList = next;
+          setAreas(next);
+          saveAreaOrder(next.map((a) => a.id));
+        }}
       />
 
-      <section className="ed-cell">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: invites.length > 0 ? 14 : 8 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <div className="ed-label"><span>域邀请</span></div>
-            <span className={`ed-tag ${invites.length > 0 ? "ed-tag--gold" : "ed-tag--muted"}`}>
-              {invites.length} 条待处理
-            </span>
-          </div>
-          <EdButton
-            size="sm"
-            variant="ghost"
-            onClick={async () => {
-              try {
-                const invRes = await apiReq<any>("/admin/api/area-invites");
-                setInvites(invRes.invites || []);
-                toast("邀请列表已刷新", "success");
-              } catch (e: any) {
-                toast(e.message || "刷新邀请失败", "error");
-              }
-            }}
-          >
-            刷新邀请
-          </EdButton>
-        </div>
-
-        {invites.length === 0 ? (
-          <div className="ed-empty" style={{ padding: "20px 12px" }}>
-            暂无待处理的私信域邀请
-          </div>
-        ) : (
-          <div style={{ display: "grid", gap: 10 }}>
-            {invites.map((inv) => (
-              <div
-                key={inv.code}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 16,
-                  flexWrap: "wrap",
-                  padding: 14,
-                  borderRadius: 14,
-                  border: "1px solid var(--rule)",
-                  background: "rgba(255,255,255,0.03)",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
-                  {inv.areaAvatar && (
-                    <img src={inv.areaAvatar} alt="" style={{ width: 44, height: 44, borderRadius: 12, objectFit: "cover", flexShrink: 0 }} />
-                  )}
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <span style={{ fontWeight: 600, fontSize: 15 }}>{inv.areaName || inv.area}</span>
-                      {inv.channelName && <span className="ed-tag">#{inv.channelName}</span>}
-                      {inv.reason && <span className="ed-tag ed-tag--err">{inv.reason}</span>}
-                    </div>
-                    <div style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--ink-faint)", marginTop: 3 }}>
-                      发送者：{inv.senderName || inv.senderId || "-"} · 邀请码：{inv.code}{inv.receivedAt ? ` · ${inv.receivedAt}` : ""}
-                    </div>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={currentArea || "__empty__"}
+          style={{ display: "grid", gap: 18 }}
+          initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: switchDir * 16 }}
+          animate={{ opacity: 1, x: 0 }}
+          exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: switchDir * -12 }}
+          transition={{ duration: reduceMotion ? 0.1 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+        >
+          {detailLoading ? (
+            <>
+              <section className="ed-cell ed-area-skeleton">
+                <div className="ed-skel-line" style={{ width: 96, height: 14, marginBottom: 20 }} />
+                <div className="ed-form-grid">
+                  {Array.from({ length: 6 }).map((_, idx) => (
+                    <div key={idx} className="ed-skel-line" style={{ height: 42, borderRadius: 12 }} />
+                  ))}
+                </div>
+              </section>
+              <div className="ed-grid ed-grid--2">
+                <section className="ed-cell ed-area-skeleton" style={{ minHeight: 200 }}>
+                  <div className="ed-skel-line" style={{ width: 88, height: 14, marginBottom: 16 }} />
+                  <div style={{ display: "grid", gap: 10 }}>
+                    <div className="ed-skel-line" style={{ height: 38, borderRadius: 10 }} />
+                    <div className="ed-skel-line" style={{ height: 38, borderRadius: 10 }} />
+                    <div className="ed-skel-line" style={{ height: 38, borderRadius: 10 }} />
                   </div>
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <EdButton
-                    size="sm"
-                    variant="primary"
-                    disabled={!inv.canAccept}
-                    onClick={async () => {
-                      if (!(await confirm("接受域邀请", `确认加入「${inv.areaName || inv.area}」？`, { danger: false, okText: "接受邀请" }))) return;
-                      await apiReq("/admin/api/area-invites/accept", { method: "POST", body: JSON.stringify({ code: inv.code }) });
-                      toast("已加入该域", "success");
-                      await loadAll();
-                    }}
-                  >
-                    {inv.joined ? "已加入" : "接受"}
-                  </EdButton>
-                  <EdButton
-                    size="sm"
-                    variant="danger"
-                    onClick={async () => {
-                      if (!(await confirm("拒绝域邀请", `确认拒绝「${inv.areaName || inv.area}」的邀请？`, { okText: "确认拒绝" }))) return;
-                      await apiReq("/admin/api/area-invites/reject", { method: "POST", body: JSON.stringify({ code: inv.code }) });
-                      toast("已拒绝该邀请", "info");
-                      await loadAll();
-                    }}
-                  >
-                    拒绝
-                  </EdButton>
-                </div>
+                </section>
+                <section className="ed-cell ed-area-skeleton" style={{ minHeight: 200 }}>
+                  <div className="ed-skel-line" style={{ width: 88, height: 14, marginBottom: 16 }} />
+                  <div style={{ display: "grid", gap: 10 }}>
+                    <div className="ed-skel-line" style={{ height: 52, borderRadius: 12 }} />
+                    <div className="ed-skel-line" style={{ height: 52, borderRadius: 12 }} />
+                  </div>
+                </section>
               </div>
-            ))}
-          </div>
-        )}
-      </section>
-
+            </>
+          ) : (
+            <>
       <section className="ed-cell">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
           <div className="ed-label"><span>域配置</span></div>
@@ -546,6 +744,10 @@ export function AreasPage() {
           )}
         </section>
       </div>
+            </>
+          )}
+        </motion.div>
+      </AnimatePresence>
 
       {/* Create Channel Sheet */}
       <SlideSheet
@@ -739,6 +941,115 @@ export function AreasPage() {
           </div>
         )}
       </SlideSheet>
+
+      <SlideSheet
+        open={invitesOpen}
+        title="域邀请收件箱"
+        onClose={() => setInvitesOpen(false)}
+        footer={
+          <>
+            <EdButton
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setInvitesOpen(false);
+                setJoinOpen(true);
+              }}
+            >
+              直接输入域 ID 加入
+            </EdButton>
+            <EdButton size="sm" variant="primary" onClick={() => setInvitesOpen(false)}>完成</EdButton>
+          </>
+        }
+      >
+        <div style={{ display: "grid", gap: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <span className={`ed-tag ${invites.length > 0 ? "ed-tag--gold" : "ed-tag--muted"}`}>
+              {invites.length} 条待处理
+            </span>
+            <EdButton
+              size="sm"
+              variant="ghost"
+              onClick={async () => {
+                try {
+                  const invRes = await apiReq<any>("/admin/api/area-invites");
+                  setInvites(invRes.invites || []);
+                  toast("邀请列表已刷新", "success");
+                } catch (e: any) {
+                  toast(e.message || "刷新邀请失败", "error");
+                }
+              }}
+            >
+              <RefreshCw size={13} style={{ marginRight: 5, verticalAlign: "-2px" }} aria-hidden="true" />
+              刷新邀请
+            </EdButton>
+          </div>
+
+          {invites.length === 0 ? (
+            <div className="ed-empty" style={{ padding: "44px 16px" }}>
+              暂无待处理的私信域邀请
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: 10 }}>
+              {invites.map((inv) => (
+                <div key={inv.code} className="ed-invite-card">
+                  <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+                    {inv.areaAvatar && (
+                      <img src={inv.areaAvatar} alt="" style={{ width: 42, height: 42, borderRadius: 11, objectFit: "cover", flexShrink: 0 }} />
+                    )}
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                        <span style={{ fontWeight: 600, fontSize: 14.5 }}>{inv.areaName || inv.area}</span>
+                        {inv.channelName && <span className="ed-tag">#{inv.channelName}</span>}
+                        {inv.reason && <span className="ed-tag ed-tag--err">{inv.reason}</span>}
+                      </div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--ink-faint)", marginTop: 4, wordBreak: "break-all" }}>
+                        发送者：{inv.senderName || inv.senderId || "-"} · 邀请码：{inv.code}{inv.receivedAt ? ` · ${inv.receivedAt}` : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                    <EdButton
+                      size="sm"
+                      variant="primary"
+                      disabled={!inv.canAccept}
+                      onClick={async () => {
+                        if (!(await confirm("接受域邀请", `确认加入「${inv.areaName || inv.area}」？`, { danger: false, okText: "接受邀请" }))) return;
+                        await apiReq("/admin/api/area-invites/accept", { method: "POST", body: JSON.stringify({ code: inv.code }) });
+                        toast("已加入该域", "success");
+                        await loadAll(inv.area);
+                      }}
+                    >
+                      {inv.joined ? "已加入" : "接受"}
+                    </EdButton>
+                    <EdButton
+                      size="sm"
+                      variant="danger"
+                      onClick={async () => {
+                        if (!(await confirm("拒绝域邀请", `确认拒绝「${inv.areaName || inv.area}」的邀请？`, { okText: "确认拒绝" }))) return;
+                        await apiReq("/admin/api/area-invites/reject", { method: "POST", body: JSON.stringify({ code: inv.code }) });
+                        toast("已拒绝该邀请", "info");
+                        await loadAll();
+                      }}
+                    >
+                      拒绝
+                    </EdButton>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </SlideSheet>
+
+      <JoinAreaDialog
+        open={joinOpen}
+        onClose={() => setJoinOpen(false)}
+        onJoined={async (areaId, message) => {
+          toast(message, "success");
+          await loadAll(areaId);
+        }}
+      />
     </div>
   );
 }
