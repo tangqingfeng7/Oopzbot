@@ -99,6 +99,7 @@ CONFIG_FIELD_SCHEMA: dict[str, dict[str, dict]] = {
         "login_password": {"type": "str", "max_len": 256, "sensitive": True, "default": ""},
         "default_area": {"type": "str", "max_len": 128, "default": ""},
         "default_channel": {"type": "str", "max_len": 128, "default": ""},
+        "use_announcement_style": {"type": "bool", "default": False},
         "proxy": {"type": "str", "max_len": 300, "default": ""},
         "agora_app_id": {"type": "str", "max_len": 128, "default": "358eebceadb94c2a9fd91ecd7b341602"},
         "agora_init_timeout": {"type": "int", "min": 10, "max": 7200, "default": 1800},

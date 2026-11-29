@@ -644,6 +644,48 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
                 cfg.WEB_PLAYER_CONFIG.clear()
                 cfg.WEB_PLAYER_CONFIG.update(copy.deepcopy(baseline))
 
+    def test_config_update_syncs_announcement_style_to_runtime_and_sdk(self) -> None:
+        import web.web_player_config as cfg
+        from app.infrastructure.gateways.sender_gateway import SenderGateway
+
+        baseline = copy.deepcopy(cfg.OOPZ_CONFIG)
+        fake_bot_config = SimpleNamespace(use_announcement_style=True)
+        fake_sender = SimpleNamespace(bot=SimpleNamespace(config=fake_bot_config))
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.py"
+            config_path.write_text(
+                'OOPZ_CONFIG = {\n'
+                '    "use_announcement_style": True,\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            try:
+                cfg.OOPZ_CONFIG["use_announcement_style"] = True
+                with (
+                    patch.object(self.module, "_admin_enabled", return_value=True),
+                    patch.object(self.module, "_is_admin_authorized", return_value=True),
+                    patch.object(cfg, "CONFIG_FILE_PATH", str(config_path)),
+                    patch("web.admin.config._get_sender", return_value=fake_sender),
+                ):
+                    response = self.client.post(
+                        "/admin/api/config",
+                        json={
+                            "updates": {"oopz": {"use_announcement_style": False}},
+                            "persist": True,
+                        },
+                    )
+
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                self.assertTrue(data["ok"])
+                self.assertFalse(cfg.OOPZ_CONFIG["use_announcement_style"])
+                self.assertFalse(fake_bot_config.use_announcement_style)
+                self.assertIn('"use_announcement_style": False', config_path.read_text(encoding="utf-8"))
+                self.assertEqual(SenderGateway._style_tags("area-unconfigured", None), [])
+            finally:
+                cfg.OOPZ_CONFIG.clear()
+                cfg.OOPZ_CONFIG.update(copy.deepcopy(baseline))
+
     def test_oopz_login_payload_falls_back_to_config_account(self) -> None:
         import web.web_player_config as cfg
         from web.admin.config import _parse_oopz_login_payload

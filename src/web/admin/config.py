@@ -48,6 +48,12 @@ def _playing_state_manager() -> PlayingStateManager:
     return getattr(_get_sender(), "playing_state", None) or PlayingStateManager(None)
 
 
+def _sync_sdk_announcement_style() -> None:
+    bot_config = getattr(getattr(_get_sender(), "bot", None), "config", None)
+    if bot_config is not None and hasattr(bot_config, "use_announcement_style"):
+        bot_config.use_announcement_style = bool(cfg.OOPZ_CONFIG.get("use_announcement_style", False))
+
+
 def _playing_state_snapshot(manager: PlayingStateManager) -> dict[str, Any]:
     return {**manager.snapshot(), "game_icons": game_icon_presets_payload()}
 
@@ -103,6 +109,8 @@ async def admin_update_config(request: Request):
         except Exception as e:
             logger.debug("Apply default music volume failed: %s", e)
     cfg.refresh_runtime_dependents(set(applied))
+    if "oopz" in applied and "use_announcement_style" in applied["oopz"]:
+        _sync_sdk_announcement_style()
     manager = _playing_state_manager()
     synced = True
     if "playing_state" in applied:
@@ -493,6 +501,7 @@ async def admin_reset_config_overrides():
         logger.debug("重置配置后刷新音乐平台失败: %s", exc)
         music_runtime = {"available": False, "error": str(exc)}
     cfg.refresh_runtime_dependents({"redis", "web_player"})
+    _sync_sdk_announcement_style()
     manager = _playing_state_manager()
     synced = await manager.apply_config(force=True)
     warning = "" if synced else manager.snapshot()["sync_summary"]

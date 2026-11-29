@@ -432,6 +432,7 @@ export function ConfigPage() {
 
         "oopz.default_area": get("oopz.default_area"),
         "oopz.default_channel": get("oopz.default_channel"),
+        "oopz.use_announcement_style": get("oopz.use_announcement_style"),
         "oopz.login_phone": get("oopz.login_phone"),
         "oopz.agora_app_id": get("oopz.agora_app_id"),
         "oopz.agora_init_timeout": get("oopz.agora_init_timeout"),
@@ -563,6 +564,7 @@ export function ConfigPage() {
       oopz: {
         default_area: str("oopz.default_area"),
         default_channel: str("oopz.default_channel"),
+        use_announcement_style: !!vals["oopz.use_announcement_style"],
         login_phone: str("oopz.login_phone"),
         login_password: oopzPwd,
         agora_app_id: str("oopz.agora_app_id"),
@@ -958,6 +960,19 @@ export function ConfigPage() {
                   <section className="ed-cell">
                     <div className="ed-label" style={{ marginBottom: 18 }}>
                       <span>机器人行为</span>
+                    </div>
+                    <div className="ed-switch-row" style={{ marginBottom: 14 }}>
+                      <span className="ed-field__label ed-label-inline">
+                        <span>全局默认使用公告样式</span>
+                        <HelpTip
+                          label="全局默认使用公告样式"
+                          text="开启后 Bot 消息默认带公告样式（IMPORTANT），单域可在「域管理 → 域配置 → 公告样式」单独覆盖；Bot 无公告权限时建议保持关闭。"
+                        />
+                      </span>
+                      <ToggleSwitch
+                        checked={!!vals["oopz.use_announcement_style"]}
+                        onChange={(v) => setField("oopz.use_announcement_style", v)}
+                      />
                     </div>
                     <div className="ed-form-grid">
                       <div className="ed-field" style={{ alignSelf: "end" }}>
