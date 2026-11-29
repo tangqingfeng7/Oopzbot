@@ -991,18 +991,10 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
     def test_members_endpoint_caches_area_meta_and_local_keyword_search(self) -> None:
         from web.admin.members import _members as members_mod
 
-        fake_page = SimpleNamespace(
-            members=[
-                SimpleNamespace(
-                    uid="u1", online=1, role=10, role_sort=1, playing_state="", display_type=0,
-                ),
-                SimpleNamespace(
-                    uid="u2", online=0, role=10, role_sort=1, playing_state="", display_type=0,
-                ),
-            ],
-            total_count=2,
-            role_count=[SimpleNamespace(role=10, count=1)],
-        )
+        members = [
+            SimpleNamespace(uid="u1", online=1, role=10, role_sort=1, playing_state="", display_type=0),
+            SimpleNamespace(uid="u2", online=0, role=10, role_sort=1, playing_state="", display_type=0),
+        ]
         fake_area_info = SimpleNamespace(
             home_page_channel_id="ch-1",
             role_list=[SimpleNamespace(role_id=10, name="域主", sort=100, type=1)],
@@ -1011,12 +1003,12 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(uid="u1", name="Nami", avatar="", pid="1001"),
             SimpleNamespace(uid="u2", name="Bot", avatar="", pid="1002"),
         ]
-        get_area_members = AsyncMock(return_value=fake_page)
+        get_all_members = AsyncMock(return_value=members)
         get_area_info = AsyncMock(return_value=fake_area_info)
         get_person_infos_batch = AsyncMock(return_value=fake_persons)
         fake_sender = SimpleNamespace(
             bot=SimpleNamespace(
-                areas=SimpleNamespace(get_area_members=get_area_members, get_area_info=get_area_info),
+                areas=SimpleNamespace(get_all_area_members=get_all_members, get_area_info=get_area_info),
                 person=SimpleNamespace(get_person_infos_batch=get_person_infos_batch),
             ),
         )
@@ -1032,7 +1024,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             r1 = self.client.get("/admin/api/members?area=area-fast&offset=0&limit=20")
             self.assertEqual(r1.status_code, 200)
             self.assertEqual(r1.json()["members"][0]["roleName"], "域主")
-            self.assertEqual(get_area_members.await_count, 1)
+            self.assertEqual(get_all_members.await_count, 1)
             self.assertEqual(get_area_info.await_count, 1)
 
             # 关键词搜索直接命中完整单域缓存，不再回源
@@ -1040,14 +1032,116 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r2.status_code, 200)
             self.assertEqual(len(r2.json()["members"]), 1)
             self.assertEqual(r2.json()["members"][0]["uid"], "u1")
-            self.assertEqual(get_area_members.await_count, 1)
+            self.assertEqual(get_all_members.await_count, 1)
+            self.assertEqual(get_person_infos_batch.await_count, 1)
             self.assertEqual(get_area_info.await_count, 1)
 
             # 强制刷新时角色元数据仍命中 _area_meta_cache，无需重复拉 /area/v3/info
             r3 = self.client.get("/admin/api/members?area=area-fast&offset=0&limit=20&refresh=1")
             self.assertEqual(r3.status_code, 200)
-            self.assertEqual(get_area_members.await_count, 2)
+            self.assertEqual(get_all_members.await_count, 2)
             self.assertEqual(get_area_info.await_count, 1)
+
+    def test_members_list_sorts_online_first_across_all_and_single_area(self) -> None:
+        from unittest.mock import AsyncMock
+
+        from web.admin.members import _members as members_mod
+
+        area_a_page = SimpleNamespace(
+            members=[
+                SimpleNamespace(uid="u_off_hi", online=0, role=1, role_sort=10, playing_state="", display_type=""),
+                SimpleNamespace(uid="u_on_a", online=1, role=0, role_sort=0, playing_state="", display_type=""),
+            ],
+            total_count=2,
+            role_count=[],
+        )
+        area_b_page = SimpleNamespace(
+            members=[
+                SimpleNamespace(uid="u_on_b_play", online=1, role=0, role_sort=0, playing_state="绝区零", display_type="GAME"),
+                SimpleNamespace(uid="u_off_lo", online=0, role=0, role_sort=0, playing_state="", display_type=""),
+            ],
+            total_count=2,
+            role_count=[],
+        )
+
+        async def _fake_get_members(area: str, **_kwargs):
+            return area_a_page if area == "a1" else area_b_page
+
+        fake_persons = [
+            SimpleNamespace(uid="u_off_hi", name="OfflineHigh", avatar="", pid="1"),
+            SimpleNamespace(uid="u_on_a", name="OnlineA", avatar="", pid="2"),
+            SimpleNamespace(uid="u_on_b_play", name="OnlineBPlay", avatar="", pid="3"),
+            SimpleNamespace(uid="u_off_lo", name="OfflineLow", avatar="", pid="4"),
+        ]
+        fake_sender = SimpleNamespace(
+            bot=SimpleNamespace(
+                areas=SimpleNamespace(
+                    get_joined_areas=AsyncMock(return_value=[
+                        SimpleNamespace(area_id="a1", name="域A", code="", avatar=""),
+                        SimpleNamespace(area_id="a2", name="域B", code="", avatar=""),
+                    ]),
+                    get_area_members=AsyncMock(side_effect=_fake_get_members),
+                    get_all_area_members=AsyncMock(return_value=area_a_page.members),
+                    get_area_info=AsyncMock(return_value=SimpleNamespace(home_page_channel_id="", role_list=[])),
+                ),
+                person=SimpleNamespace(get_person_infos_batch=AsyncMock(return_value=fake_persons)),
+            ),
+        )
+
+        members_mod._areas_cache.invalidate()
+        members_mod._area_meta_cache.invalidate()
+        members_mod._members_resp_cache.invalidate()
+        with (
+            patch.object(self.module, "_admin_enabled", return_value=True),
+            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(members_mod, "_get_sender", return_value=fake_sender),
+            patch.object(members_mod, "get_resolver", return_value=SimpleNamespace(user_cached=lambda *_a, **_kw: "")),
+        ):
+            r_all = self.client.get("/admin/api/members?area=__all__&offset=0&limit=50&refresh=1")
+            self.assertEqual(r_all.status_code, 200)
+            uids_all = [m["uid"] for m in r_all.json()["members"]]
+            self.assertEqual(uids_all, ["u_on_b_play", "u_on_a", "u_off_hi", "u_off_lo"])
+
+            r_single = self.client.get("/admin/api/members?area=a1&offset=0&limit=20&refresh=1")
+            self.assertEqual(r_single.status_code, 200)
+            uids_single = [m["uid"] for m in r_single.json()["members"]]
+            self.assertEqual(uids_single, ["u_on_a", "u_off_hi"])
+
+    def test_single_area_sorts_before_pagination_and_reuses_roster(self) -> None:
+        from web.admin.members import _members as members_mod
+
+        members = [
+            SimpleNamespace(uid=f"user{i}", online=int(i == 20), role=0, role_sort=0, playing_state="", display_type="")
+            for i in range(21)
+        ]
+        roster = AsyncMock(return_value=members)
+        profiles = AsyncMock(return_value=[])
+        sender = SimpleNamespace(bot=SimpleNamespace(
+            areas=SimpleNamespace(get_all_area_members=roster),
+            person=SimpleNamespace(get_person_infos_batch=profiles),
+        ))
+        members_mod._members_resp_cache.invalidate()
+        with (
+            patch.object(self.module, "_admin_enabled", return_value=True),
+            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(members_mod, "_get_sender", return_value=sender),
+            patch.object(members_mod, "_area_role_names", new_callable=AsyncMock, return_value={}),
+            patch.object(members_mod, "get_resolver", return_value=SimpleNamespace(user_cached=lambda *_a, **_kw: "")),
+        ):
+            url = "/admin/api/members?area=paged-area&limit=20"
+            first = self.client.get(url).json()
+            self.assertEqual(first["total"], 21)
+            self.assertEqual(first["online"], 1)
+            self.assertEqual(first["members"][0]["uid"], "user20")
+            self.assertEqual(len(profiles.await_args_list[0].args[0]), 20)
+            second = self.client.get(url + "&offset=20").json()
+            self.assertEqual(len(second["members"]), 1)
+            profiles.assert_awaited_with(["user19"])
+            self.assertEqual({m["uid"] for m in first["members"] + second["members"]}, {m.uid for m in members})
+            found = self.client.get(url + "&keyword=user19").json()
+            self.assertEqual([m["uid"] for m in found["members"]], ["user19"])
+            roster.assert_awaited_once()
+            self.assertEqual(profiles.await_count, 2)
 
     def test_custom_admin_path_hides_default_admin_and_serves_custom_prefix(self) -> None:
         cfg_mod = self.module.cfg
