@@ -1,0 +1,1828 @@
+[
+  {
+    "game_id": 1,
+    "name": "Oopz",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240712/29fad7b9403111efb91a2a166568efb7.webp",
+    "aliases": [
+      "oopz",
+      "bot",
+      "机器人"
+    ]
+  },
+  {
+    "game_id": 35782,
+    "name": "原神",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/98aef0443be411ee8acff62041a2844f.webp",
+    "aliases": [
+      "genshin",
+      "yuanshen",
+      "ys"
+    ]
+  },
+  {
+    "game_id": 36669,
+    "name": "鸣潮",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230817/580fc42e3c9a11ee8acff62041a2844f.webp",
+    "aliases": [
+      "ww",
+      "wutheringwaves",
+      "mingchao",
+      "mc鸣潮"
+    ]
+  },
+  {
+    "game_id": 36572,
+    "name": "崩坏：星穹铁道",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/1ce9f7043c3811ee8acff62041a2844f.webp",
+    "aliases": [
+      "星铁",
+      "星穹铁道",
+      "崩铁",
+      "hsr"
+    ]
+  },
+  {
+    "game_id": 116,
+    "name": "绝区零",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240702/13426fb8384011ef9fbeceebbe0dec19.webp",
+    "aliases": [
+      "zzz",
+      "绝区零"
+    ]
+  },
+  {
+    "game_id": 111,
+    "name": "三角洲行动",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240926/76fcc6017bfa11ef8f5c621c57022005.webp",
+    "aliases": [
+      "三角洲",
+      "df",
+      "deltaforce"
+    ]
+  },
+  {
+    "game_id": 35582,
+    "name": "英雄联盟",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/0e75bbd03b5811ee8acff62041a2844f.webp",
+    "aliases": [
+      "lol",
+      "撸啊撸"
+    ]
+  },
+  {
+    "game_id": 35646,
+    "name": "无畏契约",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230821/e6a0b9513ff911ee85331a7096e1f60b.webp",
+    "aliases": [
+      "瓦",
+      "瓦罗兰特",
+      "valorant"
+    ]
+  },
+  {
+    "game_id": 81,
+    "name": "CS2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240223/a3ce6694d20b11ee84c886e6e4481295.webp",
+    "aliases": [
+      "cs2",
+      "csgo",
+      "反恐精英"
+    ]
+  },
+  {
+    "game_id": 36397,
+    "name": "Apex英雄",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/e5bef9613c2c11ee8acff62041a2844f.webp",
+    "aliases": [
+      "apex"
+    ]
+  },
+  {
+    "game_id": 35588,
+    "name": "绝地求生",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/aea0a3193b5811ee8acff62041a2844f.webp",
+    "aliases": [
+      "pubg",
+      "吃鸡端游"
+    ]
+  },
+  {
+    "game_id": 35944,
+    "name": "永劫无间",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/99b3df4e3c0911ee8acff62041a2844f.webp",
+    "aliases": [
+      "永劫",
+      "naraka"
+    ]
+  },
+  {
+    "game_id": 36785,
+    "name": "明日方舟",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260226/9f91769d12c311f1a2e4ae876a1d170c.webp",
+    "aliases": [
+      "方舟",
+      "arknights"
+    ]
+  },
+  {
+    "game_id": 36776,
+    "name": "明日方舟：终末地",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260127/711a6f5cfb2e11f0b83f96250cae6776.webp",
+    "aliases": [
+      "终末地",
+      "endfield"
+    ]
+  },
+  {
+    "game_id": 135,
+    "name": "黑神话：悟空",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240820/1050314e5ea111efb21dda9c414f007e.webp",
+    "aliases": [
+      "黑神话",
+      "黑神话悟空",
+      "悟空",
+      "wukong"
+    ]
+  },
+  {
+    "game_id": 99,
+    "name": "明末：渊虚之羽",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240515/2e9a0bd2128f11ef8a68cacfdcf3135c.webp",
+    "aliases": [
+      "明末",
+      "渊虚之羽",
+      "wuchang"
+    ]
+  },
+  {
+    "game_id": 79,
+    "name": "我的世界",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240207/d8f8c421c55e11eebc39deddfdd8ab79.webp",
+    "aliases": [
+      "mc",
+      "minecraft"
+    ]
+  },
+  {
+    "game_id": 35697,
+    "name": "泰拉瑞亚",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/98c448433bd711ee8acff62041a2844f.webp",
+    "aliases": [
+      "terraria",
+      "泰拉"
+    ]
+  },
+  {
+    "game_id": 36012,
+    "name": "饥荒联机版",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/46d9e8863c1211ee8acff62041a2844f.webp",
+    "aliases": [
+      "饥荒",
+      "dst"
+    ]
+  },
+  {
+    "game_id": 77,
+    "name": "幻兽帕鲁",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240125/d9137a1abb3011ee9e6d6ec572afd511.webp",
+    "aliases": [
+      "帕鲁",
+      "palworld"
+    ]
+  },
+  {
+    "game_id": 61,
+    "name": "猛兽派对",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/7cebe5d999ad11ee844d4a570f684859.webp",
+    "aliases": [
+      "动物派对",
+      "partyanimals"
+    ]
+  },
+  {
+    "game_id": 35563,
+    "name": "Dota 2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/bacf35d53b5111ee8acff62041a2844f.webp",
+    "aliases": [
+      "dota",
+      "dota2",
+      "刀塔"
+    ]
+  },
+  {
+    "game_id": 35900,
+    "name": "GTA V",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/3ff3a6b43c0511ee8acff62041a2844f.webp",
+    "aliases": [
+      "gta5",
+      "gtav",
+      "给他爱5"
+    ]
+  },
+  {
+    "game_id": 35576,
+    "name": "魔兽世界",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/ae3627623b5611ee8acff62041a2844f.webp",
+    "aliases": [
+      "wow",
+      "魔兽"
+    ]
+  },
+  {
+    "game_id": 35577,
+    "name": "炉石传说",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/ebb1aa743b5611ee8acff62041a2844f.webp",
+    "aliases": [
+      "炉石",
+      "hearthstone"
+    ]
+  },
+  {
+    "game_id": 35632,
+    "name": "最终幻想14",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/f5568a013b5c11ee8acff62041a2844f.webp",
+    "aliases": [
+      "ff14"
+    ]
+  },
+  {
+    "game_id": 35583,
+    "name": "彩虹六号：围攻",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/28bce1c03b5811ee8acff62041a2844f.webp",
+    "aliases": [
+      "彩六",
+      "r6",
+      "r6s"
+    ]
+  },
+  {
+    "game_id": 36390,
+    "name": "黎明杀机",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/75c2cdba3c2c11ee8acff62041a2844f.webp",
+    "aliases": [
+      "杀机",
+      "dbd"
+    ]
+  },
+  {
+    "game_id": 35598,
+    "name": "星际战甲",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/befe55ee3b5911ee8acff62041a2844f.webp",
+    "aliases": [
+      "warframe",
+      "仓鼠"
+    ]
+  },
+  {
+    "game_id": 35623,
+    "name": "战争雷霆",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/3632b0703b5c11ee8acff62041a2844f.webp",
+    "aliases": [
+      "战雷",
+      "warthunder"
+    ]
+  },
+  {
+    "game_id": 35578,
+    "name": "命运2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/fb332f8e3b5611ee8acff62041a2844f.webp",
+    "aliases": [
+      "destiny2"
+    ]
+  },
+  {
+    "game_id": 238,
+    "name": "怪物猎人：荒野",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250307/7e9d212ffb0711efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "怪猎荒野",
+      "mhwilds"
+    ]
+  },
+  {
+    "game_id": 35622,
+    "name": "怪物猎人：世界",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/27ee0e203b5c11ee8acff62041a2844f.webp",
+    "aliases": [
+      "怪猎世界",
+      "mhw"
+    ]
+  },
+  {
+    "game_id": 36725,
+    "name": "艾尔登法环：黑夜君临",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250818/5f2df6447c2611f0a5f34ada3caf37b2.webp",
+    "aliases": [
+      "黑夜君临",
+      "nightreign",
+      "老头环"
+    ]
+  },
+  {
+    "game_id": 185,
+    "name": "流放之路2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241230/14bc674ac68611efbcaa32f82830bb11.webp",
+    "aliases": [
+      "poe2"
+    ]
+  },
+  {
+    "game_id": 36758,
+    "name": "战地6",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20251022/410b84d5af2c11f0a5f34ada3caf37b2.webp",
+    "aliases": [
+      "bf6",
+      "battlefield6"
+    ]
+  },
+  {
+    "game_id": 35593,
+    "name": "穿越火线",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/25b13f313b5911ee8acff62041a2844f.webp",
+    "aliases": [
+      "cf"
+    ]
+  },
+  {
+    "game_id": 35606,
+    "name": "求生之路2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/82bb655e3b5a11ee8acff62041a2844f.webp",
+    "aliases": [
+      "l4d2",
+      "求生之路"
+    ]
+  },
+  {
+    "game_id": 35726,
+    "name": "雀魂麻将",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/8b8ae39a3bdc11ee8acff62041a2844f.webp",
+    "aliases": [
+      "雀魂"
+    ]
+  },
+  {
+    "game_id": 35772,
+    "name": "VRChat",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/f6ab15173be311ee8acff62041a2844f.webp",
+    "aliases": [
+      "vrchat",
+      "vrc"
+    ]
+  },
+  {
+    "game_id": 35868,
+    "name": "Roblox",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/15766d113c0111ee8acff62041a2844f.webp",
+    "aliases": [
+      "roblox",
+      "罗布乐思"
+    ]
+  },
+  {
+    "game_id": 36795,
+    "name": "杀戮尖塔2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260316/d866541120e911f1a2e4ae876a1d170c.webp",
+    "aliases": [
+      "尖塔2",
+      "sts2"
+    ]
+  },
+  {
+    "game_id": 36724,
+    "name": "边狱巴士公司",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230817/adb54c083c9d11ee8acff62041a2844f.webp",
+    "aliases": [
+      "边狱巴士",
+      "limbus"
+    ]
+  },
+  {
+    "game_id": 35830,
+    "name": "以撒的结合",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/115282463bfb11ee8acff62041a2844f.webp",
+    "aliases": [
+      "以撒",
+      "isaac"
+    ]
+  },
+  {
+    "game_id": 119,
+    "name": "逃离塔科夫",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240715/f87b2149428211efb91a2a166568efb7.webp",
+    "aliases": [
+      "塔科夫",
+      "eft",
+      "tarkov"
+    ]
+  },
+  {
+    "game_id": 133,
+    "name": "暗区突围：无限",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240813/329af24d594a11efb21dda9c414f007e.webp",
+    "aliases": [
+      "暗区突围",
+      "暗区"
+    ]
+  },
+  {
+    "game_id": 88,
+    "name": "Wallpaper Engine",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240329/0d26cfdfed9011ee98a57a78d36a697a.webp",
+    "aliases": [
+      "壁纸引擎",
+      "小红车",
+      "wallpaper"
+    ]
+  },
+  {
+    "game_id": 102,
+    "name": "尘白禁区",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240530/860d74b11e2d11ef8a68cacfdcf3135c.webp",
+    "aliases": [
+      "尘白",
+      "snowbreak"
+    ]
+  },
+  {
+    "game_id": 103,
+    "name": "燕云十六声",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240530/ba20de131e2d11ef8a68cacfdcf3135c.webp",
+    "aliases": [
+      "燕云"
+    ]
+  },
+  {
+    "game_id": 85,
+    "name": "绝地潜兵2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240308/306598d1dd1011ee86546ad27b748ce7.webp",
+    "aliases": [
+      "地狱潜兵2",
+      "helldivers2"
+    ]
+  },
+  {
+    "game_id": 158,
+    "name": "光·遇",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241025/b9460434929811efaa1d86e74838878b.webp",
+    "aliases": [
+      "光遇",
+      "sky"
+    ]
+  },
+  {
+    "game_id": 43,
+    "name": "蛋仔派对",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230823/49b69d5241ad11ee84da1ea80ee3b79a.webp",
+    "aliases": [
+      "蛋仔"
+    ]
+  },
+  {
+    "game_id": 21,
+    "name": "地下城与勇士",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230823/4aa31345419a11ee84da1ea80ee3b79a.webp",
+    "aliases": [
+      "dnf"
+    ]
+  },
+  {
+    "game_id": 59,
+    "name": "暗黑破坏神4",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/efde862a99aa11ee844d4a570f684859.webp",
+    "aliases": [
+      "暗黑4",
+      "diablo4"
+    ]
+  },
+  {
+    "game_id": 68,
+    "name": "使命召唤",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231225/a116f510a33c11ee844d4a570f684859.webp",
+    "aliases": [
+      "cod"
+    ]
+  },
+  {
+    "game_id": 141,
+    "name": "使命召唤：黑色行动6",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240906/d37d819b6c2f11efb21dda9c414f007e.webp",
+    "aliases": [
+      "cod21",
+      "bo6",
+      "黑色行动6"
+    ]
+  },
+  {
+    "game_id": 146,
+    "name": "穿越火线HD",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240920/e7a08b76771a11ef8f5c621c57022005.webp",
+    "aliases": [
+      "cfhd"
+    ]
+  },
+  {
+    "game_id": 150,
+    "name": "卡拉彼丘",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241009/7a7493ea860f11efaa1d86e74838878b.webp",
+    "aliases": [
+      "strinova"
+    ]
+  },
+  {
+    "game_id": 155,
+    "name": "和平精英",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250519/0b73266e348711f0855bcec0e66d30ab.webp",
+    "aliases": [
+      "吃鸡"
+    ]
+  },
+  {
+    "game_id": 57,
+    "name": "致命公司",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/03f3b373998c11ee844d4a570f684859.webp",
+    "aliases": [
+      "lethalcompany"
+    ]
+  },
+  {
+    "game_id": 72,
+    "name": "Among Us",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240119/09bc4eb2b69a11ee9c792e3469ae60c1.webp",
+    "aliases": [
+      "太空狼人杀",
+      "amongus"
+    ]
+  },
+  {
+    "game_id": 90,
+    "name": "内容警告",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240407/a84031e5f48c11ee98a57a78d36a697a.webp",
+    "aliases": [
+      "contentwarning"
+    ]
+  },
+  {
+    "game_id": 96,
+    "name": "女神异闻录3 Reload",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240511/b7ab3ed40f4311ef8a68cacfdcf3135c.webp",
+    "aliases": [
+      "p3r",
+      "女神异闻录3"
+    ]
+  },
+  {
+    "game_id": 100,
+    "name": "哈迪斯2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240520/67bc5e43165a11ef8a68cacfdcf3135c.webp",
+    "aliases": [
+      "hades2"
+    ]
+  },
+  {
+    "game_id": 101,
+    "name": "千恋万花",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240520/ca03c532168511ef8a68cacfdcf3135c.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 106,
+    "name": "对马岛之魂",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240606/faaeb86e23cb11ef98dc166a0866bbcf.webp",
+    "aliases": [
+      "对马岛"
+    ]
+  },
+  {
+    "game_id": 110,
+    "name": "链在一起",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240624/596a0377321111efbedb2ea50f0c5dad.webp",
+    "aliases": [
+      "chainedtogether"
+    ]
+  },
+  {
+    "game_id": 131,
+    "name": "解限机",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240806/6b10f43b53c711efb21dda9c414f007e.webp",
+    "aliases": [
+      "mechabreak"
+    ]
+  },
+  {
+    "game_id": 140,
+    "name": "Deadlock",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240906/822c65f06c2f11efb21dda9c414f007e.webp",
+    "aliases": [
+      "deadlock",
+      "死锁"
+    ]
+  },
+  {
+    "game_id": 151,
+    "name": "最终幻想16",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241009/a37ce81a860f11efaa1d86e74838878b.webp",
+    "aliases": [
+      "ff16"
+    ]
+  },
+  {
+    "game_id": 157,
+    "name": "暗喻幻想",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241014/7b52c54e89f711efaa1d86e74838878b.webp",
+    "aliases": [
+      "metaphor"
+    ]
+  },
+  {
+    "game_id": 11,
+    "name": "霍格沃茨之遗",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230823/520c68d5419611ee84da1ea80ee3b79a.webp",
+    "aliases": [
+      "霍格沃茨",
+      "hogwarts"
+    ]
+  },
+  {
+    "game_id": 53,
+    "name": "星空",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230921/7cfd0085584311ee8e44e6d118a2a452.webp",
+    "aliases": [
+      "starfield"
+    ]
+  },
+  {
+    "game_id": 34,
+    "name": "一梦江湖",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230823/caef7e2341a311ee84da1ea80ee3b79a.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 28,
+    "name": "新倩女幽魂",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230904/ba962f3f4af511ee8ef8d6bc87662fde.webp",
+    "aliases": [
+      "倩女幽魂"
+    ]
+  },
+  {
+    "game_id": 36,
+    "name": "笑傲江湖",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230823/4a099fb041a411ee84da1ea80ee3b79a.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 38,
+    "name": "完美世界",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230823/579d7c7e41ac11ee84da1ea80ee3b79a.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 39,
+    "name": "完美世界国际版",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230823/7a99bd9d41ac11ee84da1ea80ee3b79a.webp",
+    "aliases": [
+      "完美国际"
+    ]
+  },
+  {
+    "game_id": 40,
+    "name": "遗迹2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230823/8fb6793141ac11ee84da1ea80ee3b79a.webp",
+    "aliases": [
+      "remnant2"
+    ]
+  },
+  {
+    "game_id": 47,
+    "name": "漫威终极逆转",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230904/bf66631e4b0711ee8ef8d6bc87662fde.webp",
+    "aliases": [
+      "marvelsnap"
+    ]
+  },
+  {
+    "game_id": 50,
+    "name": "Labyrinthine",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230905/01a78ab54bc711eeb0531e90f2662fec.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 56,
+    "name": "Funcom",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230921/f726106a584411ee8e44e6d118a2a452.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 60,
+    "name": "堕落之主",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/592e79ae99ac11ee844d4a570f684859.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 63,
+    "name": "王权与自由",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/bc7e0d9a99ae11ee844d4a570f684859.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 64,
+    "name": "钢岚",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/ec25aed099b011ee844d4a570f684859.webp",
+    "aliases": [
+      "mecharashi"
+    ]
+  },
+  {
+    "game_id": 65,
+    "name": "浩劫前夕",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/7ee9d44299b111ee844d4a570f684859.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 67,
+    "name": "蛮荒志异",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/3de97dde99b311ee844d4a570f684859.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 69,
+    "name": "VTOL VR",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240119/290458aab69111ee9c792e3469ae60c1.webp",
+    "aliases": [
+      "vtolvr"
+    ]
+  },
+  {
+    "game_id": 74,
+    "name": "BONELAB",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240119/5aad39ebb69a11ee9c792e3469ae60c1.webp",
+    "aliases": [
+      "bonelab"
+    ]
+  },
+  {
+    "game_id": 76,
+    "name": "The Complex: Expedition",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240119/d0a1b16cb69a11ee9c792e3469ae60c1.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 84,
+    "name": "深岩银河",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240229/fad97217d6a611ee84c886e6e4481295.webp",
+    "aliases": [
+      "drg",
+      "deeprockgalactic"
+    ]
+  },
+  {
+    "game_id": 86,
+    "name": "为了吾王2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240327/b9d9d728ebf811ee98a57a78d36a697a.webp",
+    "aliases": [
+      "fortheking2"
+    ]
+  },
+  {
+    "game_id": 87,
+    "name": "射雕",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240329/ee6931afed8e11ee98a57a78d36a697a.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 89,
+    "name": "杯杯倒满",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240407/6c6110c6f48c11ee98a57a78d36a697a.webp",
+    "aliases": [
+      "feedthecups"
+    ]
+  },
+  {
+    "game_id": 93,
+    "name": "百慕大野兽",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240429/eef7c88105f211ef8a68cacfdcf3135c.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 94,
+    "name": "逃出生天",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240506/2842b4840b7b11ef8a68cacfdcf3135c.webp",
+    "aliases": [
+      "awayout"
+    ]
+  },
+  {
+    "game_id": 95,
+    "name": "非生物因素",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240508/a3e84d350ce211ef8a68cacfdcf3135c.webp",
+    "aliases": [
+      "abioticfactor"
+    ]
+  },
+  {
+    "game_id": 97,
+    "name": "EA SPORTS FC 24",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240511/25988f810f4811ef8a68cacfdcf3135c.webp",
+    "aliases": [
+      "fc24"
+    ]
+  },
+  {
+    "game_id": 104,
+    "name": "星之翼",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240603/a9199607215211ef88091e1b6470cb6c.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 105,
+    "name": "模拟农场22",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240604/80515bd9225211ef88091e1b6470cb6c.webp",
+    "aliases": [
+      "fs22"
+    ]
+  },
+  {
+    "game_id": 107,
+    "name": "僚机计划",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240606/2ada1db323cc11ef98dc166a0866bbcf.webp",
+    "aliases": [
+      "wingman"
+    ]
+  },
+  {
+    "game_id": 109,
+    "name": "Banana",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240611/d20f6c5327c211efba9266c32ed57096.webp",
+    "aliases": [
+      "banana"
+    ]
+  },
+  {
+    "game_id": 112,
+    "name": "eFootball 2024",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240624/021965a7321211efbedb2ea50f0c5dad.webp",
+    "aliases": [
+      "efootball"
+    ]
+  },
+  {
+    "game_id": 117,
+    "name": "第一后裔",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240702/0acfc410384b11ef9fbeceebbe0dec19.webp",
+    "aliases": [
+      "firstdescendant"
+    ]
+  },
+  {
+    "game_id": 118,
+    "name": "伊松佐河",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240704/2e047c4939cf11ef9fbeceebbe0dec19.webp",
+    "aliases": [
+      "isonzo"
+    ]
+  },
+  {
+    "game_id": 121,
+    "name": "魔法使之夜",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240715/98e26e22428311efb91a2a166568efb7.webp",
+    "aliases": [
+      "魔夜"
+    ]
+  },
+  {
+    "game_id": 124,
+    "name": "自杀小队",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240718/cb6336d344cd11efb95322e7c4cb7ee0.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 125,
+    "name": "使命召唤：战区手游",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240718/156abb5a44ce11efb95322e7c4cb7ee0.webp",
+    "aliases": [
+      "战区手游"
+    ]
+  },
+  {
+    "game_id": 126,
+    "name": "中国式网游",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240723/520c703348d711efb95322e7c4cb7ee0.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 127,
+    "name": "KARDS",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240723/96a8131648d711efb95322e7c4cb7ee0.webp",
+    "aliases": [
+      "kards"
+    ]
+  },
+  {
+    "game_id": 129,
+    "name": "失落城堡2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240729/5adbf94e4d7d11ef8681be188bdfd929.webp",
+    "aliases": [
+      "lostcastle"
+    ]
+  },
+  {
+    "game_id": 132,
+    "name": "纪元1800",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240808/4e44f070554c11efb21dda9c414f007e.webp",
+    "aliases": [
+      "anno1800"
+    ]
+  },
+  {
+    "game_id": 134,
+    "name": "极限国度",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240813/61469b59594a11efb21dda9c414f007e.webp",
+    "aliases": [
+      "ridersrepublic"
+    ]
+  },
+  {
+    "game_id": 143,
+    "name": "战锤40K：星际战士2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240910/ea3a12696f5011efb21dda9c414f007e.webp",
+    "aliases": [
+      "星际战士2",
+      "spacemarine2"
+    ]
+  },
+  {
+    "game_id": 144,
+    "name": "冰汽时代2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240920/6fcd587f771a11ef8f5c621c57022005.webp",
+    "aliases": [
+      "frostpunk2"
+    ]
+  },
+  {
+    "game_id": 145,
+    "name": "审判之逝",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240920/b748b8ce771a11ef8f5c621c57022005.webp",
+    "aliases": [
+      "lostjudgment"
+    ]
+  },
+  {
+    "game_id": 149,
+    "name": "超市模拟器",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241009/490e1ee7860f11efaa1d86e74838878b.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 154,
+    "name": "寂静岭2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241014/fd5a6cb289f611efaa1d86e74838878b.webp",
+    "aliases": [
+      "silenthill2"
+    ]
+  },
+  {
+    "game_id": 156,
+    "name": "界外狂潮",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241014/5ad8fcda89f711efaa1d86e74838878b.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 159,
+    "name": "9-nine-",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241025/eb1d71af929811efaa1d86e74838878b.webp",
+    "aliases": [
+      "9nine"
+    ]
+  },
+  {
+    "game_id": 161,
+    "name": "铁路浪漫",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241030/b84f6c9b969911efa510fa7f7b6d97e2.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 162,
+    "name": "骗子酒馆",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241030/da6a5cea969911efa510fa7f7b6d97e2.webp",
+    "aliases": [
+      "liarsbar"
+    ]
+  },
+  {
+    "game_id": 163,
+    "name": "咒语旅团",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241030/011bc1cd969a11efa510fa7f7b6d97e2.webp",
+    "aliases": [
+      "spellbrigade"
+    ]
+  },
+  {
+    "game_id": 164,
+    "name": "血战突击",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241104/7c02e9c39a8411efa510fa7f7b6d97e2.webp",
+    "aliases": [
+      "bloodstrike"
+    ]
+  },
+  {
+    "game_id": 165,
+    "name": "断箭",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241114/695b45aba23911efa510fa7f7b6d97e2.webp",
+    "aliases": [
+      "brokenarrow"
+    ]
+  },
+  {
+    "game_id": 166,
+    "name": "芙哇芙哇女仆咖啡厅",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241120/3c44771ca70911efa44932220e980c51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 167,
+    "name": "Arctico",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241120/75e879e7a70911efa44932220e980c51.webp",
+    "aliases": [
+      "arctico"
+    ]
+  },
+  {
+    "game_id": 168,
+    "name": "露玛岛",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241121/52a12c47a7ed11efa44932220e980c51.webp",
+    "aliases": [
+      "lumaisland"
+    ]
+  },
+  {
+    "game_id": 169,
+    "name": "黑暗逃生2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241121/9a255509a7ed11efa44932220e980c51.webp",
+    "aliases": [
+      "deceit2"
+    ]
+  },
+  {
+    "game_id": 170,
+    "name": "潜行者2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241121/cfe88904a7ed11efa44932220e980c51.webp",
+    "aliases": [
+      "stalker2"
+    ]
+  },
+  {
+    "game_id": 171,
+    "name": "魔法工艺",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241121/0e2da44ea7ee11efa44932220e980c51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 172,
+    "name": "ICBM: Escalation",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241204/42f938bbb21211ef9bd966c033ce9635.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 173,
+    "name": "终极钓鱼模拟器",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241209/f31ef7b3b5f411ef9bd966c033ce9635.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 174,
+    "name": "不祥之夜：回魂",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241209/26ffd655b5f511ef9bd966c033ce9635.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 176,
+    "name": "七龙珠 电光炸裂！ZERO",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241212/d29e0974b85711ef9bd966c033ce9635.webp",
+    "aliases": [
+      "龙珠zero"
+    ]
+  },
+  {
+    "game_id": 177,
+    "name": "极品飞车：宿敌",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241216/3ecf3ac1bb7811ef9bd966c033ce9635.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 178,
+    "name": "指环王：重返莫瑞亚",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241216/0ffb86d2bb7911ef9bd966c033ce9635.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 179,
+    "name": "无限暖暖",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241216/4cfdce02bb7c11ef9bd966c033ce9635.webp",
+    "aliases": [
+      "暖暖",
+      "infinitynikki"
+    ]
+  },
+  {
+    "game_id": 180,
+    "name": "漫威争锋",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241217/84090b9abc3c11ef9bd966c033ce9635.webp",
+    "aliases": [
+      "marvelrivals"
+    ]
+  },
+  {
+    "game_id": 181,
+    "name": "诛仙世界",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241223/ca6df4d7c10311efbcaa32f82830bb11.webp",
+    "aliases": [
+      "诛仙"
+    ]
+  },
+  {
+    "game_id": 182,
+    "name": "七龙珠 破界斗士",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241223/8bae43e9c10411efbcaa32f82830bb11.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 184,
+    "name": "米塔",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241227/1f1d7f32c43611efbcaa32f82830bb11.webp",
+    "aliases": [
+      "miside"
+    ]
+  },
+  {
+    "game_id": 187,
+    "name": "Synth Riders",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250117/5a9a12e4d4a311efbcaa32f82830bb11.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 219,
+    "name": "真·三国无双 起源",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250120/8d4fc629d70811efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "真三国无双起源"
+    ]
+  },
+  {
+    "game_id": 220,
+    "name": "奇异同伴：爱达之歌",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250124/89779634da1c11efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 224,
+    "name": "天使☆嚣嚣 RE-BOOT!",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250210/a1d5babee78411efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "天使嚣嚣"
+    ]
+  },
+  {
+    "game_id": 225,
+    "name": "白色相簿2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250210/cab6d1bae78411efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "白学",
+      "wa2"
+    ]
+  },
+  {
+    "game_id": 226,
+    "name": "漫威蜘蛛侠2",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250210/f259e978e78411efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "蜘蛛侠2"
+    ]
+  },
+  {
+    "game_id": 230,
+    "name": "Dark Hours",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250210/8f36ce85e78511efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 231,
+    "name": "命运石之门",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250221/9bd116fdf02611efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "石头门",
+      "steinsgate"
+    ]
+  },
+  {
+    "game_id": 233,
+    "name": "金垦小镇",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250221/16b1dd19f02711efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "dinkum"
+    ]
+  },
+  {
+    "game_id": 235,
+    "name": "宣誓",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250307/082e69d1fb0711efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "avowed"
+    ]
+  },
+  {
+    "game_id": 236,
+    "name": "风之旅人",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250307/2ca615a4fb0711efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "journey"
+    ]
+  },
+  {
+    "game_id": 239,
+    "name": "旅者之憩",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250307/a7ca02e7fb0711efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 240,
+    "name": "微软模拟飞行",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250307/daae6cdcfb0711efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "msfs"
+    ]
+  },
+  {
+    "game_id": 243,
+    "name": "双影奇境",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250311/86c879dffe5b11efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "splitfiction"
+    ]
+  },
+  {
+    "game_id": 244,
+    "name": "飙酷车神：轰鸣盛典",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250311/b11dd14cfe5b11efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 245,
+    "name": "R.E.P.O.",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250311/e82c2689fe5b11efb3dd624f9bc85e51.webp",
+    "aliases": [
+      "repo"
+    ]
+  },
+  {
+    "game_id": 246,
+    "name": "刺客信条：影",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250325/5d56ec44095b11f0b78b72de097cf8a4.webp",
+    "aliases": [
+      "acshadows"
+    ]
+  },
+  {
+    "game_id": 248,
+    "name": "刺客信条：枭雄",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250401/6be0c7c30ed911f0b78b72de097cf8a4.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 250,
+    "name": "Asurajang",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250401/21be5d910edb11f0b78b72de097cf8a4.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 251,
+    "name": "inZOI",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250401/6ba75ecd0ee211f0b78b72de097cf8a4.webp",
+    "aliases": [
+      "inzoi"
+    ]
+  },
+  {
+    "game_id": 253,
+    "name": "永恒寒冬",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250415/0fef3a4919cf11f0b78b72de097cf8a4.webp",
+    "aliases": [
+      "foreverwinter"
+    ]
+  },
+  {
+    "game_id": 255,
+    "name": "最后生还者 第二部",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250415/6950f7ec19cf11f0b78b72de097cf8a4.webp",
+    "aliases": [
+      "tlou2"
+    ]
+  },
+  {
+    "game_id": 257,
+    "name": "无限机兵",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250427/b27f6af3234111f09da72298e194317e.webp",
+    "aliases": [
+      "ailimit"
+    ]
+  },
+  {
+    "game_id": 259,
+    "name": "DJMAX Respect V",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250427/f6e14852234111f09da72298e194317e.webp",
+    "aliases": [
+      "djmax"
+    ]
+  },
+  {
+    "game_id": 261,
+    "name": "光与影：33号远征队",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250427/3f7b8f64234211f09da72298e194317e.webp",
+    "aliases": [
+      "33号远征队",
+      "expedition33"
+    ]
+  },
+  {
+    "game_id": 294,
+    "name": "ARC Raiders",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250506/39225ba32a2911f09da72298e194317e.webp",
+    "aliases": [
+      "arcraiders"
+    ]
+  },
+  {
+    "game_id": 300,
+    "name": "极限竞速8",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250514/83ea10e330b811f0855bcec0e66d30ab.webp",
+    "aliases": [
+      "forza8"
+    ]
+  },
+  {
+    "game_id": 320,
+    "name": "战锤40K：行商浪人",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250716/2df6d6a961ed11f0a5f34ada3caf37b2.webp",
+    "aliases": [
+      "行商浪人"
+    ]
+  },
+  {
+    "game_id": 35567,
+    "name": "地下城与勇士（DNF）",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/258cb5783b5511ee8acff62041a2844f.webp",
+    "aliases": [
+      "dnf经典"
+    ]
+  },
+  {
+    "game_id": 35573,
+    "name": "逃离塔科夫（经典）",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/22510f543b5611ee8acff62041a2844f.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 35634,
+    "name": "战舰世界",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230815/304040263b5d11ee8acff62041a2844f.webp",
+    "aliases": [
+      "wows"
+    ]
+  },
+  {
+    "game_id": 35881,
+    "name": "猎杀：对决",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230816/6464d4ee3c0211ee8acff62041a2844f.webp",
+    "aliases": [
+      "hunt"
+    ]
+  },
+  {
+    "game_id": 36714,
+    "name": "街头霸王6",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230817/2e3d43623c9d11ee8acff62041a2844f.webp",
+    "aliases": [
+      "街霸6",
+      "sf6"
+    ]
+  },
+  {
+    "game_id": 36718,
+    "name": "阴阳师",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230817/4c01de953c9d11ee8acff62041a2844f.webp",
+    "aliases": [
+      "yys"
+    ]
+  },
+  {
+    "game_id": 36763,
+    "name": "PEAK",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20251031/4bd53ebdb5ff11f0a5f34ada3caf37b2.webp",
+    "aliases": [
+      "peak"
+    ]
+  },
+  {
+    "game_id": 36790,
+    "name": "Deadlock（新版）",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260226/3c03a80012c511f1a2e4ae876a1d170c.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 36835,
+    "name": "Gamble With Your Friends",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260706/b65e8be778e611f18f9b9e6e9bc91bc8.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 36843,
+    "name": "雾影猎人",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260804/f4e0bb128fa811f1b72d96a342edc2d6.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 36866,
+    "name": "WARDOGS",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260904/f14c4be9a82211f18c9c2a15f22e9d7c.webp",
+    "aliases": [
+      "wardogs"
+    ]
+  },
+  {
+    "game_id": 42,
+    "name": "游戏 #42",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230823/292e63d941ad11ee84da1ea80ee3b79a.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 46,
+    "name": "游戏 #46",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230904/ba75271b4b0611ee8ef8d6bc87662fde.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 48,
+    "name": "游戏 #48",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230904/df9e27004b0711ee8ef8d6bc87662fde.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 49,
+    "name": "游戏 #49",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230904/fd268baf4b1111ee8ef8d6bc87662fde.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 51,
+    "name": "游戏 #51",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230905/60290a164bc711eeb0531e90f2662fec.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 52,
+    "name": "游戏 #52",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230905/9cf542994bc711eeb0531e90f2662fec.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 54,
+    "name": "游戏 #54",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230921/56299c46584411ee8e44e6d118a2a452.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 55,
+    "name": "游戏 #55",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230921/c5665d13584411ee8e44e6d118a2a452.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 58,
+    "name": "游戏 #58",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/7ebcad54998d11ee844d4a570f684859.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 62,
+    "name": "游戏 #62",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20231213/2f4ff61099ae11ee844d4a570f684859.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 70,
+    "name": "游戏 #70",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240119/df2fe0dfb69911ee9c792e3469ae60c1.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 71,
+    "name": "游戏 #71",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240119/fdef76d4b69911ee9c792e3469ae60c1.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 73,
+    "name": "游戏 #73",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240119/467cfb5bb69a11ee9c792e3469ae60c1.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 75,
+    "name": "游戏 #75",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240119/690becadb69a11ee9c792e3469ae60c1.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 78,
+    "name": "游戏 #78",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240206/c6aaabdec49411eebc39deddfdd8ab79.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 80,
+    "name": "游戏 #80",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240218/2cc7159ace5011eebc39deddfdd8ab79.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 82,
+    "name": "游戏 #82",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240226/5990af6fd44911ee84c886e6e4481295.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 92,
+    "name": "游戏 #92",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240423/368dfcd2011411ef98a57a78d36a697a.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 98,
+    "name": "游戏 #98",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240514/c37d28fd11a411ef8a68cacfdcf3135c.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 108,
+    "name": "游戏 #108",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240611/9fa17f8727c211efba9266c32ed57096.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 113,
+    "name": "游戏 #113",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240702/eba7d22f381711ef9fbeceebbe0dec19.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 114,
+    "name": "游戏 #114",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240702/35c2a627381811ef9fbeceebbe0dec19.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 115,
+    "name": "游戏 #115",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240702/9afe8a0f381811ef9fbeceebbe0dec19.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 120,
+    "name": "游戏 #120",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240715/74c4d658428311efb91a2a166568efb7.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 122,
+    "name": "游戏 #122",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240715/bb134020428311efb91a2a166568efb7.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 123,
+    "name": "游戏 #123",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240718/999f833e44cd11efb95322e7c4cb7ee0.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 128,
+    "name": "游戏 #128",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240729/366c994e4d7d11ef8681be188bdfd929.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 130,
+    "name": "游戏 #130",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240801/b5161d8e4fec11ef8681be188bdfd929.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 137,
+    "name": "游戏 #137",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240829/3f0de1ef65da11efb21dda9c414f007e.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 138,
+    "name": "游戏 #138",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240902/89284ec2690711efb21dda9c414f007e.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 139,
+    "name": "游戏 #139",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240902/aa502bee690711efb21dda9c414f007e.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 142,
+    "name": "游戏 #142",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20240910/beb8d7176f5011efb21dda9c414f007e.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 148,
+    "name": "游戏 #148",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241009/0c92c232860f11efaa1d86e74838878b.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 152,
+    "name": "游戏 #152",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241009/fe3761ee860f11efaa1d86e74838878b.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 153,
+    "name": "游戏 #153",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241014/d7c9c8e189f611efaa1d86e74838878b.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 160,
+    "name": "游戏 #160",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241028/99652fd794f711efb78d0eac992d93e8.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 175,
+    "name": "游戏 #175",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241211/0c731983b78611ef9bd966c033ce9635.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 183,
+    "name": "游戏 #183",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20241227/fe8027c5c43511efbcaa32f82830bb11.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 186,
+    "name": "游戏 #186",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250117/35f45b54d4a311efbcaa32f82830bb11.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 221,
+    "name": "游戏 #221",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250124/e323c9b6da1c11efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 222,
+    "name": "游戏 #222",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250210/10ba36f1e78411efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 223,
+    "name": "游戏 #223",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250210/6e03db35e78411efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 227,
+    "name": "游戏 #227",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250210/135b7dade78511efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 228,
+    "name": "游戏 #228",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250210/406a7a20e78511efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 229,
+    "name": "游戏 #229",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250210/6dff330ce78511efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 232,
+    "name": "游戏 #232",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250221/f41ca1f1f02611efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 234,
+    "name": "游戏 #234",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250226/bb17882ff40a11efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 237,
+    "name": "游戏 #237",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250307/48213ee0fb0711efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 241,
+    "name": "游戏 #241",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250307/0813b28cfb0811efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 242,
+    "name": "游戏 #242",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250307/40658bebfb0811efb3dd624f9bc85e51.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 247,
+    "name": "游戏 #247",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250325/91a6e766095b11f0b78b72de097cf8a4.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 249,
+    "name": "游戏 #249",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250401/bfdeb59f0ed911f0b78b72de097cf8a4.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 252,
+    "name": "游戏 #252",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250401/c20f78780ee211f0b78b72de097cf8a4.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 254,
+    "name": "游戏 #254",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250415/42e442f019cf11f0b78b72de097cf8a4.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 256,
+    "name": "游戏 #256",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250415/ef852b1319d011f0b78b72de097cf8a4.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 258,
+    "name": "游戏 #258",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250427/dd48a278234111f09da72298e194317e.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 260,
+    "name": "游戏 #260",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20250427/21207744234211f09da72298e194317e.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 316,
+    "name": "游戏 #316",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260422/229bd2153e4f11f1a2e4ae876a1d170c.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 36708,
+    "name": "游戏 #36708",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20230817/ee9a04583c9c11ee8acff62041a2844f.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 36770,
+    "name": "游戏 #36770",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260116/2d42ae76f2b111f0b83f96250cae6776.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 36788,
+    "name": "游戏 #36788",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260226/a33e4fcc12c411f1a2e4ae876a1d170c.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 36824,
+    "name": "游戏 #36824",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260604/ffd9da495fc811f18dc4d26ed3671717.webp",
+    "aliases": []
+  },
+  {
+    "game_id": 36869,
+    "name": "游戏 #36869",
+    "icon_url": "https://generalcdn.oopz.cn/game_icons/20260909/9a76cfc3ac3411f1b32406b5e4305fa3.webp",
+    "aliases": []
+  }
+]

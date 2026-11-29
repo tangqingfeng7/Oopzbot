@@ -596,6 +596,8 @@ class PlaybackMixin:
                 if stream_song is not None and stream_session is not None:
                     self._start_stream_task(stream_song, stream_session)
                     await self._preload_next_song_if_any(queue=queue)
+                elif not is_playing and queue is not None and record_song is None:
+                    self._notify_playing_state_stopped()
                 if notify_song is not None and notify_source != "autoplay":
                     text = await self._build_now_playing_text("自动播放", notify_song)
                     await self.sender.send_message(
@@ -655,6 +657,47 @@ class PlaybackMixin:
             return None
         return {str(name): str(value) for name, value in headers.items() if value is not None}
 
+    def _playing_state_manager(self) -> Any | None:
+        return getattr(getattr(self, "sender", None), "playing_state", None)
+
+    def _schedule_playing_state(self, coro: Any, *, name: str) -> None:
+        try:
+            self._create_task(coro, name=name)
+        except Exception:
+            coro.close()
+
+    def _notify_playing_state_started(self, song: dict) -> None:
+        manager = self._playing_state_manager()
+        if manager is not None:
+            self._schedule_playing_state(
+                manager.on_song_started(dict(song)),
+                name="playing-state-song-start",
+            )
+
+    def _notify_playing_state_paused(self) -> None:
+        manager = self._playing_state_manager()
+        if manager is not None:
+            self._schedule_playing_state(
+                manager.on_song_paused(),
+                name="playing-state-song-pause",
+            )
+
+    def _notify_playing_state_resumed(self) -> None:
+        manager = self._playing_state_manager()
+        if manager is not None:
+            self._schedule_playing_state(
+                manager.on_song_resumed(),
+                name="playing-state-song-resume",
+            )
+
+    def _notify_playing_state_stopped(self) -> None:
+        manager = self._playing_state_manager()
+        if manager is not None:
+            self._schedule_playing_state(
+                manager.on_song_stopped(),
+                name="playing-state-song-stop",
+            )
+
     def _start_stream_task(
         self,
         song: dict,
@@ -705,12 +748,14 @@ class PlaybackMixin:
                     await q.clear_play_state()
                 except Exception as e:
                     logger.debug(f"推流前清理 play_state 失败: {e}")
+                self._notify_playing_state_stopped()
                 return
 
         async def _on_audio_started():
             async with self._playback_lock:
                 if not self._playback_snapshot_is_current_locked(session):
                     return
+                self._notify_playing_state_started({"name": name, "platform": platform_name})
                 self._play_start_time = time.time()
                 try:
                     await q.set_play_state({
@@ -783,6 +828,7 @@ class PlaybackMixin:
                     await q.clear_play_state()
                 except Exception as clear_e:
                     logger.debug(f"推流失败后清理 play_state 失败: {clear_e}")
+                self._notify_playing_state_stopped()
 
     async def _set_current_song(self, song: dict, area: str, queue: QueueManager) -> None:
         """调用方须持有播放锁：给歌曲分配新的 play_uuid 并写为当前播放。"""

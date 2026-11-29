@@ -94,6 +94,7 @@ class SlashCommandRouter:
             (slash_of("blocklist"), lambda: self._actions.moderation.show_block_list(channel, area)),
             (slash_of("autorecall"), lambda: self._actions.recall.configure_auto_recall(raw, channel, area)),
             (slash_of("recall"), lambda: self._actions.recall.recall(raw or None, channel, area)),
+            (slash_of("playing_state"), lambda: self._actions.interaction.configure_playing_state(raw, channel, area)),
         )
 
     def _arg_rules(self, channel: str, area: str, user: str):

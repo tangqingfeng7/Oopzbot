@@ -26,7 +26,8 @@ nginx/ssl/
 test-account.local.env
 
 # Runtime data (mounted at runtime)
-data/
+data/*
+!data/game_icons.json
 src/data/
 logs/
 

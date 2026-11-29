@@ -24,7 +24,8 @@ capture_trace.zip
 .env.local
 test-account.local.env
 !.env.example
-data/
+data/*
+!data/game_icons.json
 
 # === 运行时生成的数据 ===
 data/names.json

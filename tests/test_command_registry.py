@@ -35,6 +35,9 @@ _LEGACY_ADMIN_ONLY_COMMANDS = frozenset(
         "/clear",
         "/addrole",
         "/removerole",
+        "/status",
+        "/activity",
+        "/动态",
     }
 )
 
@@ -52,6 +55,7 @@ _LEGACY_ADMIN_ONLY_MENTION_PREFIXES = (
     "清理历史", "清理记录", "清除历史", "清空历史", "清理数据",
     "给身份组", "添加身份组", "addrole",
     "取消身份组", "移除身份组", "removerole",
+    "当前动态", "设置动态", "动态",
 )
 
 
@@ -127,6 +131,7 @@ class SlashRouterAliasGoldenTest(unittest.TestCase):
                 "/禁言", "/mute", "/解禁", "/unmute", "/禁麦", "/mutemic",
                 "/解麦", "/unmutemic", "/ban", "/unblock", "/blocklist",
                 "/autorecall", "/recall",
+                "/status", "/activity", "/动态",
             },
         )
 
@@ -217,6 +222,7 @@ class MentionRouterAliasGoldenTest(unittest.TestCase):
                 "禁言", "解除禁言", "解禁", "禁麦", "解除禁麦", "解麦",
                 "移出域", "踢出", "移出", "解除域内封禁", "解封",
                 "自动撤回", "撤回",
+                "当前动态", "设置动态", "动态",
                 "选择", "选歌", "搜歌", "搜索歌曲",
             },
         )

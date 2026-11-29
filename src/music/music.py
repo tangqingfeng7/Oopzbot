@@ -929,6 +929,7 @@ class MusicHandler(PlaybackMixin):
                 self.voice.set_playing(False)
                 await self.voice.service.stop()
             await self._leave_current_voice_channel()
+            self._notify_playing_state_stopped()
         await self.sender.send_message("已停止播放，Bot 已退出语音频道", channel=channel, area=area)
 
     async def get_play_mode(self, queue=None) -> str:
@@ -1239,6 +1240,7 @@ class MusicHandler(PlaybackMixin):
             await asyncio.gather(*self._cover_prefetch.values(), return_exceptions=True)
         self._cover_prefetch.clear()
         await self.platforms.close()
+        self._notify_playing_state_stopped()
         if self.voice is not None:
             await self.voice.destroy(timeout=max(0.1, timeout))
 

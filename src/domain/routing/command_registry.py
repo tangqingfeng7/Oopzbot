@@ -49,6 +49,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec("clear_history", ("/clear",), ("清理历史", "清理记录", "清除历史", "清空历史", "清理数据"), admin=True, help_topic="admin"),
     CommandSpec("addrole", ("/addrole",), ("给身份组", "添加身份组", "addrole"), admin=True, help_topic="admin"),
     CommandSpec("removerole", ("/removerole",), ("取消身份组", "移除身份组", "removerole"), admin=True, help_topic="admin"),
+    CommandSpec("playing_state", ("/status", "/activity", "/动态"), ("当前动态", "设置动态", "动态"), admin=True, help_topic="admin"),
     # --- 社区查询（公开） ---
     CommandSpec("members", ("/members", "/online"), ("成员", "在线", "成员列表", "谁在线"), help_topic="query"),
     CommandSpec("profile", ("/me",), ("个人信息", "我是谁", "信息"), help_topic="query"),

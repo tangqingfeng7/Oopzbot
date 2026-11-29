@@ -82,10 +82,11 @@ HELP_TOPICS: dict[str, HelpTopic] = {
             "@bot 移出域 <用户> / 解封 <用户> / 封禁列表",
             "@bot 给身份组 <用户> <身份组> / 取消身份组 <用户> <身份组>",
             "@bot 自动撤回 / 撤回",
+            "@bot 动态 [文案|music 歌名|clear|on|off|sync on/off]",
             "@bot 清理历史  (播放历史 + 日志文件 + 消息记录)",
             "/mute  /unmute  /mutemic  /unmutemic",
             "/ban  /unblock  /blocklist",
-            "/addrole  /removerole  /autorecall  /recall",
+            "/addrole  /removerole  /autorecall  /recall  /status",
         ),
     ),
     "plugin": HelpTopic(
