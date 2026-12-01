@@ -187,6 +187,15 @@ async def _area_role_names(sender, area: str) -> dict[int, str]:
     return out
 
 
+def _member_sort_key(member: dict) -> tuple[bool, int, bool]:
+    """成员排序键：在线优先，其次按身份组权重降序，再将有当前动态的排在前面。"""
+    return (
+        not bool(member.get("online")),
+        -int(member.get("roleSort") or 0),
+        not bool(member.get("playingState")),
+    )
+
+
 @router.get("/admin/api/members")
 async def admin_members_list(
     offset: int = Query(0, ge=0),
@@ -201,105 +210,77 @@ async def admin_members_list(
         return await _members_across_all_areas(offset=offset, limit=limit, keyword=keyword, refresh=refresh)
     limit = min(limit, _CROSS_AREA_FETCH_LIMIT)
 
-    resolved_area = area.strip() if area.strip() else await _resolve_area_async()
-    cache_key = f"{resolved_area}:{offset}:{limit}"
-    if not refresh:
-        cached = _members_resp_cache.get(cache_key)
-        if cached is not None:
-            if not keyword:
-                return JSONResponse(cached)
-            # 若缓存已包含该域全部成员，直接在内存中完成关键词过滤，免去一次回源。
-            if offset == 0 and len(cached.get("members", [])) >= int(cached.get("total", 0) or 0):
-                kw = keyword.lower()
-                matched = [
-                    m for m in cached["members"]
-                    if kw in str(m.get("name", "")).lower()
-                    or kw in str(m.get("uid", "")).lower()
-                    or kw in str(m.get("pid", "")).lower()
-                ]
-                return JSONResponse({
-                    **cached,
-                    "members": matched,
-                    "total": len(matched),
-                })
-
+    resolved_area = area.strip() or await _resolve_area_async()
+    if not resolved_area:
+        return JSONResponse({"ok": False, "error": "未找到可用域 ID，请检查配置"})
     sender = _get_sender()
     if not sender:
         return JSONResponse({"ok": False, "error": "sender 未初始化"}, status_code=503)
 
-    if not resolved_area:
-        return JSONResponse({"ok": False, "error": "未找到可用域 ID，请检查配置"})
+    cache_key = f"{resolved_area}:pool"
 
-    async def _fetch_single_area() -> dict:
-        page, role_name_map = await asyncio.gather(
-            sender.bot.areas.get_area_members(
-                area=resolved_area,
-                offset_start=offset,
-                offset_end=offset + limit - 1,
-                force=refresh,
-            ),
+    async def _fetch_pool() -> dict:
+        members, role_names = await asyncio.gather(
+            sender.bot.areas.get_all_area_members(resolved_area, page_size=_CROSS_AREA_FETCH_LIMIT, force=refresh),
             _area_role_names(sender, resolved_area),
         )
-        members = page.members
-        total = page.total_count or len(members)
-        online = sum(item.count for item in page.role_count if item.role != -1)
-        if not page.role_count:
-            online = sum(member.online == 1 for member in page.members)
-
-        person_map = await _person_map(sender, [m.uid for m in members if m.uid])
-
-        from config import ADMIN_UIDS
-        admin_set = set(ADMIN_UIDS)
-        resolver = get_resolver()
-
-        items = []
-        for m in members:
-            uid = m.uid
-            pi = person_map.get(uid)
-            role_id = m.role
-            items.append({
-                "uid": uid,
-                "name": resolver.user_cached(uid, fallback=False) or (pi.name if pi else "") or uid[:8],
-                "avatar": (pi.avatar if pi else ""),
-                "pid": (pi.pid if pi else ""),
-                "online": m.online == 1,
-                "role": role_id,
-                "roleName": role_name_map.get(int(role_id), "") if role_id else "",
-                "roleSort": m.role_sort,
-                "playingState": m.playing_state,
-                "displayType": m.display_type,
-                "is_bot_admin": uid in admin_set,
-            })
-        data = {
-            "ok": True,
-            "members": items,
-            "total": total,
-            "online": online,
-            "offset": offset,
-            "limit": limit,
-        }
-        _members_resp_cache.set(cache_key, data)
-        return data
+        rows = [{
+            "uid": member.uid,
+            "online": member.online == 1,
+            "role": member.role,
+            "roleName": role_names.get(member.role, "") if member.role else "",
+            "roleSort": member.role_sort,
+            "playingState": member.playing_state,
+            "displayType": member.display_type,
+        } for member in members]
+        rows.sort(key=_member_sort_key)
+        pool = {"members": rows, "online": sum(row["online"] for row in rows)}
+        _members_resp_cache.set(cache_key, pool)
+        return pool
 
     try:
-        resp_data = await _coalesce(f"members:{cache_key}:{'1' if refresh else '0'}", _fetch_single_area)
+        pool = None if refresh else _members_resp_cache.get(cache_key)
+        if pool is None:
+            pool = await _coalesce(f"members:{cache_key}:{refresh}", _fetch_pool)
+        members = pool["members"]
+        total = len(members)
+        start, end = (0, total) if keyword else (offset, offset + limit)
+        page = members[start:end]
+        missing = [row for row in page if "name" not in row]
+        if missing:
+            # 搜索需要姓名和 PID，普通翻页只补当前页；刷新前后的成员池各自合并请求。
+            async def _fill_profiles() -> None:
+                people = await _person_map(sender, [row["uid"] for row in missing])
+                resolver = get_resolver()
+                for row in missing:
+                    uid = row["uid"]
+                    person = people.get(uid)
+                    row.update(
+                        name=resolver.user_cached(uid, fallback=False) or (person.name if person else "") or uid[:8],
+                        avatar=person.avatar if person else "",
+                        pid=person.pid if person else "",
+                    )
+
+            await _coalesce(f"member_profiles:{id(members)}:{start}:{end}", _fill_profiles)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
     if keyword:
         kw = keyword.lower()
-        filtered = [
-            m for m in resp_data["members"]
-            if kw in str(m.get("name", "")).lower()
-            or kw in str(m.get("uid", "")).lower()
-            or kw in str(m.get("pid", "")).lower()
-        ]
-        return JSONResponse({
-            **resp_data,
-            "members": filtered,
-            "total": len(filtered),
-        })
-    return JSONResponse(resp_data)
+        matches = [row for row in page if any(kw in row[key].lower() for key in ("name", "uid", "pid"))]
+        total = len(matches)
+        page = matches[offset:offset + limit]
+
+    from config import ADMIN_UIDS
+    admin_set = set(ADMIN_UIDS)
+    return JSONResponse({
+        "ok": True,
+        "members": [{**row, "is_bot_admin": row["uid"] in admin_set} for row in page],
+        "total": total,
+        "online": pool["online"],
+        "offset": offset,
+        "limit": limit,
+    })
 
 
 async def _members_across_all_areas(*, offset: int, limit: int, keyword: str, refresh: bool = False) -> JSONResponse:
@@ -386,6 +367,7 @@ async def _members_across_all_areas(*, offset: int, limit: int, keyword: str, re
                 entry["areas"].sort(key=lambda a: -a["roleSort"])
                 entry["areaId"] = entry["areas"][0]["areaId"]
                 entry["areaName"] = entry["areas"][0]["areaName"]
+            merged.sort(key=_member_sort_key)
             built = {"members": merged, "failed": failed}
             if not failed:
                 _members_resp_cache.set(cache_key, built)

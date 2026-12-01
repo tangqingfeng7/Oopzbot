@@ -46,6 +46,9 @@ class InteractionCommandActions:
     async def enter_channel(self, channel_id: str, channel: str, area: str) -> None:
         await self._services.interaction.common.enter_channel(channel_id, channel, area)
 
+    async def configure_playing_state(self, raw: str, channel: str, area: str) -> None:
+        await self._services.interaction.common.configure_playing_state(raw, channel, area)
+
     async def show_help(self, channel: str, area: str, user: str, topic: str = "") -> None:
         await self._services.interaction.help.show_help(channel, area, user, topic)
 

@@ -271,6 +271,29 @@ class ConsumeWebCommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(executed, [queue_a], "域切换不得把在途命令改投到新域队列")
         self.assertEqual(handler._voice_channel_area, "area-B")
 
+    async def test_only_current_audio_start_publishes_the_song(self) -> None:
+        handler = self._handler("area-A")
+        handler._voice_channel_id = "voice-A"
+        handler._supervisor = None
+        handler._stream_tasks = set()
+        handler._play_duration = 180
+        handler._get_queue.return_value = mock.AsyncMock()
+        handler.voice = mock.Mock(available=True, play_audio=mock.AsyncMock())
+        handler._notify_playing_state_started = mock.Mock()
+
+        old_session = handler._playback_snapshot_locked()
+        handler._start_stream_task({"url": "old.mp3", "name": "A"}, old_session)
+        await asyncio.gather(*handler._stream_tasks)
+        old_started = handler.voice.play_audio.await_args.kwargs["on_started"]
+        new_session = handler._advance_playback_generation_locked()
+        handler._start_stream_task({"url": "new.mp3", "name": "B", "platform": "qq"}, new_session)
+        await asyncio.gather(*handler._stream_tasks)
+        new_started = handler.voice.play_audio.await_args.kwargs["on_started"]
+        await old_started()
+        handler._notify_playing_state_started.assert_not_called()
+        await new_started()
+        handler._notify_playing_state_started.assert_called_once_with({"name": "B", "platform": "qq"})
+
     async def test_stale_stream_task_cannot_play_in_new_area(self) -> None:
         from music.music import MusicHandler
 

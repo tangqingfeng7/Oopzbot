@@ -82,6 +82,7 @@ class WebControlExecutor:
                 await queue.clear_play_state()
             except Exception as e:
                 logger.debug(f"未在语音频道时清理 play_state 失败: {e}")
+            h._notify_playing_state_stopped()
             return
 
         try:
@@ -105,6 +106,7 @@ class WebControlExecutor:
                 await queue.clear_play_state()
             except Exception as e:
                 logger.debug(f"队列空清理 play_state 失败: {e}")
+            h._notify_playing_state_stopped()
             return
 
         next_song["channel"] = next_song.get("channel") or channel
@@ -139,6 +141,7 @@ class WebControlExecutor:
             logger.debug(f"执行 stop 时清理 play_state 失败: {e}")
         await self._stop_voice_audio("执行 stop 时")
         await self.h._leave_current_voice_channel()
+        self.h._notify_playing_state_stopped()
 
     async def _handle_pause(self, queue):
         if self.h.voice and self.h.voice.available and await self.h.voice.service.pause():
@@ -149,11 +152,13 @@ class WebControlExecutor:
                 paused=True,
                 pause_elapsed=elapsed,
             )
+            self.h._notify_playing_state_paused()
 
     async def _handle_resume(self, queue):
         if not (self.h.voice and self.h.voice.available and await self.h.voice.service.resume()):
             return
         self.h.voice.set_playing(True)
+        self.h._notify_playing_state_resumed()
         try:
             ps = await queue.get_play_state()
             if not ps:

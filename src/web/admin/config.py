@@ -1,12 +1,13 @@
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from core.redis_keys import WEB_COMMANDS as KEY_WEB_COMMANDS
 from core.redis_keys import encode_web_command
 from domain.playback import GlobalWebCommand
+from oopz.playing_state import PlayingStateManager, game_icon_presets_payload
 from web.admin.shared import (
     _BILIBILI_QR_GENERATE_PATH,
     _BILIBILI_QR_POLL_PATH,
@@ -20,6 +21,7 @@ from web.admin.shared import (
     _cookie_debug_summary,
     _cookie_from_response,
     _debug_profile_text,
+    _get_sender,
     _make_qr_data_uri,
     _mask_debug_token,
     _music_area_context,
@@ -41,6 +43,21 @@ from web.web_request_context import cookie_secure_for
 
 router = APIRouter()
 
+
+def _playing_state_manager() -> PlayingStateManager:
+    return getattr(_get_sender(), "playing_state", None) or PlayingStateManager(None)
+
+
+def _sync_sdk_announcement_style() -> None:
+    bot_config = getattr(getattr(_get_sender(), "bot", None), "config", None)
+    if bot_config is not None and hasattr(bot_config, "use_announcement_style"):
+        bot_config.use_announcement_style = bool(cfg.OOPZ_CONFIG.get("use_announcement_style", False))
+
+
+def _playing_state_snapshot(manager: PlayingStateManager) -> dict[str, Any]:
+    return {**manager.snapshot(), "game_icons": game_icon_presets_payload()}
+
+
 @router.get("/admin/api/config")
 async def admin_get_config():
     return JSONResponse({
@@ -49,6 +66,7 @@ async def admin_get_config():
         "schema": cfg.config_field_schema(),
         "runtime": {
             "music_area": await _music_area_context(),
+            "playing_state": _playing_state_snapshot(_playing_state_manager()),
         },
         "config_source": "config.py",
     })
@@ -57,11 +75,13 @@ async def admin_get_config():
 @router.post("/admin/api/config")
 async def admin_update_config(request: Request):
     body = await read_json_body(request)
-    updates = body.get("updates", {})
+    updates = body.get("updates") or {}
+    if not isinstance(updates, dict):
+        return JSONResponse({"ok": False, "error": "updates 必须是对象"}, status_code=400)
     persist = bool(body.get("persist", True))
     previous_admin_path = cfg.admin_path()
-    applied, errors, persist_payload = cfg.apply_config_updates(updates)
-    persisted = False
+    applied, errors, persist_payload = await asyncio.to_thread(cfg.apply_config_updates, updates, persist=persist)
+    persisted = persist and bool(persist_payload)
     music_runtime = {}
 
     import web.web_player as web_player
@@ -89,27 +109,32 @@ async def admin_update_config(request: Request):
         except Exception as e:
             logger.debug("Apply default music volume failed: %s", e)
     cfg.refresh_runtime_dependents(set(applied))
+    if "oopz" in applied and "use_announcement_style" in applied["oopz"]:
+        _sync_sdk_announcement_style()
+    manager = _playing_state_manager()
+    synced = True
+    if "playing_state" in applied:
+        synced = await manager.apply_config(force=True)
+    elif "playing_state" in updates and not errors and manager.snapshot()["pending"]:
+        synced = await manager.sync()
 
-    if persist and persist_payload:
-        try:
-            await asyncio.to_thread(cfg.persist_config_updates, persist_payload)
-            persisted = True
-        except Exception as exc:
-            logger.exception("保存配置到 config.py 失败")
-            errors.append(f"保存 config.py 失败: {exc}")
-
+    playing_state = _playing_state_snapshot(manager)
+    sync_warning = "" if synced else playing_state["sync_summary"]
+    message = "配置已保存到 config.py" if persisted else "配置已应用到当前进程"
     response = JSONResponse({
         "ok": len(errors) == 0,
         "applied": applied,
         "errors": errors,
         "persisted": persisted,
         "config_source": "config.py",
-        "message": "配置已保存到 config.py 并立即生效" if persisted else "配置已应用到当前进程",
+        "message": f"{message}。{sync_warning}" if sync_warning else message,
+        "sync_warning": sync_warning,
         "config": cfg.config_snapshot(),
         "schema": cfg.config_field_schema(),
         "runtime": {
             "music_area": await _music_area_context(),
             "music_platforms": music_runtime,
+            "playing_state": playing_state,
         },
     })
     new_admin_path = cfg.admin_path()
@@ -463,7 +488,7 @@ def admin_bilibili_account():
 @router.post("/admin/api/config/reset")
 async def admin_reset_config_overrides():
     try:
-        cfg.reload_config_from_file()
+        await asyncio.to_thread(cfg.reload_config_from_file)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"重新加载 config.py 失败: {exc}"}, status_code=500)
 
@@ -476,10 +501,15 @@ async def admin_reset_config_overrides():
         logger.debug("重置配置后刷新音乐平台失败: %s", exc)
         music_runtime = {"available": False, "error": str(exc)}
     cfg.refresh_runtime_dependents({"redis", "web_player"})
+    _sync_sdk_announcement_style()
+    manager = _playing_state_manager()
+    synced = await manager.apply_config(force=True)
+    warning = "" if synced else manager.snapshot()["sync_summary"]
     return JSONResponse({
         "ok": True,
         "config_source": "config.py",
-        "message": "已从 config.py 重新加载并立即生效",
+        "message": f"已从 config.py 重新加载。{warning}" if warning else "已从 config.py 重新加载",
+        "sync_warning": warning,
         "music_platforms": music_runtime,
     })
 
@@ -546,5 +576,56 @@ async def admin_oopz_login(request: Request):
         except Exception as exc:
             logger.exception("后台 OOPZ 账号密码登录失败")
             return JSONResponse({"ok": False, "error": f"OOPZ 登录失败: {exc}"}, status_code=500)
+
+
+@router.get("/admin/api/playing-state")
+async def admin_get_playing_state():
+    return JSONResponse({"ok": True, **_playing_state_snapshot(_playing_state_manager())})
+
+
+@router.get("/admin/api/playing-state/icon")
+async def admin_probe_playing_state_icon(game_id: int = Query(..., ge=0, le=999999)):
+    manager = _playing_state_manager()
+    result = await manager.probe_game_icon(game_id)
+    return JSONResponse({"ok": True, **result, "playing_state": _playing_state_snapshot(manager)})
+
+
+@router.post("/admin/api/playing-state")
+async def admin_update_playing_state(request: Request):
+    body = await read_json_body(request)
+    action = str(body.get("action") or "").strip().lower()
+    persist = bool(body.get("persist", True))
+    patch: dict[str, Any] = {}
+    prefer_over_song = False
+    if action == "clear":
+        patch = {"default_display": "", "default_text": "", "default_game_id": 0}
+        prefer_over_song = True
+    else:
+        for key in ("enabled", "sync_music", "default_display", "default_text", "default_game_id", "default_music_app"):
+            if key in body:
+                patch[key] = body[key]
+        if any(k in patch for k in ("default_display", "default_text", "default_game_id", "default_music_app")):
+            prefer_over_song = True
+
+    manager = _playing_state_manager()
+    applied, errors = await manager.update_and_persist(
+        patch,
+        persist=persist,
+        prefer_over_song=prefer_over_song,
+        force=True,
+    )
+    snapshot = _playing_state_snapshot(manager)
+    saved = "动态配置已保存" if persist else "动态配置已应用到当前进程"
+    return JSONResponse(
+        {
+            "ok": len(errors) == 0,
+            "applied": applied,
+            "errors": errors,
+            "message": f"{saved}。{snapshot['sync_summary']}" if not errors else "；".join(errors),
+            **snapshot,
+        },
+        status_code=200 if not errors else 400,
+    )
+
 
 __all__ = ["router"]

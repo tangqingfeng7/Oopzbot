@@ -251,8 +251,11 @@ class ProjectTransportWiringTest(unittest.IsolatedAsyncioTestCase):
         module.channels_response_cache.set("area-1", {"ok": True, "channels": []})
         created = CreateChannelResult.from_api({"id": "ch-art", "name": "帖子区", "type": "ARTICLE"})
         with patch.object(module.Channel, "create_channel", AsyncMock(return_value=created)) as super_create:
-            result = await bot.articles.create_channel("area-1", "帖子区", group_id="g-1", secret=True)
+            result = await bot.channels.create_channel(
+                "area-1", name="帖子区", group_id="g-1", channel_type=ChannelType.ARTICLE, secret=True,
+            )
             self.assertEqual(result.channel_id, "ch-art")
+            self.assertIsNone(module.channels_response_cache.get("area-1"))
             await cast(Any, bot.channels).create_channel("area-1", "未来频道", channel_type="text", future_flag=True)
 
         self.assertEqual(super_create.await_count, 2)
@@ -260,7 +263,6 @@ class ProjectTransportWiringTest(unittest.IsolatedAsyncioTestCase):
             "area-1", name="帖子区", group_id="g-1", channel_type=ChannelType.ARTICLE, secret=True,
         )
         super_create.assert_any_await("area-1", "未来频道", channel_type="text", future_flag=True)
-        self.assertIsNone(module.channels_response_cache.get("area-1"))
 
 
 if __name__ == "__main__":

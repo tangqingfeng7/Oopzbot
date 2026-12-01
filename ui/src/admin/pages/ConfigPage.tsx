@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { EdButton, EditorialSelect, ToggleSwitch } from "../components/EditorialPrimitives";
+import { Check, Gamepad2, Grid2X2, Search, X } from "lucide-react";
+import { closeTopLayerDialog, EdButton, EditorialSelect, HelpTip, ToggleSwitch } from "../components/EditorialPrimitives";
 import { apiReq, getAdminBase } from "../lib/api";
 import { useApp } from "../lib/context";
 
@@ -68,6 +69,241 @@ function SecretInput({
   );
 }
 
+interface GameIcon {
+  game_id: number;
+  name: string;
+  icon_url: string;
+  aliases?: string[];
+}
+
+function GameIconPickerDialog({
+  open,
+  icons,
+  selectedId,
+  onSelect,
+  onClose,
+}: {
+  open: boolean;
+  icons: GameIcon[];
+  selectedId: number;
+  onSelect: (gameId: number) => void;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | "named" | "unnamed">("all");
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open) {
+      dialog.removeAttribute("data-closing");
+      setQuery("");
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      void closeTopLayerDialog(dialog);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const handleClose = () => {
+      dialog.removeAttribute("data-closing");
+      dialog.returnValue = "";
+      onClose();
+    };
+    const handleCancel = (e: Event) => {
+      e.preventDefault();
+      void closeTopLayerDialog(dialog);
+    };
+    dialog.addEventListener("close", handleClose);
+    dialog.addEventListener("cancel", handleCancel);
+
+    if ("closedBy" in HTMLDialogElement.prototype) {
+      return () => {
+        dialog.removeEventListener("close", handleClose);
+        dialog.removeEventListener("cancel", handleCancel);
+      };
+    }
+
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) void closeTopLayerDialog(dialog);
+      pressedOutside = false;
+    };
+    dialog.addEventListener("pointerdown", onDown);
+    dialog.addEventListener("pointerup", onUp);
+    return () => {
+      dialog.removeEventListener("close", handleClose);
+      dialog.removeEventListener("cancel", handleCancel);
+      dialog.removeEventListener("pointerdown", onDown);
+      dialog.removeEventListener("pointerup", onUp);
+    };
+  }, [onClose]);
+
+  const counts = useMemo(() => {
+    let unnamed = 0;
+    for (const item of icons) {
+      if (item.name.startsWith("游戏 #")) unnamed += 1;
+    }
+    return { all: icons.length, named: icons.length - unnamed, unnamed };
+  }, [icons]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase().replace(/^[#＃]/, "");
+    return icons.filter((item) => {
+      const isUnnamed = item.name.startsWith("游戏 #");
+      if (filter === "named" && isUnnamed) return false;
+      if (filter === "unnamed" && !isUnnamed) return false;
+      if (!q) return true;
+      if (String(item.game_id).includes(q)) return true;
+      if (item.name.toLowerCase().includes(q)) return true;
+      return (item.aliases ?? []).some((a) => a.toLowerCase().includes(q));
+    });
+  }, [icons, query, filter]);
+
+  const pick = (gid: number) => {
+    onSelect(gid);
+    void closeTopLayerDialog(dialogRef.current);
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="ed-icon-picker"
+      aria-labelledby={titleId}
+      {...({ closedby: "any" } as Record<string, string>)}
+    >
+      <header className="ed-icon-picker__head">
+        <div className="ed-icon-picker__head-left">
+          <h1 id={titleId} className="ed-icon-picker__title">选择官方游戏图标</h1>
+          <span className="ed-tag ed-tag--muted">共 {icons.length} 个</span>
+        </div>
+        <button
+          type="button"
+          className="ed-sheet__close"
+          onClick={() => void closeTopLayerDialog(dialogRef.current)}
+          aria-label="关闭"
+        >
+          <X size={15} />
+        </button>
+      </header>
+
+      <div className="ed-icon-picker__toolbar">
+        <div className="ed-icon-picker__search">
+          <Search size={15} className="ed-icon-picker__search-ico" aria-hidden="true" />
+          <input
+            type="search"
+            autoFocus
+            className="ed-input ed-icon-picker__search-input"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索游戏名、别名或编号（如：原神 / ys / 鸣潮 / 36669）..."
+          />
+          {query && (
+            <button
+              type="button"
+              className="ed-icon-picker__search-clear"
+              onClick={() => setQuery("")}
+              aria-label="清空搜索"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+
+        <div className="ed-icon-picker__filters">
+          <div className="ed-icon-picker__tabs" role="tablist" aria-label="图标分类">
+            {([
+              ["all", `全部 (${counts.all})`],
+              ["named", `已命名 (${counts.named})`],
+              ["unnamed", `编号图 (${counts.unnamed})`],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={filter === key}
+                className={`ed-icon-picker__tab${filter === key ? " is-active" : ""}`}
+                onClick={() => setFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={`ed-btn ed-btn--sm ed-btn--ghost${selectedId === 0 ? " is-selected" : ""}`}
+            onClick={() => pick(0)}
+          >
+            <Gamepad2 size={14} />
+            <span>恢复默认手柄 (#0)</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="ed-icon-picker__body">
+        {filtered.length === 0 ? (
+          <div className="ed-empty" style={{ padding: "48px 16px" }}>
+            没有匹配「{query}」的图标，也可以直接在外面输入任意数字编号在线探测。
+          </div>
+        ) : (
+          <div className="ed-icon-picker__grid">
+            {filtered.map((item) => {
+              const active = item.game_id === selectedId;
+              return (
+                <button
+                  key={item.game_id}
+                  type="button"
+                  className={`ed-icon-tile${active ? " is-selected" : ""}`}
+                  onClick={() => pick(item.game_id)}
+                  title={`${item.name} (#${item.game_id})`}
+                >
+                  {active && (
+                    <span className="ed-icon-tile__check" aria-hidden="true">
+                      <Check size={12} />
+                    </span>
+                  )}
+                  <img
+                    className="ed-icon-tile__img"
+                    src={item.icon_url}
+                    alt=""
+                    width={56}
+                    height={56}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <span className="ed-icon-tile__name">{item.name}</span>
+                  <span className="ed-icon-tile__id">#{item.game_id}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+interface PlayingStateSnapshot {
+  config: { default_display: string; default_text: string; default_game_id: number };
+  effective: { source: string; game_id: number; icon_url: string };
+  confirmed: { icon_url: string } | null;
+  synced: boolean;
+  sync_summary: string;
+  game_icons: GameIcon[];
+}
+
 interface QrState {
   img: string;
   link: string;
@@ -88,6 +324,11 @@ export function ConfigPage() {
   const [configured, setConfigured] = useState<Record<string, boolean>>({});
   const [proxy, setProxy] = useState({ mode: "direct", scheme: "http", host: "127.0.0.1", port: "7890" });
   const [areaHint, setAreaHint] = useState("");
+  const [playingState, setPlayingState] = useState<PlayingStateSnapshot | null>(null);
+  const gameIcons = playingState?.game_icons ?? [];
+  const [iconPreview, setIconPreview] = useState<(GameIcon & { found: boolean }) | null>(null);
+  const [iconProbing, setIconProbing] = useState(false);
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [oopzPwd, setOopzPwd] = useState("");
   const [oopzStatus, setOopzStatus] = useState("");
 
@@ -179,12 +420,19 @@ export function ConfigPage() {
         "area_join_notify.message_template": get("area_join_notify.message_template"),
         "area_join_notify.message_template_leave": get("area_join_notify.message_template_leave"),
         "message_stats.enabled": get("message_stats.enabled"),
+        "playing_state.enabled": get("playing_state.enabled"),
+        "playing_state.sync_music": get("playing_state.sync_music"),
+        "playing_state.default_display": get("playing_state.default_display"),
+        "playing_state.default_text": get("playing_state.default_text"),
+        "playing_state.default_game_id": get("playing_state.default_game_id", true),
+        "playing_state.default_music_app": get("playing_state.default_music_app") || "网易云音乐",
         "command_cooldown.enabled": get("command_cooldown.enabled"),
         "command_cooldown.default_seconds": get("command_cooldown.default_seconds", true),
         "command_cooldown.exempt_admins": get("command_cooldown.exempt_admins"),
 
         "oopz.default_area": get("oopz.default_area"),
         "oopz.default_channel": get("oopz.default_channel"),
+        "oopz.use_announcement_style": get("oopz.use_announcement_style"),
         "oopz.login_phone": get("oopz.login_phone"),
         "oopz.agora_app_id": get("oopz.agora_app_id"),
         "oopz.agora_init_timeout": get("oopz.agora_init_timeout"),
@@ -228,6 +476,17 @@ export function ConfigPage() {
 
       const ma = data.runtime?.music_area || {};
       setAreaHint(`音乐域：${ma.area || "-"} · 来源：${ma.source_text || "未解析"} · 活跃域：${ma.active_area || "-"} · 默认域：${ma.default_area || "-"}`);
+      const ps: PlayingStateSnapshot | null = data.runtime?.playing_state ?? null;
+      setPlayingState(ps);
+      const savedGid = Number(next["playing_state.default_game_id"]) || 0;
+      const matchedPreset = ps?.game_icons.find((p) => p.game_id === savedGid);
+      if (matchedPreset) {
+        setIconPreview({ ...matchedPreset, found: true });
+      } else if (savedGid > 0 && ps?.effective?.game_id === savedGid && ps?.effective?.icon_url) {
+        setIconPreview({ game_id: savedGid, name: "", icon_url: ps.effective.icon_url, found: true });
+      } else {
+        setIconPreview(null);
+      }
       setStatus("配置已同步", "success");
 
       checkAccount("netease", !!cfg.netease?.cookie_configured);
@@ -289,6 +548,14 @@ export function ConfigPage() {
         message_template_leave: str("area_join_notify.message_template_leave"),
       },
       message_stats: { enabled: !!vals["message_stats.enabled"] },
+      playing_state: {
+        enabled: !!vals["playing_state.enabled"],
+        sync_music: !!vals["playing_state.sync_music"],
+        default_display: str("playing_state.default_display"),
+        default_text: str("playing_state.default_text"),
+        default_game_id: Math.max(0, num("playing_state.default_game_id", 0)),
+        default_music_app: str("playing_state.default_music_app") || "网易云音乐",
+      },
       command_cooldown: {
         enabled: !!vals["command_cooldown.enabled"],
         default_seconds: num("command_cooldown.default_seconds"),
@@ -297,6 +564,7 @@ export function ConfigPage() {
       oopz: {
         default_area: str("oopz.default_area"),
         default_channel: str("oopz.default_channel"),
+        use_announcement_style: !!vals["oopz.use_announcement_style"],
         login_phone: str("oopz.login_phone"),
         login_password: oopzPwd,
         agora_app_id: str("oopz.agora_app_id"),
@@ -353,7 +621,7 @@ export function ConfigPage() {
       if (Array.isArray(data.errors) && data.errors.length > 0) {
         toast(`部分失败：${data.errors.join(" | ")}`, "error");
       } else {
-        toast(data.message || "配置已保存并生效", "success");
+        toast(data.message || "配置已保存", data.sync_warning ? "warning" : "success");
       }
       const savedAdminPath = String(data.config?.web_player?.admin_path || "").trim();
       const currentBase = getAdminBase();
@@ -370,12 +638,82 @@ export function ConfigPage() {
     }
   };
 
+  const clearPlayingState = async () => {
+    try {
+      const data = await apiReq<PlayingStateSnapshot & { message: string }>("/admin/api/playing-state", {
+        method: "POST",
+        body: JSON.stringify({ action: "clear", persist: true }),
+      });
+      setPlayingState(data);
+      setVals((prev) => ({
+        ...prev,
+        "playing_state.default_display": data.config.default_display,
+        "playing_state.default_text": data.config.default_text,
+        "playing_state.default_game_id": data.config.default_game_id,
+      }));
+      setIconPreview(null);
+      toast(data.message, data.synced ? "success" : "warning");
+    } catch (e: any) {
+      toast(e.message || "清空动态失败", "error");
+    }
+  };
+
+  const selectGameIconPreset = (rawVal: string) => {
+    const gid = Number(rawVal) || 0;
+    setField("playing_state.default_game_id", gid);
+    const matched = gameIcons.find((g) => g.game_id === gid);
+    if (matched) {
+      setIconPreview({ ...matched, found: true });
+      if (!String(vals["playing_state.default_display"] ?? "").trim()) {
+        setField("playing_state.default_display", "GAME");
+      }
+    } else if (gid === 0) {
+      setIconPreview(null);
+    }
+  };
+
+  const previewGameIcon = async () => {
+    const gid = Math.trunc(Number(vals["playing_state.default_game_id"]) || 0);
+    if (gid <= 0) {
+      setIconPreview(null);
+      toast("请先输入大于 0 的游戏图标 ID", "error");
+      return;
+    }
+    const local = gameIcons.find((g) => g.game_id === gid);
+    if (local) {
+      setIconPreview({ ...local, found: true });
+      return;
+    }
+    setIconProbing(true);
+    try {
+      const data = await apiReq<any>(`/admin/api/playing-state/icon?game_id=${gid}`);
+      setPlayingState(data.playing_state);
+      if (data.error) {
+        setIconPreview(null);
+        toast(data.error, "error");
+      } else {
+        setIconPreview({
+          game_id: gid,
+          name: data.name || "",
+          icon_url: data.icon_url || "",
+          found: !!data.found,
+        });
+        if (!data.found) toast(`编号 #${gid} 没有对应的官方游戏图标`, "error");
+      }
+      if (data.restored === false) toast("原动态恢复失败，等待重新同步", "warning");
+    } catch (e: any) {
+      toast(e.message || "预览图标失败", "error");
+    } finally {
+      setIconProbing(false);
+    }
+  };
+
   const resetConfig = async () => {
     const ok = await confirm("恢复运行配置", "确认丢弃当前修改并从 config.py 重新加载？", { okText: "确认恢复" });
     if (!ok) return;
     try {
       const data = await apiReq<any>("/admin/api/config/reset", { method: "POST", body: "{}" });
-      toast(data.message || "已恢复 config.py", "success");
+      toast(data.message || "已恢复 config.py", data.sync_warning ? "warning" : "success");
       const savedAdminPath = String(data.config?.web_player?.admin_path || "").trim();
       const currentBase = getAdminBase();
       if (savedAdminPath && savedAdminPath !== currentBase) {
@@ -534,11 +872,17 @@ export function ConfigPage() {
                         <input className="ed-input" type="number" value={vals["web_player.cookie_max_age_seconds"] ?? ""} onChange={(e) => setField("web_player.cookie_max_age_seconds", e.target.value)} />
                       </div>
                       <div className="ed-field">
-                        <label className="ed-field__label">后台路径前缀</label>
+                        <label className="ed-field__label ed-label-inline">
+                          <span>后台路径前缀</span>
+                          <HelpTip
+                            label="后台路径前缀"
+                            text="默认 /admin。改为随机路径（如 /ops-9f3k）后，公网访问 /admin 会直接返回 404，用于单端口或无 Nginx 部署隐藏后台入口。"
+                          />
+                        </label>
                         <input
                           className="ed-input"
                           value={vals["web_player.admin_path"] ?? ""}
-                          placeholder="/admin（改为随机路径如 /ops-9f3k 可隐藏默认入口）"
+                          placeholder="/admin"
                           onChange={(e) => setField("web_player.admin_path", e.target.value)}
                         />
                       </div>
@@ -617,6 +961,19 @@ export function ConfigPage() {
                     <div className="ed-label" style={{ marginBottom: 18 }}>
                       <span>机器人行为</span>
                     </div>
+                    <div className="ed-switch-row" style={{ marginBottom: 14 }}>
+                      <span className="ed-field__label ed-label-inline">
+                        <span>全局默认使用公告样式</span>
+                        <HelpTip
+                          label="全局默认使用公告样式"
+                          text="开启后 Bot 消息默认带公告样式（IMPORTANT），单域可在「域管理 → 域配置 → 公告样式」单独覆盖；Bot 无公告权限时建议保持关闭。"
+                        />
+                      </span>
+                      <ToggleSwitch
+                        checked={!!vals["oopz.use_announcement_style"]}
+                        onChange={(v) => setField("oopz.use_announcement_style", v)}
+                      />
+                    </div>
                     <div className="ed-form-grid">
                       <div className="ed-field" style={{ alignSelf: "end" }}>
                         <div className="ed-switch-row" style={{ borderBottom: "none", padding: "7px 0" }}>
@@ -647,6 +1004,152 @@ export function ConfigPage() {
                         <input className="ed-input" value={vals["area_join_notify.auto_assign_role_name"] ?? ""} placeholder="优先使用 ID" onChange={(e) => setField("area_join_notify.auto_assign_role_name", e.target.value)} />
                       </div>
                     </div>
+                  </section>
+
+                  <section className="ed-cell">
+                    <div className="ed-label" style={{ marginBottom: 14, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span>当前动态（正在玩 / 正在听）</span>
+                      <EdButton size="sm" variant="ghost" onClick={clearPlayingState}>一键清空动态</EdButton>
+                    </div>
+                    {playingState && (
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+                        {playingState.confirmed?.icon_url && (
+                          <img
+                            src={playingState.confirmed.icon_url}
+                            alt=""
+                            style={{ width: 28, height: 28, borderRadius: 6, objectFit: "cover", flexShrink: 0 }}
+                          />
+                        )}
+                        <div className="ed-mono-sub">
+                          {playingState.sync_summary}
+                          {playingState.synced && playingState.effective.source === "music" && "（放歌自动同步中）"}
+                        </div>
+                      </div>
+                    )}
+                    <div className="ed-switch-row">
+                      <span className="ed-field__label">启用 Bot 当前动态</span>
+                      <ToggleSwitch checked={!!vals["playing_state.enabled"]} onChange={(v) => setField("playing_state.enabled", v)} />
+                    </div>
+                    <div className="ed-switch-row" style={{ marginBottom: 14 }}>
+                      <span className="ed-field__label">放歌时自动同步当前歌曲</span>
+                      <ToggleSwitch checked={!!vals["playing_state.sync_music"]} onChange={(v) => setField("playing_state.sync_music", v)} />
+                    </div>
+                    <div className="ed-form-grid">
+                      <div className="ed-field">
+                        <label className="ed-field__label">空闲默认动态类型</label>
+                        <EditorialSelect
+                          value={String(vals["playing_state.default_display"] ?? "")}
+                          onChange={(v) => setField("playing_state.default_display", v)}
+                          options={[
+                            { value: "", label: "不显示" },
+                            { value: "GAME", label: "正在玩（自定义动态）" },
+                            { value: "MUSIC", label: "正在听（音乐动态）" },
+                          ]}
+                        />
+                      </div>
+                      <div className="ed-field">
+                        <label className="ed-field__label">默认音乐软件名</label>
+                        <input
+                          className="ed-input"
+                          maxLength={32}
+                          value={vals["playing_state.default_music_app"] ?? ""}
+                          placeholder="网易云音乐 / QQ音乐 / 酷狗音乐 或自定义"
+                          onChange={(e) => setField("playing_state.default_music_app", e.target.value)}
+                        />
+                      </div>
+                      <div className="ed-field ed-field--wide">
+                        <label className="ed-field__label">空闲默认动态文案</label>
+                        <input
+                          className="ed-input"
+                          maxLength={64}
+                          value={vals["playing_state.default_text"] ?? ""}
+                          placeholder={
+                            String(vals["playing_state.default_display"] ?? "") === "MUSIC"
+                              ? "歌名（留空则显示「正在听歌中」）"
+                              : "任意自定义文案（如：24小时点歌中），可配下方借用的官方游戏图标"
+                          }
+                          onChange={(e) => setField("playing_state.default_text", e.target.value)}
+                        />
+                      </div>
+                      <div className="ed-field">
+                        <label className="ed-field__label">借用官方游戏图标（可视化选择）</label>
+                        {(() => {
+                          const currentGid = Number(vals["playing_state.default_game_id"]) || 0;
+                          const matched = gameIcons.find((g) => g.game_id === currentGid);
+                          const thumbUrl = matched?.icon_url || (iconPreview?.game_id === currentGid && iconPreview.found ? iconPreview.icon_url : "");
+                          const label = matched
+                            ? `${matched.name} #${matched.game_id}`
+                            : currentGid > 0
+                              ? `自定义编号 #${currentGid}`
+                              : "自动匹配 / 默认手柄";
+                          return (
+                            <button
+                              type="button"
+                              className="ed-icon-trigger"
+                              onClick={() => setIconPickerOpen(true)}
+                            >
+                              <span className="ed-icon-trigger__thumb">
+                                {thumbUrl ? (
+                                  <img src={thumbUrl} alt="" width={28} height={28} />
+                                ) : (
+                                  <Gamepad2 size={16} aria-hidden="true" />
+                                )}
+                              </span>
+                              <span className="ed-icon-trigger__label">{label}</span>
+                              <span className="ed-icon-trigger__action">
+                                <Grid2X2 size={13} aria-hidden="true" />
+                                <span>选择图标 ({gameIcons.length})</span>
+                              </span>
+                            </button>
+                          );
+                        })()}
+                      </div>
+                      <div className="ed-field">
+                        <label className="ed-field__label">自定义游戏图标 ID（0 = 自动/无）</label>
+                        <div className="ed-secret-row">
+                          <input
+                            className="ed-input"
+                            type="number"
+                            min={0}
+                            max={999999}
+                            value={vals["playing_state.default_game_id"] ?? 0}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setField("playing_state.default_game_id", raw);
+                              const gid = Number(raw) || 0;
+                              const matched = gameIcons.find((g) => g.game_id === gid);
+                              setIconPreview(matched ? { ...matched, found: true } : null);
+                            }}
+                          />
+                          <EdButton size="sm" variant="ghost" onClick={previewGameIcon} disabled={iconProbing}>
+                            {iconProbing ? "探测中..." : "预览图标"}
+                          </EdButton>
+                        </div>
+                      </div>
+                      {iconPreview && (
+                        <div className="ed-field ed-field--wide" style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                          {iconPreview.icon_url ? (
+                            <img
+                              src={iconPreview.icon_url}
+                              alt=""
+                              style={{ width: 40, height: 40, borderRadius: 8, objectFit: "cover", flexShrink: 0 }}
+                            />
+                          ) : null}
+                          <div className="ed-mono-sub">
+                            {iconPreview.found
+                              ? `图标预览：${iconPreview.name ? `${iconPreview.name} ` : ""}#${iconPreview.game_id}（搭配上方任意自定义文案生效）`
+                              : `编号 #${iconPreview.game_id} 未找到官方游戏图标`}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                    <GameIconPickerDialog
+                      open={iconPickerOpen}
+                      icons={gameIcons}
+                      selectedId={Number(vals["playing_state.default_game_id"]) || 0}
+                      onSelect={(gid) => selectGameIconPreset(String(gid))}
+                      onClose={() => setIconPickerOpen(false)}
+                    />
                   </section>
 
                   <section className="ed-cell">

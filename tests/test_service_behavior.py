@@ -701,7 +701,7 @@ class HelpServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("普通用户", message)
         self.assertIn("demo", message)
         self.assertIn("@bot 测试 / 测试二  |  /demo / /demo2", message)
-        self.assertEqual(self.sender.send_message.call_args.kwargs["styleTags"], ["IMPORTANT"])
+        self.assertNotIn("styleTags", self.sender.send_message.call_args.kwargs)
 
     async def test_show_help_for_admin_includes_admin_sections(self) -> None:
         from app.services.interaction.help_service import HelpService

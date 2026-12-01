@@ -22,6 +22,7 @@ from app.infrastructure.member_cache import invalidate_members_cache
 from config import AUTO_RECALL_CONFIG, OOPZ_CONFIG
 from core.logger_config import get_logger
 from oopz.errors import SensitiveContentError, is_sensitive_rejection
+from oopz.playing_state import PlayingStateManager
 from oopz.remote_fetch import SafeRemoteFetcher
 
 logger = get_logger("SenderGateway")
@@ -47,6 +48,7 @@ class SenderGateway:
         self._auto_recall_scheduler: Any = None
         self._role_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self.voice_channels: Container[str] = frozenset()
+        self.playing_state = PlayingStateManager(self)
 
     def bind_auto_recall_scheduler(self, scheduler: Any) -> None:
         self._auto_recall_scheduler = scheduler

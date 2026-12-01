@@ -137,6 +137,7 @@ class MentionCommandRouter:
             ),
             (mention_of("autorecall"), lambda arg: self._actions.recall.configure_auto_recall(arg, channel, area)),
             (mention_of("recall"), lambda raw: self._actions.recall.recall(raw or None, channel, area)),
+            (mention_of("playing_state"), lambda raw: self._actions.interaction.configure_playing_state(raw, channel, area)),
             (mention_of("pick"), lambda raw: self._actions.interaction.handle_pick(raw, channel, area, user, "用法: @bot 选择 <编号>")),
             (mention_of("songsearch"), lambda raw: self._services.interaction.music.search_candidates(raw, channel, area, user)),
         )

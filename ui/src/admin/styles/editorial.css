@@ -1939,3 +1939,636 @@ body {
   line-height: 1.65;
   font-family: var(--font-sans);
 }
+
+/* ---------- Game Icon Picker Trigger & Modal Dialog ---------- */
+
+.ed-icon-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  inline-size: 100%;
+  min-block-size: 42px;
+  padding: 5px 10px 5px 7px;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ed-icon-trigger:hover {
+  border-color: var(--rule-strong);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.ed-icon-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.22);
+}
+
+.ed-icon-trigger__thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 7px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink-soft);
+}
+
+.ed-icon-trigger__thumb img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.ed-icon-trigger__label {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.ed-icon-trigger__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: rgba(10, 132, 255, 0.14);
+  color: var(--accent-hover);
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+dialog.ed-icon-picker {
+  padding: 0;
+  margin: auto;
+  inline-size: min(880px, calc(100vw - 32px));
+  block-size: min(82vh, 720px);
+  max-inline-size: none;
+  max-block-size: none;
+  border-radius: 22px;
+  border: 1px solid var(--rule-strong);
+  background: rgba(20, 22, 30, 0.88);
+  color: var(--ink);
+  backdrop-filter: blur(36px) saturate(180%);
+  -webkit-backdrop-filter: blur(36px) saturate(180%);
+  box-shadow: var(--specular), 0 28px 80px rgba(0, 0, 0, 0.58);
+  overflow: hidden;
+}
+
+dialog.ed-icon-picker[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.ed-icon-picker:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ed-icon-picker::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.ed-icon-picker__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--rule);
+  flex-shrink: 0;
+}
+
+.ed-icon-picker__head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ed-icon-picker__title {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.ed-icon-picker__toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--rule);
+  background: rgba(255, 255, 255, 0.02);
+  flex-shrink: 0;
+}
+
+.ed-icon-picker__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ed-icon-picker__search-ico {
+  position: absolute;
+  inset-inline-start: 13px;
+  color: var(--ink-faint);
+  pointer-events: none;
+}
+
+.ed-icon-picker__search-input {
+  padding-inline-start: 38px;
+  padding-inline-end: 34px;
+}
+
+.ed-icon-picker__search-clear {
+  position: absolute;
+  inset-inline-end: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.ed-icon-picker__search-clear:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+}
+
+.ed-icon-picker__filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ed-icon-picker__tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.ed-icon-picker__tab {
+  padding: 5px 11px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.ed-icon-picker__tab:hover {
+  color: var(--ink);
+}
+
+.ed-icon-picker__tab.is-active {
+  background: rgba(10, 132, 255, 0.22);
+  color: var(--ink);
+}
+
+.ed-icon-picker__body {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  padding: 18px 22px 22px;
+}
+
+.ed-icon-picker__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 12px;
+}
+
+.ed-icon-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 8px 10px;
+  border-radius: 14px;
+  border: 1px solid var(--rule);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: center;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 116px auto 128px;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+@supports not (content-visibility: auto) {
+  .ed-icon-tile {
+    contain: layout style paint;
+  }
+}
+
+.ed-icon-tile:hover {
+  transform: translateY(-2px);
+  border-color: var(--rule-strong);
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.ed-icon-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ed-icon-tile.is-selected {
+  border-color: var(--accent);
+  background: rgba(10, 132, 255, 0.16);
+  box-shadow: 0 0 0 1px rgba(10, 132, 255, 0.35), 0 8px 20px rgba(10, 132, 255, 0.18);
+}
+
+.ed-icon-tile__check {
+  position: absolute;
+  inset-block-start: 7px;
+  inset-inline-end: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 18px;
+  block-size: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+}
+
+.ed-icon-tile__img {
+  display: block;
+  inline-size: 56px;
+  block-size: 56px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+}
+
+.ed-icon-tile__name {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ink);
+  max-inline-size: 100%;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-clamp: 2;
+  word-break: break-word;
+}
+
+.ed-icon-tile__id {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  dialog.ed-icon-picker {
+    inline-size: calc(100vw - 16px);
+    block-size: 88vh;
+    border-radius: 18px;
+  }
+  .ed-icon-picker__grid {
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    gap: 8px;
+  }
+}
+
+/* ---------- Area Invite Drawer Trigger & Join Area Dialog ---------- */
+
+.ed-invite-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ed-invite-btn.has-pending {
+  border-color: rgba(255, 198, 92, 0.45);
+  background: rgba(255, 198, 92, 0.12);
+  color: #ffd584;
+}
+
+.ed-invite-btn.has-pending:hover {
+  border-color: rgba(255, 198, 92, 0.7);
+  background: rgba(255, 198, 92, 0.2);
+}
+
+.ed-invite-btn__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 18px;
+  block-size: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f5b942;
+  color: #161410;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.ed-invite-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--rule);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+dialog.ed-join-dialog {
+  padding: 0;
+  margin: auto;
+  inline-size: min(480px, calc(100vw - 32px));
+  max-inline-size: none;
+  border-radius: 20px;
+  border: 1px solid var(--rule-strong);
+  background: rgba(20, 22, 30, 0.9);
+  color: var(--ink);
+  backdrop-filter: blur(36px) saturate(180%);
+  -webkit-backdrop-filter: blur(36px) saturate(180%);
+  box-shadow: var(--specular), 0 28px 80px rgba(0, 0, 0, 0.58);
+  overflow: hidden;
+}
+
+dialog.ed-join-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.ed-join-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ed-join-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.ed-join-dialog__body {
+  display: grid;
+  gap: 14px;
+  padding: 18px 22px 20px;
+}
+
+.ed-join-dialog__err {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 69, 58, 0.35);
+  background: rgba(255, 69, 58, 0.12);
+  color: #ff8a80;
+  font-size: 12.5px;
+}
+
+.ed-join-dialog__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-block-start: 4px;
+}
+
+/* Top-layer entry & exit transitions for native modal dialogs */
+dialog.ed-icon-picker,
+dialog.ed-join-dialog {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.24s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.ed-icon-picker,
+  dialog.ed-join-dialog {
+    transform: translateY(14px) scale(0.95);
+  }
+}
+
+:is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing])) {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing])) {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@starting-style {
+  :is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing])) {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing])) {
+      transform: translateY(14px) scale(0.95);
+    }
+  }
+}
+
+dialog.ed-icon-picker::backdrop,
+dialog.ed-join-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(4, 6, 12, 0);
+  backdrop-filter: blur(0px);
+  -webkit-backdrop-filter: blur(0px);
+  transition-property: background-color, backdrop-filter, -webkit-backdrop-filter, display, overlay;
+  transition-duration: 0.24s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+}
+
+:is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing]))::backdrop {
+  background-color: rgba(4, 6, 12, 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+@starting-style {
+  :is(dialog.ed-icon-picker[open], dialog.ed-join-dialog[open]):where(:not([data-closing]))::backdrop {
+    background-color: rgba(4, 6, 12, 0);
+    backdrop-filter: blur(0px);
+    -webkit-backdrop-filter: blur(0px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.ed-icon-picker,
+  dialog.ed-join-dialog,
+  dialog.ed-icon-picker::backdrop,
+  dialog.ed-join-dialog::backdrop {
+    transition-duration: 0.1s;
+  }
+}
+
+.ed-area-skeleton .ed-skel-line {
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.04));
+  background-size: 200% 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ed-area-skeleton .ed-skel-line {
+    animation: ed-shimmer 1.5s infinite linear;
+  }
+}
+
+/* ---------- Help Toggletip ("?" hover/focus/click popover) ---------- */
+
+.ed-label-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ed-helptip {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ed-helptip__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: help;
+  --interest-delay-start: 0.14s;
+  interest-delay-start: var(--interest-delay-start);
+  --interest-delay-end: 0.12s;
+  interest-delay-end: var(--interest-delay-end);
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.ed-helptip__btn:hover,
+.ed-helptip__btn:focus-visible,
+.ed-helptip__btn:is(:interest-source, .interest-source) {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.1);
+  outline: none;
+}
+
+.ed-helptip__btn:focus-visible {
+  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.45);
+}
+
+.ed-helptip__pop[popover] {
+  max-inline-size: min(320px, calc(100vw - 24px));
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--rule-strong);
+  background: rgba(18, 20, 28, 0.94);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0;
+  text-align: left;
+  white-space: normal;
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: var(--specular), 0 12px 32px rgba(0, 0, 0, 0.48);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.18s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ed-helptip__pop[popover] {
+    transform: translateY(4px) scale(0.97);
+  }
+}
+
+.ed-helptip__pop[popover]:is(:popover-open, .\:popover-open) {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ed-helptip__pop[popover]:is(:popover-open, .\:popover-open) {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@starting-style {
+  .ed-helptip__pop[popover]:is(:popover-open, .\:popover-open) {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .ed-helptip__pop[popover]:is(:popover-open, .\:popover-open) {
+      transform: translateY(4px) scale(0.97);
+    }
+  }
+}
+
+@supports (position-area: block-start) {
+  .ed-helptip__pop[popover] {
+    inset: auto;
+    margin: 0 0 8px 0;
+    position-area: block-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-start) {
+  .ed-helptip__pop[popover] {
+    position: fixed;
+    margin: 0;
+    inset: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ed-helptip__pop[popover] {
+    transition-duration: 0.08s;
+  }
+}

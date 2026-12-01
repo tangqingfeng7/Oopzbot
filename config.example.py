@@ -205,6 +205,16 @@ MESSAGE_STATS_CONFIG = {
     "enabled": True,
 }
 
+# Bot 当前动态配置（Oopz 个人资料卡片与成员列表中的「正在玩 / 正在听」状态）
+PLAYING_STATE_CONFIG = {
+    "enabled": True,                   # 是否允许 Bot 显示当前动态（关闭后立即清空线上动态）
+    "sync_music": True,                # 语音频道放歌时自动将当前歌曲同步为「正在听」动态，停播后恢复空闲默认动态
+    "default_display": "",             # 空闲默认动态类型：""=不显示，"GAME"=正在玩，"MUSIC"=正在听
+    "default_text": "",                # 空闲默认文案（GAME 为游戏/自定义名；MUSIC 为歌名，留空仅显示音乐软件）
+    "default_game_id": 0,              # GAME 模式借用的官方游戏图标 ID（0=按文案自动匹配或默认手柄，任意正整数可配任意自定义文案）
+    "default_music_app": "网易云音乐",  # MUSIC 默认播放器名（网易云音乐 / QQ音乐 / 酷狗音乐 自动配图标，也支持自定义）
+}
+
 # 音乐播放配置
 MUSIC_CONFIG = {
     "auto_play_enabled": True,          # 队列播完是否自动随机播放喜欢列表

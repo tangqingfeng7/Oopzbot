@@ -1,8 +1,201 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useSpring } from "framer-motion";
-import { Check, ChevronDown, Search, X } from "lucide-react";
+import { Check, ChevronDown, CircleHelp, Search, X } from "lucide-react";
 import type { AreaItem, NavItem } from "../lib/api";
+
+/* ---------- Top-Layer Dialog Exit Helper ---------- */
+
+let _supportsDisplayTransition: boolean | undefined;
+
+function canTransitionDisplay(): boolean {
+  if (_supportsDisplayTransition !== undefined) return _supportsDisplayTransition;
+  if (typeof window === "undefined" || !window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
+    return false;
+  }
+  const probe = document.createElement("div");
+  probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = "none";
+  _supportsDisplayTransition = getComputedStyle(probe).display === "block";
+  probe.remove();
+  return _supportsDisplayTransition;
+}
+
+function supportsTopLayerExit(): boolean {
+  return typeof window !== "undefined" && Boolean(window.CSS?.supports?.("overlay", "auto")) && canTransitionDisplay();
+}
+
+export async function closeTopLayerDialog(dialog: HTMLDialogElement | null): Promise<void> {
+  if (!dialog || !dialog.open) return;
+  if (!supportsTopLayerExit()) {
+    if (dialog.hasAttribute("data-closing")) return;
+    dialog.setAttribute("data-closing", "");
+    const animations = dialog.getAnimations({ subtree: true });
+    if (animations.length > 0) {
+      await Promise.race([
+        Promise.allSettled(animations.map((a) => a.finished)),
+        new Promise((r) => window.setTimeout(r, 400)),
+      ]);
+    }
+    if (!dialog.hasAttribute("data-closing")) return;
+    dialog.removeAttribute("data-closing");
+  }
+  if (dialog.open) dialog.close();
+}
+
+/* ---------- Hover / Focus / Click Help Toggletip ---------- */
+
+let _supportsHintPopover: boolean | undefined;
+function supportsHintPopover(): boolean {
+  if (_supportsHintPopover !== undefined) return _supportsHintPopover;
+  if (typeof document === "undefined") return false;
+  const probe = document.createElement("div");
+  try {
+    (probe as unknown as { popover: string }).popover = "hint";
+    _supportsHintPopover = (probe as unknown as { popover: string }).popover === "hint";
+  } catch {
+    _supportsHintPopover = false;
+  }
+  return _supportsHintPopover;
+}
+
+export function HelpTip({ text, label }: { text: string; label?: string }) {
+  const uid = useId().replace(/:/g, "");
+  const tipId = `ed-helptip-${uid}`;
+  const anchorName = `--ed-helptip-${uid}`;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
+  const [open, setOpen] = useState(false);
+
+  const hasNativeInterest =
+    typeof HTMLButtonElement !== "undefined" && "interestForElement" in HTMLButtonElement.prototype;
+  const hasNativeAnchor =
+    typeof window !== "undefined" && Boolean(window.CSS?.supports?.("position-area: block-start"));
+
+  const positionFallback = () => {
+    if (hasNativeAnchor) return;
+    const btn = triggerRef.current;
+    const tip = tipRef.current;
+    if (!btn || !tip) return;
+    const rect = btn.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    const w = tipRect.width || 280;
+    const h = tipRect.height || 64;
+    const gap = 8;
+    const above = rect.top - h - gap >= 12;
+    const top = above ? rect.top - h - gap : Math.min(window.innerHeight - h - 12, rect.bottom + gap);
+    const left = Math.max(12, Math.min(window.innerWidth - w - 12, rect.left + rect.width / 2 - w / 2));
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  };
+
+  useEffect(() => {
+    const tip = tipRef.current;
+    if (!tip) return;
+    const onBeforeToggle = (e: Event) => {
+      const te = e as Event & { newState?: string };
+      if (te.newState === "open" && !supportsHintPopover() && tip.getAttribute("popover") === "hint") {
+        (tip as unknown as { popover: string }).popover = "auto";
+      }
+    };
+    const onToggle = (e: Event) => {
+      const te = e as Event & { newState?: string };
+      const isOpen = te.newState === "open";
+      setOpen(isOpen);
+      if (isOpen) {
+        window.requestAnimationFrame(positionFallback);
+      }
+    };
+    tip.addEventListener("beforetoggle", onBeforeToggle);
+    tip.addEventListener("toggle", onToggle);
+    return () => {
+      tip.removeEventListener("beforetoggle", onBeforeToggle);
+      tip.removeEventListener("toggle", onToggle);
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    };
+  }, [hasNativeAnchor]);
+
+  const cancelHide = () => {
+    if (hideTimerRef.current) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  };
+
+  const openTip = () => {
+    cancelHide();
+    if (hasNativeInterest) return;
+    const tip = tipRef.current as (HTMLDivElement & { showPopover?: (opts?: { source?: HTMLElement }) => void }) | null;
+    if (!tip || tip.matches(":popover-open")) return;
+    try {
+      if (triggerRef.current) {
+        try {
+          tip.showPopover?.({ source: triggerRef.current });
+        } catch {
+          tip.showPopover?.();
+        }
+      } else {
+        tip.showPopover?.();
+      }
+      positionFallback();
+    } catch {
+      // ignore if already open
+    }
+  };
+
+  const scheduleHide = () => {
+    if (hasNativeInterest) return;
+    cancelHide();
+    hideTimerRef.current = window.setTimeout(() => {
+      const tip = tipRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
+      if (!tip || !tip.matches(":popover-open")) return;
+      try {
+        tip.hidePopover?.();
+      } catch {
+        // ignore
+      }
+    }, 140);
+  };
+
+  return (
+    <span className="ed-helptip">
+      <button
+        ref={triggerRef}
+        type="button"
+        className="ed-helptip__btn"
+        style={hasNativeAnchor ? ({ anchorName } as React.CSSProperties) : undefined}
+        aria-label={label ? `${label}说明` : "查看说明"}
+        aria-expanded={open}
+        {...({
+          interestfor: tipId,
+          popovertarget: tipId,
+          popovertargetaction: "show",
+        } as Record<string, string>)}
+        onMouseEnter={openTip}
+        onMouseLeave={scheduleHide}
+        onFocus={openTip}
+        onBlur={scheduleHide}
+      >
+        <CircleHelp size={14} aria-hidden="true" />
+      </button>
+      <div
+        ref={tipRef}
+        id={tipId}
+        role="tooltip"
+        className="ed-helptip__pop"
+        style={hasNativeAnchor ? ({ positionAnchor: anchorName } as React.CSSProperties) : undefined}
+        {...({ popover: "hint" } as Record<string, string>)}
+        onMouseEnter={cancelHide}
+        onMouseLeave={scheduleHide}
+      >
+        {text}
+      </div>
+    </span>
+  );
+}
 
 /* ---------- Smooth Rolling Number ---------- */
 
@@ -572,6 +765,7 @@ export function AreaStrip({
   onReorder: (next: AreaItem[]) => void;
 }) {
   const dragIdRef = useRef<string | null>(null);
+  const pillLayoutId = `area-active-pill-${useId()}`;
 
   return (
     <div className="ed-area-strip" role="tablist">
@@ -583,7 +777,7 @@ export function AreaStrip({
         >
           {value === "__all__" && (
             <motion.span
-              layoutId="area-active-pill"
+              layoutId={pillLayoutId}
               className="ed-area-tab__pill"
               transition={{ type: "spring", stiffness: 460, damping: 34 }}
             />
@@ -622,7 +816,7 @@ export function AreaStrip({
           >
             {active && (
               <motion.span
-                layoutId="area-active-pill"
+                layoutId={pillLayoutId}
                 className="ed-area-tab__pill"
                 transition={{ type: "spring", stiffness: 460, damping: 34 }}
               />

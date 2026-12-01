@@ -42,6 +42,7 @@ CONFIG_GROUP_SOURCES: dict[str, str] = {
     "qq_music": "QQ_MUSIC_CONFIG",
     "bilibili_music": "BILIBILI_MUSIC_CONFIG",
     "message_stats": "MESSAGE_STATS_CONFIG",
+    "playing_state": "PLAYING_STATE_CONFIG",
     "screen_share": "SCREEN_SHARE_CONFIG",
 }
 
@@ -98,6 +99,7 @@ CONFIG_FIELD_SCHEMA: dict[str, dict[str, dict]] = {
         "login_password": {"type": "str", "max_len": 256, "sensitive": True, "default": ""},
         "default_area": {"type": "str", "max_len": 128, "default": ""},
         "default_channel": {"type": "str", "max_len": 128, "default": ""},
+        "use_announcement_style": {"type": "bool", "default": False},
         "proxy": {"type": "str", "max_len": 300, "default": ""},
         "agora_app_id": {"type": "str", "max_len": 128, "default": "358eebceadb94c2a9fd91ecd7b341602"},
         "agora_init_timeout": {"type": "int", "min": 10, "max": 7200, "default": 1800},
@@ -139,6 +141,14 @@ CONFIG_FIELD_SCHEMA: dict[str, dict[str, dict]] = {
     },
     "message_stats": {
         "enabled": {"type": "bool", "default": True},
+    },
+    "playing_state": {
+        "enabled": {"type": "bool", "default": True},
+        "sync_music": {"type": "bool", "default": True},
+        "default_display": {"type": "str", "max_len": 16, "format": "playing_state_display", "default": ""},
+        "default_text": {"type": "str", "max_len": 64, "default": ""},
+        "default_game_id": {"type": "int", "min": 0, "max": 999999, "default": 0},
+        "default_music_app": {"type": "str", "max_len": 32, "default": "网易云音乐"},
     },
     "screen_share": {
         "enabled": {"type": "bool", "default": False},
@@ -197,6 +207,7 @@ COMMAND_COOLDOWN_CONFIG = _GROUP_TARGETS["command_cooldown"]
 QQ_MUSIC_CONFIG = _GROUP_TARGETS["qq_music"]
 BILIBILI_MUSIC_CONFIG = _GROUP_TARGETS["bilibili_music"]
 MESSAGE_STATS_CONFIG = _GROUP_TARGETS["message_stats"]
+PLAYING_STATE_CONFIG = _GROUP_TARGETS["playing_state"]
 SCREEN_SHARE_CONFIG = _GROUP_TARGETS["screen_share"]
 
 # ---------------------------------------------------------------------------
@@ -401,6 +412,18 @@ def to_bool(value: object) -> bool:
     raise ValueError("布尔值格式无效")
 
 
+def normalize_playing_state_display(raw: object) -> str:
+    """规范化并校验当前动态展示类型（空串 / GAME / MUSIC）。"""
+    text = "" if raw is None else str(raw).strip().upper()
+    if text in {"", "NONE", "OFF", "CLEAR"}:
+        return ""
+    if text in {"GAME", "PLAY", "PLAYING"}:
+        return "GAME"
+    if text in {"MUSIC", "SONG", "LISTEN"}:
+        return "MUSIC"
+    raise ValueError("动态类型仅支持留空、GAME 或 MUSIC")
+
+
 def coerce_config_value(meta: dict, raw: object) -> object:
     value_type = meta.get("type")
     if value_type == "bool":
@@ -442,6 +465,8 @@ def coerce_config_value(meta: dict, raw: object) -> object:
             raise ValueError(f"长度不能超过 {max_len}")
         if meta.get("format") == "admin_path":
             return normalize_admin_path(text)
+        if meta.get("format") == "playing_state_display":
+            return normalize_playing_state_display(text)
         return text
     if value_type == "str_list":
         if isinstance(raw, str):
@@ -465,54 +490,76 @@ def coerce_config_value(meta: dict, raw: object) -> object:
 
 
 # ---------------------------------------------------------------------------
-# 管理后台配置更新（先改当前进程，再写回 config.py）
+# 管理后台配置更新
 # ---------------------------------------------------------------------------
 
 
-def apply_config_updates(updates: dict) -> tuple[dict, list[str], dict]:
-    applied: dict = {}
+def _validate_config_patch(group_name: str, patch: object) -> tuple[dict, list[str]]:
+    group = CONFIG_GROUPS.get(group_name)
+    if group is None:
+        return {}, [f"未知配置分组: {group_name}"]
+    if not isinstance(patch, dict):
+        return {}, [f"配置分组 {group_name} 必须是对象"]
+    values = {}
     errors: list[str] = []
-    persist_payload: dict = {}
-    for group_name, patch in (updates or {}).items():
-        group = CONFIG_GROUPS.get(group_name)
-        if not group:
-            errors.append(f"未知配置分组: {group_name}")
+    for field, raw in patch.items():
+        meta = group["fields"].get(field)
+        if not meta:
+            errors.append(f"配置项不允许修改: {group_name}.{field}")
             continue
-        if not isinstance(patch, dict):
-            errors.append(f"配置分组 {group_name} 必须是对象")
+        if meta.get("sensitive") and (raw is None or str(raw).strip() == ""):
             continue
-        target = group.get("target")
-        fields = group.get("fields", {})
-        if not isinstance(target, dict):
-            errors.append(f"配置分组 {group_name} 不可写")
-            continue
-        for field, raw in patch.items():
-            meta = fields.get(field)
-            if not meta:
-                errors.append(f"配置项不允许修改: {group_name}.{field}")
+        try:
+            values[field] = coerce_config_value(meta, raw)
+        except (ValueError, TypeError, OverflowError) as exc:
+            errors.append(f"配置项 {group_name}.{field} 校验失败: {exc}")
+    return values, errors
+
+
+def apply_config_updates(updates: dict, *, persist: bool = False) -> tuple[dict, list[str], dict]:
+    with config_file_write_lock():
+        changes: dict[str, dict] = {}
+        persist_payload: dict[str, dict] = {}
+        errors: list[str] = []
+        for name, patch in (updates or {}).items():
+            values, invalid = _validate_config_patch(name, patch)
+            errors.extend(invalid)
+            if not values or (name == "playing_state" and invalid):
                 continue
-            if meta.get("sensitive") and (raw is None or str(raw).strip() == ""):
-                continue
+            target = CONFIG_GROUPS[name]["target"]
+            changed = {
+                key: value for key, value in values.items()
+                if key not in target or type(target[key]) is not type(value) or target[key] != value
+            }
+            if changed:
+                changes[name] = changed
+            to_write = changed
+            if name == "playing_state" and persist:
+                baseline = CONFIG_BASELINES[name]
+                to_write = {key: value for key, value in values.items() if baseline.get(key) != value}
+            if to_write:
+                persist_payload[name] = to_write
+
+        if persist and persist_payload:
             try:
-                value = coerce_config_value(meta, raw)
-            except Exception as e:
-                errors.append(f"配置项 {group_name}.{field} 校验失败: {e}")
-                continue
-            if (
-                field in target
-                and type(target[field]) is type(value)
-                and target[field] == value
-            ):
-                continue
-            target[field] = value
-            applied.setdefault(group_name, {})
-            persist_payload.setdefault(group_name, {})
-            if meta.get("sensitive"):
-                applied[group_name][field] = "***"
+                persist_config_updates(persist_payload)
+            except Exception as exc:
+                logger.warning("保存配置到 config.py 失败: %s", exc)
+                errors.append(f"保存 config.py 失败: {exc}")
+                changes.pop("playing_state", None)
+                persist_payload = {}
             else:
-                applied[group_name][field] = value
-            persist_payload[group_name][field] = value
-    return applied, errors, persist_payload
+                CONFIG_BASELINES["playing_state"].update(persist_payload.get("playing_state", {}))
+
+        applied = {}
+        for name, fields in changes.items():
+            group = CONFIG_GROUPS[name]
+            group["target"].update(fields)
+            applied[name] = {
+                key: "***" if group["fields"][key].get("sensitive") else value
+                for key, value in fields.items()
+            }
+        return applied, errors, persist_payload
 
 
 def _python_literal(value: object) -> str:
@@ -588,6 +635,36 @@ def _format_config_assignment(source_name: str, values: dict) -> str:
     return "".join(lines)
 
 
+def _append_dict_fields(
+    text: str, lines: list[str], offsets: list[int], node: ast.Dict, fields: list[str],
+) -> list[tuple[int, int, str]]:
+    """在字典结束处补字段，保留原有表达式、行尾注释与缩进。"""
+    _, end = _node_span(lines, offsets, node)
+    assert node.end_lineno is not None
+    close = end - 1
+    line_start = offsets[node.end_lineno - 1]
+    prefix = text[line_start:close]
+    if prefix.strip():
+        separator = ""
+        if node.keys:
+            separator = " " if prefix.rstrip().endswith(",") else ", "
+        return [(close, close, separator + ", ".join(fields))]
+
+    edits = [(line_start, line_start, "".join(f"{prefix}    {field},\n" for field in fields))]
+    if node.values:
+        _, last_value_end = _node_span(lines, offsets, node.values[-1])
+        # 最后一个值可能被括号包住，逗号应放在右括号之后、注释之前。
+        last_token_end = pos = last_value_end
+        for line in text[pos:line_start].splitlines(keepends=True):
+            code = line.partition("#")[0].rstrip()
+            if code:
+                last_token_end = pos + len(code)
+            pos += len(line)
+        if text[last_token_end - 1] != ",":
+            edits.append((last_token_end, last_token_end, ","))
+    return edits
+
+
 def persist_config_updates(updates: dict, path: str | None = None) -> None:
     """把后台保存的配置写回 config.py；内存生效由 apply_config_updates 负责。"""
     with config_file_write_lock():
@@ -634,6 +711,7 @@ def _persist_config_updates_locked(updates: dict, path: str | None = None) -> No
             if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
                 existing_keys[key_node.value] = value_node
 
+        missing_fields: list[str] = []
         for field, value in values.items():
             literal = _python_literal(value)
             value_node = existing_keys.get(field)
@@ -642,16 +720,9 @@ def _persist_config_updates_locked(updates: dict, path: str | None = None) -> No
                 replacements.append((start, end, literal))
                 continue
 
-            end_lineno = dict_node.end_lineno
-            if end_lineno is None:
-                raise RuntimeError(f"{source_name} 配置节点缺少结束行")
-            closing_line = lines[end_lineno - 1]
-            closing_indent = closing_line[: len(closing_line) - len(closing_line.lstrip())]
-            entry_indent = closing_indent + "    "
-            insert_pos = offsets[end_lineno - 1]
-            insertions.setdefault(insert_pos, []).append(
-                f"{entry_indent}{_python_literal(field)}: {literal},\n"
-            )
+            missing_fields.append(f"{_python_literal(field)}: {literal}")
+        if missing_fields:
+            replacements.extend(_append_dict_fields(text, lines, offsets, dict_node, missing_fields))
 
     edits: list[tuple[int, int, str]] = replacements[:]
     for pos, chunks in insertions.items():
@@ -699,24 +770,29 @@ def _persist_admin_uids_locked(uids: list, path: str | None = None) -> None:
 
 def reload_config_from_file() -> None:
     """重新读取 config.py，并把值同步到现有字典引用，避免重启。"""
-    old_admin_uids = getattr(runtime_config, "ADMIN_UIDS", None)
-    importlib.invalidate_caches()
-    importlib.reload(runtime_config)
-    for group_name, source_name in CONFIG_GROUP_SOURCES.items():
-        group = CONFIG_GROUPS.get(group_name)
-        if not group:
-            continue
-        target = group.get("target")
-        fresh = getattr(runtime_config, source_name, None)
-        if isinstance(target, dict) and isinstance(fresh, dict):
-            target.clear()
-            target.update(copy.deepcopy(fresh))
-            setattr(runtime_config, source_name, target)
-    fresh_admin_uids = getattr(runtime_config, "ADMIN_UIDS", None)
-    if isinstance(old_admin_uids, list) and isinstance(fresh_admin_uids, list):
-        old_admin_uids.clear()
-        old_admin_uids.extend(str(uid) for uid in fresh_admin_uids)
-        runtime_config.ADMIN_UIDS = old_admin_uids
+    with config_file_write_lock():
+        old_admin_uids = getattr(runtime_config, "ADMIN_UIDS", None)
+        importlib.invalidate_caches()
+        importlib.reload(runtime_config)
+        for group_name, source_name in CONFIG_GROUP_SOURCES.items():
+            group = CONFIG_GROUPS.get(group_name)
+            if not group:
+                continue
+            target = group.get("target")
+            fresh = getattr(runtime_config, source_name, None)
+            if group_name == "playing_state" and (fresh is None or fresh is target):
+                fresh = group_defaults(group_name)
+            if isinstance(target, dict) and isinstance(fresh, dict):
+                target.clear()
+                target.update(copy.deepcopy(fresh))
+                setattr(runtime_config, source_name, target)
+                if group_name == "playing_state":
+                    CONFIG_BASELINES[group_name] = target.copy()
+        fresh_admin_uids = getattr(runtime_config, "ADMIN_UIDS", None)
+        if isinstance(old_admin_uids, list) and isinstance(fresh_admin_uids, list):
+            old_admin_uids.clear()
+            old_admin_uids.extend(str(uid) for uid in fresh_admin_uids)
+            runtime_config.ADMIN_UIDS = old_admin_uids
 
 
 def config_snapshot() -> dict:

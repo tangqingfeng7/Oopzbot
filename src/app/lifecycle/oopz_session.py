@@ -377,6 +377,10 @@ class OopzSession:
     async def _handle_sdk_ready(self, _ctx) -> None:
         self._ready.set()
         logger.info("Oopz-SDK WebSocket ready")
+        sender = getattr(self, "sender", None)
+        playing_state = getattr(sender, "playing_state", None)
+        if playing_state is not None:
+            playing_state.on_session_ready()
 
     async def _handle_sdk_raw(self, _ctx, event) -> None:
         raw = dict(getattr(event, "raw", {}) or {})
@@ -477,6 +481,11 @@ class OopzSession:
         await self._run_task
 
     async def stop(self) -> None:
+        sender = getattr(self, "sender", None)
+        playing_state = getattr(sender, "playing_state", None)
+        if playing_state is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(playing_state.close(), timeout=2.0)
         poll, self._voice_chat_task = self._voice_chat_task, None
         if poll is not None:
             poll.cancel()
