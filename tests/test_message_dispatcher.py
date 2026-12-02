@@ -15,7 +15,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from core.message_dispatcher import MessageDispatcher  # noqa: E402
+from infrastructure.runtime.message_dispatcher import MessageDispatcher  # noqa: E402
 
 
 async def _wait_until(predicate, timeout: float = 2.0) -> bool:

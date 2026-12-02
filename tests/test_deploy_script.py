@@ -5,7 +5,7 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -91,8 +91,11 @@ class NeteaseDirTest(unittest.TestCase):
             )
 
     def test_absolute_path_is_kept(self) -> None:
-        with patch.object(deploy, "config_value", return_value="/opt/ncm"):
-            self.assertEqual(deploy.netease_dir(), Path("/opt/ncm"))
+        import tempfile
+
+        abs_path = Path(tempfile.gettempdir()).resolve() / "ncm"
+        with patch.object(deploy, "config_value", return_value=str(abs_path)):
+            self.assertEqual(deploy.netease_dir(), abs_path)
 
 
 class NeteaseInstallTest(unittest.TestCase):
@@ -139,132 +142,142 @@ class NeteaseInstallTest(unittest.TestCase):
 
 
 class ConfigWriteTest(unittest.TestCase):
-    """写凭据不能破坏 config.py：它是会被 import 的 Python 源码。"""
+    """写凭据不能破坏 config/settings.yaml 的 YAML 结构与其他字段。"""
 
     def test_writes_values_without_breaking_the_file(self) -> None:
-        from oopz.credentials import _replace_config_value
+        import tempfile
 
-        original = (
-            "OOPZ_CONFIG = {\n"
-            '    "login_phone": "",     # 账号\n'
-            '    "login_password": "",  # 密码\n'
-            '    "base_url": "https://gateway.oopz.cn",\n'
-            "}\n"
-        )
-        content, ok_phone = _replace_config_value(original, "login_phone", "13800000000")
-        content, ok_pw = _replace_config_value(content, "login_password", "secret")
+        import yaml
 
-        self.assertTrue(ok_phone and ok_pw)
-        self.assertIn('"login_phone": "13800000000"', content)
-        self.assertIn('"login_password": "secret"', content)
-        self.assertIn("# 账号", content, "注释要保留，用户还得看着它改配置")
-        self.assertIn('"base_url": "https://gateway.oopz.cn"', content, "别的字段不能动")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings_path = root / "config" / "settings.yaml"
+            settings_path.parent.mkdir(parents=True)
+            settings_path.write_text(
+                yaml.safe_dump(
+                    {
+                        "oopz": {
+                            "login_phone": "",
+                            "login_password": "",
+                            "base_url": "https://gateway.oopz.cn",
+                        }
+                    },
+                    allow_unicode=True,
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(deploy, "ROOT", root):
+                deploy.write_login("13800000000", "secret")
 
-        namespace: dict = {}
-        exec(compile(content, "config.py", "exec"), namespace)
-        self.assertEqual(namespace["OOPZ_CONFIG"]["login_phone"], "13800000000")
+            saved = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["oopz"]["login_phone"], "13800000000")
+            self.assertEqual(saved["oopz"]["login_password"], "secret")
+            self.assertEqual(saved["oopz"]["base_url"], "https://gateway.oopz.cn")
 
 
 class SectionAwareConfigWriteTest(unittest.TestCase):
-    """api_key / cookie 这类键名多个配置块里都有，写错块是静默的。"""
+    """cookie / enabled 这类键名多个配置块里都有，写错块是静默的。"""
 
-    SAMPLE = (
-        'OOPZ_CONFIG = {\n    "proxy": "",\n}\n\n'
-        'NETEASE_CLOUD = {\n    "cookie": "",   # 网易云\n}\n\n'
-        'WEB_PLAYER_CONFIG = {\n'
-        '    "enabled": False,\n'
-        '    "url": "",\n'
-        '    "cookie_secure": False,\n'
-        '    "admin_cookie_secure": False,\n'
-        '}\n\n'
-        'SCREEN_SHARE_CONFIG = {\n'
-        '    "enabled": False,\n'
-        '    "agora_app_id": "",\n'
-        '    "agora_app_certificate": "",\n'
-        '}\n\n'
-        'ONEBOT_V11_CONFIG = {\n    "enabled": False,\n}\n\n'
-        'ADMIN_UIDS = [\n    # "用户UID",\n]\n'
-    )
+    SAMPLE: ClassVar[dict[str, Any]] = {
+        "oopz": {"proxy": ""},
+        "netease": {"cookie": ""},
+        "web_player": {
+            "enabled": False,
+            "url": "",
+            "cookie_secure": False,
+            "admin_cookie_secure": False,
+        },
+        "screen_share": {
+            "enabled": False,
+            "agora_app_id": "",
+            "agora_app_certificate": "",
+        },
+        "onebot_v11": {"enabled": False},
+        "admin_uids": [],
+    }
 
     def test_writes_into_the_right_section(self) -> None:
-        content, ok = deploy.set_config_field(self.SAMPLE, "WEB_PLAYER_CONFIG", "enabled", True)
+        updated, ok = deploy.set_config_field(self.SAMPLE, "web_player", "enabled", True)
 
         self.assertTrue(ok)
-        self.assertIn('WEB_PLAYER_CONFIG = {\n    "enabled": True,', content)
-        self.assertIn('ONEBOT_V11_CONFIG = {\n    "enabled": False,', content)
+        self.assertTrue(updated["web_player"]["enabled"])
+        self.assertFalse(updated["onebot_v11"]["enabled"])
 
     def test_cookie_goes_to_netease_not_elsewhere(self) -> None:
-        content, ok = deploy.set_config_field(self.SAMPLE, "NETEASE_CLOUD", "cookie", "MUSIC_U=x")
+        updated, ok = deploy.set_config_field(self.SAMPLE, "netease", "cookie", "MUSIC_U=x")
 
         self.assertTrue(ok)
-        self.assertIn('"cookie": "MUSIC_U=x",   # 网易云', content, "注释要留着")
+        self.assertEqual(updated["netease"]["cookie"], "MUSIC_U=x")
 
-    def test_boolean_field_is_written_without_quotes(self) -> None:
-        content, ok = deploy.set_config_field(self.SAMPLE, "WEB_PLAYER_CONFIG", "enabled", True)
+    def test_boolean_field_is_written_as_bool(self) -> None:
+        updated, ok = deploy.set_config_field(self.SAMPLE, "web_player", "enabled", True)
 
         self.assertTrue(ok)
-        self.assertIn('"enabled": True', content)
-        self.assertNotIn('"enabled": "True"', content, "布尔值加引号会变成真值字符串")
+        self.assertIs(updated["web_player"]["enabled"], True)
 
     def test_unknown_section_is_a_no_op(self) -> None:
-        content, ok = deploy.set_config_field(self.SAMPLE, "NO_SUCH_CONFIG", "api_key", "x")
+        updated, ok = deploy.set_config_field(self.SAMPLE, "no_such_section", "api_key", "x")
 
         self.assertFalse(ok)
-        self.assertEqual(content, self.SAMPLE, "找不到配置块时不能乱改")
+        self.assertEqual(updated, self.SAMPLE, "找不到配置块时不能乱改")
 
     def test_admin_uids_list_is_rewritten(self) -> None:
-        content, ok = deploy.set_admin_uids(self.SAMPLE, ["uid-1", "uid-2"])
+        updated, ok = deploy.set_admin_uids(self.SAMPLE, ["uid-1", "uid-2"])
 
         self.assertTrue(ok)
-        namespace: dict = {}
-        exec(compile(content, "config.py", "exec"), namespace)
-        self.assertEqual(namespace["ADMIN_UIDS"], ["uid-1", "uid-2"])
+        self.assertEqual(updated["admin_uids"], ["uid-1", "uid-2"])
 
-    def test_result_is_still_valid_python(self) -> None:
-        content = self.SAMPLE
+    def test_result_is_valid_json(self) -> None:
+        import json
+
+        data = self.SAMPLE
         for section, key, value in (
-            ("WEB_PLAYER_CONFIG", "enabled", True),
-            ("NETEASE_CLOUD", "cookie", 'has "quotes" inside'),
-            ("OOPZ_CONFIG", "proxy", "http://127.0.0.1:7890"),
+            ("web_player", "enabled", True),
+            ("netease", "cookie", 'has "quotes" inside'),
+            ("oopz", "proxy", "http://127.0.0.1:7890"),
         ):
-            content, ok = deploy.set_config_field(content, section, key, value)
+            data, ok = deploy.set_config_field(data, section, key, value)
             self.assertTrue(ok, f"{section}.{key} 未写入")
 
-        namespace: dict = {}
-        exec(compile(content, "config.py", "exec"), namespace)
-        self.assertTrue(namespace["WEB_PLAYER_CONFIG"]["enabled"])
-        self.assertEqual(namespace["NETEASE_CLOUD"]["cookie"], 'has "quotes" inside')
-        self.assertEqual(namespace["OOPZ_CONFIG"]["proxy"], "http://127.0.0.1:7890")
+        parsed = json.loads(json.dumps(data, ensure_ascii=False))
+        self.assertTrue(parsed["web_player"]["enabled"])
+        self.assertEqual(parsed["netease"]["cookie"], 'has "quotes" inside')
+        self.assertEqual(parsed["oopz"]["proxy"], "http://127.0.0.1:7890")
 
 
 class ScreenShareDeployTest(unittest.TestCase):
     CONFIG = SectionAwareConfigWriteTest.SAMPLE
 
     def test_first_run_writes_complete_screen_share_config(self) -> None:
+        import json
+        import tempfile
+
         app_id = "a" * 32
         certificate = "b" * 32
-        with (
-            patch.object(
-                deploy,
-                "ask",
-                side_effect=[app_id, "https://bot.example.com/"],
-            ),
-            patch.object(deploy, "ask_secret", return_value=certificate),
-        ):
-            content, enabled = deploy.configure_screen_share(self.CONFIG)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (
+                patch.object(deploy, "ROOT", root),
+                patch.object(
+                    deploy,
+                    "ask",
+                    side_effect=[app_id, "https://bot.example.com/"],
+                ),
+                patch.object(deploy, "ask_secret", return_value=certificate),
+            ):
+                updated, enabled = deploy.configure_screen_share(self.CONFIG)
 
-        self.assertTrue(enabled)
-        namespace: dict = {}
-        exec(compile(content, "config.py", "exec"), namespace)
-        self.assertTrue(namespace["SCREEN_SHARE_CONFIG"]["enabled"])
-        self.assertEqual(namespace["SCREEN_SHARE_CONFIG"]["agora_app_id"], app_id)
-        self.assertEqual(
-            namespace["SCREEN_SHARE_CONFIG"]["agora_app_certificate"],
-            certificate,
-        )
-        self.assertEqual(namespace["WEB_PLAYER_CONFIG"]["url"], "https://bot.example.com")
-        self.assertTrue(namespace["WEB_PLAYER_CONFIG"]["cookie_secure"])
-        self.assertTrue(namespace["WEB_PLAYER_CONFIG"]["admin_cookie_secure"])
+            self.assertTrue(enabled)
+            plugin_cfg_path = root / "config" / "plugins" / "screen_share" / "config.json"
+            self.assertTrue(plugin_cfg_path.exists())
+            plugin_cfg = json.loads(plugin_cfg_path.read_text(encoding="utf-8"))
+            self.assertTrue(plugin_cfg["enabled"])
+            self.assertEqual(plugin_cfg["agora_app_id"], app_id)
+            self.assertEqual(plugin_cfg["agora_app_certificate"], certificate)
+            self.assertEqual(updated["web_player"]["url"], "https://bot.example.com")
+            self.assertTrue(updated["web_player"]["cookie_secure"])
+            self.assertTrue(updated["web_player"]["admin_cookie_secure"])
 
     def test_invalid_credentials_do_not_write_partial_config(self) -> None:
         with (
@@ -276,10 +289,10 @@ class ScreenShareDeployTest(unittest.TestCase):
             patch.object(deploy, "ask_secret", return_value="bad-certificate"),
             patch.object(deploy, "warn"),
         ):
-            content, enabled = deploy.configure_screen_share(self.CONFIG)
+            updated, enabled = deploy.configure_screen_share(self.CONFIG)
 
         self.assertFalse(enabled)
-        self.assertEqual(content, self.CONFIG)
+        self.assertEqual(updated, self.CONFIG)
 
     def test_public_url_requires_https_but_allows_localhost(self) -> None:
         self.assertTrue(deploy.valid_screen_share_url("https://bot.example.com"))
@@ -303,7 +316,7 @@ class ScreenShareDeployTest(unittest.TestCase):
                 deploy.setup_screen_share_assets(install=True)
             run_ok.assert_not_called()
 
-    def test_missing_assets_use_module_local_client_as_recovery_only(self) -> None:
+    def test_missing_assets_rebuild_via_plugin_local_client(self) -> None:
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -312,6 +325,7 @@ class ScreenShareDeployTest(unittest.TestCase):
             client_dir = base / "client"
             asset_dir.mkdir()
             client_dir.mkdir()
+            (client_dir / "package-lock.json").write_text("{}", encoding="utf-8")
 
             def fake_run_ok(command: list[str], **kwargs: Any) -> bool:
                 self.assertEqual(kwargs.get("cwd"), client_dir)
@@ -341,23 +355,32 @@ class ScreenShareDeployTest(unittest.TestCase):
             )
 
     def test_readiness_checks_redis_https_credentials_and_assets(self) -> None:
+        import json
         import tempfile
 
-        content = self.CONFIG
-        for section, key, value in (
-            ("SCREEN_SHARE_CONFIG", "enabled", True),
-            ("SCREEN_SHARE_CONFIG", "agora_app_id", "a" * 32),
-            ("SCREEN_SHARE_CONFIG", "agora_app_certificate", "b" * 32),
-            ("WEB_PLAYER_CONFIG", "url", "https://bot.example.com"),
-        ):
-            content, ok = deploy.set_config_field(content, section, key, value)
-            self.assertTrue(ok)
+        data, ok = deploy.set_config_field(self.CONFIG, "web_player", "url", "https://bot.example.com")
+        self.assertTrue(ok)
+        plugin_cfg = {
+            "enabled": True,
+            "agora_app_id": "a" * 32,
+            "agora_app_certificate": "b" * 32,
+        }
+
+        import yaml
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             asset_dir = root / "assets"
             asset_dir.mkdir()
-            (root / "config.py").write_text(content, encoding="utf-8")
+            settings_path = root / "config" / "settings.yaml"
+            settings_path.parent.mkdir(parents=True)
+            settings_path.write_text(
+                yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            plugin_path = root / "config" / "plugins" / "screen_share" / "config.json"
+            plugin_path.parent.mkdir(parents=True)
+            plugin_path.write_text(json.dumps(plugin_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
             for name in deploy.SCREEN_SHARE_REQUIRED_ASSETS:
                 (asset_dir / name).write_text("asset", encoding="utf-8")
             with (
@@ -371,12 +394,20 @@ class ScreenShareDeployTest(unittest.TestCase):
         self.assertTrue(ready)
         self.assertEqual(reasons, [])
 
-    def test_docker_release_uses_compiled_assets_without_node_modules(self) -> None:
+    def test_docker_release_uses_multistage_ui_build_without_node_in_runtime(self) -> None:
         dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
         dockerignore = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
-        self.assertIn("/app/plugins/screen_share/assets/app.js", dockerfile)
-        self.assertNotIn("npm install", dockerfile)
+        self.assertIn("AS ui-builder", dockerfile)
+        self.assertIn("COPY --from=ui-builder", dockerfile)
+        self.assertIn("/build/plugins/*/client", dockerfile)
+        self.assertNotIn("screen_share", dockerfile)
+        runtime_stage = dockerfile.split("FROM python:", 1)[1]
+        self.assertNotIn("npm ", runtime_stage)
+        self.assertNotIn("nodejs", runtime_stage)
         self.assertIn("node_modules/", dockerignore)
+        self.assertIn("ui/public/admin/bundle/", dockerignore)
+        self.assertIn("ui/public/player/bundle/", dockerignore)
+        self.assertIn("plugins/*/assets/app.js", dockerignore)
 
 
 class EnvFileTest(unittest.TestCase):

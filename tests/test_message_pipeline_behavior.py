@@ -12,7 +12,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 
-from app.services.runtime import CommandRuntimeView  # noqa: E402
+from application.services.runtime import CommandRuntimeView  # noqa: E402
 
 
 def _runtime(**components: object) -> CommandRuntimeView:
@@ -22,14 +22,14 @@ def _runtime(**components: object) -> CommandRuntimeView:
 
 
 def _build_recent_store():
-    from app.services.runtime import RecentMessageStore
+    from application.services.runtime import RecentMessageStore
 
     return RecentMessageStore()
 
 
 class MessageContextTest(unittest.TestCase):
     def test_message_context_normalizes_message_payload(self) -> None:
-        from app.services.routing.command_message_service import MessageContext
+        from application.services.routing.command_message_service import MessageContext
 
         ctx = MessageContext.from_message(
             {
@@ -52,7 +52,7 @@ class MessageContextTest(unittest.TestCase):
         self.assertFalse(ctx.is_mention_command("(met)bot(met)"))
 
     def test_message_context_extracts_mention_text(self) -> None:
-        from app.services.routing.command_message_service import MessageContext
+        from application.services.routing.command_message_service import MessageContext
 
         ctx = MessageContext.from_message(
             {
@@ -84,12 +84,12 @@ class CommandMessageServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     def _build_service(self):
-        from app.services.routing.command_message_service import CommandMessageService
+        from application.services.routing.command_message_service import CommandMessageService
 
         return CommandMessageService(self.runtime)
 
     def test_remember_message_appends_and_limits_recent_messages(self) -> None:
-        from app.services.routing.command_message_service import MessageContext
+        from application.services.routing.command_message_service import MessageContext
 
         service = self._build_service()
         for index in range(55):
@@ -111,7 +111,7 @@ class CommandMessageServiceTest(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_reject_unauthorized_command_sends_denial_message(self) -> None:
-        from app.services.routing.command_message_service import MessageContext
+        from application.services.routing.command_message_service import MessageContext
 
         service = self._build_service()
         ctx = MessageContext(
@@ -157,12 +157,12 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
         )
 
     def _build_router(self):
-        from app.services.routing.command_router import CommandRouter
+        from application.services.routing.command_router import CommandRouter
 
         return CommandRouter(self.runtime)
 
     async def test_route_mention_dispatches_and_schedules_recall(self) -> None:
-        from app.services.routing.command_message_service import MessageContext
+        from application.services.routing.command_message_service import MessageContext
 
         router = self._build_router()
         ctx = MessageContext(
@@ -186,7 +186,7 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_route_slash_dispatches_and_schedules_recall(self) -> None:
-        from app.services.routing.command_message_service import MessageContext
+        from application.services.routing.command_message_service import MessageContext
 
         router = self._build_router()
         ctx = MessageContext(
@@ -210,7 +210,7 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_route_plain_chat_delegates_to_plugins(self) -> None:
-        from app.services.routing.command_message_service import MessageContext
+        from application.services.routing.command_message_service import MessageContext
 
         router = self._build_router()
         ctx = MessageContext(
@@ -233,7 +233,7 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
 
 class MentionCommandRouterTest(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_command_returns_hint(self) -> None:
-        from app.services.routing.mention_command_router import MentionCommandRouter
+        from application.services.routing.mention_command_router import MentionCommandRouter
 
         sender = Mock()
         plugins = Mock()

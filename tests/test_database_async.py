@@ -10,18 +10,24 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from core import database  # noqa: E402
-from core.database import (  # noqa: E402
+from infrastructure.storage import database  # noqa: E402
+from infrastructure.storage.database import (  # noqa: E402
+    SCHEMA_VERSION,
     ImageCache,
-    MessageStatsDB,
-    ReminderDB,
-    ScheduledMessageDB,
     SongCache,
     Statistics,
+    close_database,
     cn_today,
     db_connection,
+    get_schema_version,
     init_database,
 )
+from plugins.scheduler.store import (  # noqa: E402
+    ReminderDB,
+    ScheduledMessageDB,
+    init_scheduler_tables,
+)
+from plugins.stats.store import MessageStatsDB, init_stats_tables  # noqa: E402
 
 
 class AsyncDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
@@ -33,8 +39,9 @@ class AsyncDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
             database, "DB_PATH", os.path.join(self._tmpdir.name, "test_cache.db")
         )
         patcher.start()
-        self.addCleanup(patcher.stop)
         self.addCleanup(self._tmpdir.cleanup)
+        self.addCleanup(patcher.stop)
+        self.addAsyncCleanup(close_database)
         await init_database()
 
     @staticmethod
@@ -47,8 +54,8 @@ class AsyncDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class DatabaseSchemaTest(AsyncDatabaseTestCase):
-    async def test_init_database_creates_core_tables(self) -> None:
-        """启动路径直接 await 建表，不再经线程桥接。"""
+    async def test_init_database_creates_only_core_tables_and_sets_schema_version(self) -> None:
+        """启动路径直接 await 建表，仅初始化核心表，不掺杂插件表。"""
         tables = await self._table_names()
         self.assertLessEqual(
             {
@@ -56,18 +63,35 @@ class DatabaseSchemaTest(AsyncDatabaseTestCase):
                 "song_cache",
                 "play_history",
                 "statistics",
-                "message_stats",
-                "scheduled_messages",
-                "reminders",
+                "area_invite_requests",
             },
             tables,
         )
+        self.assertFalse(
+            {"message_stats", "scheduled_messages", "reminders"} & tables,
+            "插件表应由各自插件初始化，不应留在核心 init_database 中",
+        )
+        self.assertEqual(await get_schema_version(), SCHEMA_VERSION)
+
+    async def test_connection_pool_reuses_persistent_connection_and_closes_cleanly(self) -> None:
+        async with db_connection() as first:
+            first_conn = first
+        async with db_connection() as second:
+            second_conn = second
+        self.assertIs(first_conn, second_conn)
+
+        await close_database()
+        async with db_connection() as third:
+            third_conn = third
+        self.assertIsNot(first_conn, third_conn)
 
     async def test_init_database_is_idempotent(self) -> None:
         await init_database()
         self.assertIn("statistics", await self._table_names())
 
-    async def test_init_database_drops_indexes_left_by_old_versions(self) -> None:
+    async def test_init_database_and_plugins_drop_indexes_left_by_old_versions(self) -> None:
+        await init_scheduler_tables()
+        await init_stats_tables()
         legacy = {
             "idx_message_stats_date": "message_stats (date)",
             "idx_play_history_played_at": "play_history (played_at)",
@@ -77,8 +101,14 @@ class DatabaseSchemaTest(AsyncDatabaseTestCase):
         async with db_connection() as conn:
             for name, target in legacy.items():
                 await conn.execute(f"CREATE INDEX {name} ON {target}")
+            # 模拟旧库（PRAGMA user_version = 0），验证迁移步会清理历史废弃索引并推进版本号。
+            await conn.execute("PRAGMA user_version = 0")
 
         await init_database()
+        await init_scheduler_tables()
+        await init_stats_tables()
+
+        self.assertEqual(await get_schema_version(), SCHEMA_VERSION)
 
         async with (
             db_connection() as conn,
@@ -90,6 +120,9 @@ class DatabaseSchemaTest(AsyncDatabaseTestCase):
 
 
 class TransactionBoundaryTest(AsyncDatabaseTestCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await init_scheduler_tables()
     async def test_connection_commits_on_success(self) -> None:
         async with db_connection() as conn:
             await conn.execute(
@@ -124,6 +157,10 @@ class TransactionBoundaryTest(AsyncDatabaseTestCase):
 
 
 class ScheduledMessageFlowTest(AsyncDatabaseTestCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await init_scheduler_tables()
+
     async def test_crud_round_trip(self) -> None:
         task_id = await ScheduledMessageDB.create(
             "晨间问候", 8, 0, "channel-1", "area-1", "早上好", "0,1,2,3,4,5,6"
@@ -165,6 +202,10 @@ class ScheduledMessageFlowTest(AsyncDatabaseTestCase):
 
 
 class ReminderFlowTest(AsyncDatabaseTestCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await init_scheduler_tables()
+
     async def test_pending_reminder_fires_once(self) -> None:
         reminder_id = await ReminderDB.create(
             "user-1", "channel-1", "area-1", "喝水", "2026-01-01 08:00:00"
@@ -191,6 +232,10 @@ class ReminderFlowTest(AsyncDatabaseTestCase):
 
 
 class MessageStatsTest(AsyncDatabaseTestCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await init_stats_tables()
+
     async def asyncTearDown(self) -> None:
         await MessageStatsDB.stop(timeout=1.0)
 
@@ -280,6 +325,10 @@ class MusicCacheTest(AsyncDatabaseTestCase):
 class MigratedCallSiteTest(AsyncDatabaseTestCase):
     """曾用 ``asyncio.to_thread`` 包装 async 函数的调用点，回归到真正落库。"""
 
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await init_scheduler_tables()
+
     async def test_scheduler_service_tick_marks_task_fired(self) -> None:
         from plugins.scheduler.service import ScheduledMessageService
 
@@ -324,7 +373,7 @@ class MigratedCallSiteTest(AsyncDatabaseTestCase):
         self.assertEqual(await ReminderDB.count_user_pending("user-1"), 1)
 
     async def test_admin_top_songs_snapshot_reads_play_history(self) -> None:
-        from web.admin.shared._snapshots import _top_songs_from_play_history
+        from interfaces.web.admin.shared._snapshots import _top_songs_from_play_history
 
         song = {"name": "夜曲", "artists": "周杰伦", "album": "十一月的萧邦"}
         await SongCache.record_play("1001", "netease", song, None, "channel-1", "user-1")

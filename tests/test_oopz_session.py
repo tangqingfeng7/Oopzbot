@@ -12,10 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from oopz_sdk.models import Message
 from oopz_sdk.testing.factories import make_config
 
-from app.infrastructure.runtime import build_bot_infrastructure
-from app.lifecycle import oopz_session
-from core.proxy_utils import ProxySettings
-from music.voice_browser import ProjectBrowserVoiceTransport
+from application.lifecycle import oopz_session
+from infrastructure.http.proxy import ProxySettings
+from infrastructure.oopz.voice_browser import ProjectBrowserVoiceTransport
+from infrastructure.runtime.bot_runtime import build_bot_infrastructure
 
 
 class OopzSessionTest(unittest.IsolatedAsyncioTestCase):

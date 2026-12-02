@@ -5,10 +5,10 @@
 """
 
 import sys
-import types
 import unittest
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
@@ -39,28 +39,22 @@ class _FakeHttp:
 
 class NeteaseCookiePlaybackTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        self._old_config_module = sys.modules.get("config")
-        self._old_netease_module = sys.modules.get("music.netease")
-        fake_config = types.ModuleType("config")
-        fake_config.__dict__["NETEASE_CLOUD"] = {
-            "base_url": "http://netease.example",
-            "cookie": "MUSIC_U=abc",
-            "audio_quality": "exhigh",
-        }
-        sys.modules["config"] = fake_config
-        sys.modules.pop("music.netease", None)
-        import music.netease as netease
+        import infrastructure.music.netease as netease
 
         self.module = netease
+        self._netease_patch = patch.dict(
+            netease.NETEASE_CLOUD,
+            {
+                "base_url": "http://netease.example",
+                "cookie": "MUSIC_U=abc",
+                "audio_quality": "exhigh",
+            },
+            clear=False,
+        )
+        self._netease_patch.start()
 
     def tearDown(self) -> None:
-        sys.modules.pop("music.netease", None)
-        if self._old_netease_module is not None:
-            sys.modules["music.netease"] = self._old_netease_module
-        if self._old_config_module is not None:
-            sys.modules["config"] = self._old_config_module
-        else:
-            sys.modules.pop("config", None)
+        self._netease_patch.stop()
 
     def _client(self, responder):
         client = cast(Any, self.module.NeteaseCloud.__new__(self.module.NeteaseCloud))

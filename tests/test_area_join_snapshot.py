@@ -20,9 +20,7 @@ from oopz_sdk.models import (  # noqa: E402
     OperationResult,
 )
 
-from app.infrastructure.gateways.sender_gateway import SenderGateway  # noqa: E402
-from core.area_config import AreaConfig, AreaConfigRegistry  # noqa: E402
-from services.area_join_notifier import (  # noqa: E402
+from application.services.area_join_notifier import (  # noqa: E402
     OPERATE_LOG_MEMBER_OP_TYPES,
     AreaOperateLogCursor,
     _get_default_area_channel,
@@ -33,6 +31,8 @@ from services.area_join_notifier import (  # noqa: E402
     is_operate_log_permission_denied,
     parse_area_operate_log_changes,
 )
+from infrastructure.config.area_config import AreaConfig, AreaConfigRegistry  # noqa: E402
+from infrastructure.oopz.sender_gateway import SenderGateway  # noqa: E402
 
 
 def _members(start: int, count: int) -> list[dict]:
@@ -201,20 +201,20 @@ class AreaOperateLogPollingTest(unittest.IsolatedAsyncioTestCase):
                 event.set()
 
         with (
-            patch("core.area_config.get_area_registry", return_value=registry),
+            patch("infrastructure.config.area_config.get_area_registry", return_value=registry),
             patch(
-                "services.area_join_notifier.fetch_operate_log_changes",
+                "application.services.area_join_notifier.fetch_operate_log_changes",
                 AsyncMock(return_value=(None, False, "HTTP 401")),
             ) as fetch_logs,
             patch(
-                "services.area_join_notifier.fetch_member_uid_snapshot",
+                "application.services.area_join_notifier.fetch_member_uid_snapshot",
                 AsyncMock(side_effect=[
                     ({"existing"}, False, False),
                     ({"existing", "new-user"}, False, False),
                 ]),
             ) as fetch_snapshot,
             patch(
-                "services.area_join_notifier._wait_or_stop",
+                "application.services.area_join_notifier._wait_or_stop",
                 side_effect=wait_six_rounds,
             ),
         ):
@@ -263,8 +263,8 @@ class AreaOperateLogPollingTest(unittest.IsolatedAsyncioTestCase):
                 event.set()
 
         with (
-            patch("core.area_config.get_area_registry", return_value=registry),
-            patch("services.area_join_notifier._wait_or_stop", side_effect=wait_three_rounds),
+            patch("infrastructure.config.area_config.get_area_registry", return_value=registry),
+            patch("application.services.area_join_notifier._wait_or_stop", side_effect=wait_three_rounds),
         ):
             await _run_join_poll_loop(
                 sender, "欢迎 {name}", 5, "bot-uid",
@@ -302,8 +302,8 @@ class AreaOperateLogPollingTest(unittest.IsolatedAsyncioTestCase):
                 event.set()
 
         with (
-            patch("core.area_config.get_area_registry", return_value=registry),
-            patch("services.area_join_notifier._wait_or_stop", side_effect=wait_three_rounds),
+            patch("infrastructure.config.area_config.get_area_registry", return_value=registry),
+            patch("application.services.area_join_notifier._wait_or_stop", side_effect=wait_three_rounds),
         ):
             await _run_join_poll_loop(sender, "欢迎 {name}", 5, "bot", stop_event=stop_event)
 
@@ -323,7 +323,7 @@ class AreaChannelResolutionTest(unittest.IsolatedAsyncioTestCase):
             {"id": "voice", "type": "VOICE"}, {"id": "audio", "type": "AUDIO"},
             {"id": "target-text", "type": "TEXT"},
         ]})])
-        with patch("core.area_config.get_area_registry", return_value=registry):
+        with patch("infrastructure.config.area_config.get_area_registry", return_value=registry):
             channel = await _resolve_area_channel(sender, "target-area")
         self.assertEqual(channel, "target-text")
         sender.bot.areas.get_area_channels.assert_awaited_once_with("target-area")
@@ -336,8 +336,8 @@ class AreaChannelResolutionTest(unittest.IsolatedAsyncioTestCase):
             {"id": "text", "type": "TEXT"},
         ]})])
         with (
-            patch("services.area_join_notifier.OOPZ_CONFIG", {"default_area": "target-area"}),
-            patch("services.area_join_notifier._area_channel_cache", {
+            patch("application.services.area_join_notifier.OOPZ_CONFIG", {"default_area": "target-area"}),
+            patch("application.services.area_join_notifier._area_channel_cache", {
                 "area": "wrong-area", "channel": "wrong-channel", "ts": float("inf"),
             }),
         ):
@@ -354,9 +354,9 @@ class AreaChannelResolutionTest(unittest.IsolatedAsyncioTestCase):
             {"id": "article", "type": "ARTICLE"},
         ]})])
         with (
-            patch("services.area_join_notifier.OOPZ_CONFIG", {}),
-            patch("services.area_join_notifier._read_area_channel_cache", return_value=None),
-            patch("services.area_join_notifier._store_area_channel_cache") as store,
+            patch("application.services.area_join_notifier.OOPZ_CONFIG", {}),
+            patch("application.services.area_join_notifier._read_area_channel_cache", return_value=None),
+            patch("application.services.area_join_notifier._store_area_channel_cache") as store,
         ):
             result = await _get_default_area_channel(sender)
         self.assertEqual(result, ("area", ""))
@@ -373,7 +373,7 @@ class AreaChannelResolutionTest(unittest.IsolatedAsyncioTestCase):
             {"id": "stage", "type": "STAGE"},
             {"id": "text-1", "type": "TEXT"},
         ]})])
-        with patch("core.area_config.get_area_registry", return_value=registry):
+        with patch("infrastructure.config.area_config.get_area_registry", return_value=registry):
             channel = await _resolve_area_channel(sender, "target-area")
         self.assertEqual(channel, "text-1")
 

@@ -24,14 +24,14 @@ from oopz_sdk import OopzBot  # noqa: E402
 from oopz_sdk.models import Message  # noqa: E402
 from oopz_sdk.testing.factories import make_config  # noqa: E402
 
-from app.infrastructure.gateways.sender_gateway import SenderGateway  # noqa: E402
-from app.lifecycle.oopz_session import OopzSession  # noqa: E402
-from core import database  # noqa: E402
-from core.database import AreaInviteRequestDB, init_database  # noqa: E402
-from services.area_invite_inbox import (  # noqa: E402
+from application.lifecycle.oopz_session import OopzSession  # noqa: E402
+from application.services.area_invite_inbox import (  # noqa: E402
     capture_private_area_invites,
     extract_area_invite_codes,
 )
+from infrastructure.oopz.sender_gateway import SenderGateway  # noqa: E402
+from infrastructure.storage import database  # noqa: E402
+from infrastructure.storage.database import AreaInviteRequestDB, init_database  # noqa: E402
 
 INVITE_DETAIL = {
     "status": "INVITE_NORMAL",
@@ -115,7 +115,7 @@ class PrivateInviteCaptureTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with (
-            patch("services.area_invite_inbox.get_resolver", return_value=resolver),
+            patch("application.services.area_invite_inbox.get_resolver", return_value=resolver),
             patch.object(AreaInviteRequestDB, "upsert_pending", new=AsyncMock()) as save,
         ):
             captured = await capture_private_area_invites(sender, message)
@@ -162,8 +162,8 @@ class PrivateInviteCaptureTest(unittest.IsolatedAsyncioTestCase):
         gateway = OopzSession(on_private_message=AsyncMock())
         bot = Mock()
         with (
-            patch("app.lifecycle.oopz_session.OopzBot", return_value=bot),
-            patch("app.lifecycle.oopz_session.install_project_transports"),
+            patch("application.lifecycle.oopz_session.OopzBot", return_value=bot),
+            patch("application.lifecycle.oopz_session.install_project_transports"),
         ):
             gateway._install_bot(Mock(), None, None)
         bot.on_private_message.assert_called_once_with(gateway._handle_sdk_private_message)
@@ -181,6 +181,7 @@ class AreaInvitePersistenceTest(unittest.IsolatedAsyncioTestCase):
         await init_database()
 
     async def asyncTearDown(self) -> None:
+        await database.close_database()
         self._db_patch.stop()
         self._tmpdir.cleanup()
 
@@ -205,20 +206,20 @@ class AdminAreaInviteApiTest(unittest.TestCase):
     def setUp(self) -> None:
         if TestClient is None:
             self.skipTest(f"缺少 TestClient 依赖: {_TESTCLIENT_ERROR}")
-        import web.web_player as web_player
+        import interfaces.web.web_player as web_player
 
         self.web_player = web_player
-        import web.web_rate_limit as web_rate_limit
+        import interfaces.web.web_rate_limit as web_rate_limit
 
         web_rate_limit.reset_all()
         self.client = TestClient(web_player.app, client=("127.0.0.1", 50001))
 
     def _request(self, sender, method: str, path: str, payload: dict | None = None):
-        import web.admin.shared._runtime as runtime
+        import interfaces.web.admin.shared._runtime as runtime
 
         with (
-            patch.object(self.web_player, "_admin_enabled", return_value=True),
-            patch.object(self.web_player, "_is_admin_authorized", return_value=True),
+            patch.object(self.web_player.cfg, "admin_enabled", return_value=True),
+            patch.object(self.web_player, "is_admin_authorized", AsyncMock(return_value=True)),
             patch.object(runtime, "_get_sender", return_value=sender),
         ):
             return self.client.request(method, path, json=payload)
@@ -258,7 +259,7 @@ class AdminAreaInviteApiTest(unittest.TestCase):
 
     def test_accept_reresolves_and_joins_server_supplied_area(self) -> None:
         sender = SimpleNamespace(get_area_invite_detail=AsyncMock(return_value=INVITE_DETAIL), bot=SimpleNamespace(areas=SimpleNamespace(get_joined_areas=AsyncMock(return_value=[]), enter_area=AsyncMock(return_value=SimpleNamespace(ok=True, message='')))))
-        import web.admin.members._members as member_routes
+        import interfaces.web.admin.members._members as member_routes
 
         with (
             patch.object(
@@ -358,7 +359,11 @@ class AdminAreaInviteApiTest(unittest.TestCase):
 
 class AreaInviteUiContractTest(unittest.TestCase):
     def test_area_admin_page_exposes_private_message_approval_flow(self) -> None:
-        areas_page = (REPO_ROOT / "ui/src/admin/pages/AreasPage.tsx").read_text(encoding="utf-8")
+        areas_files = [
+            REPO_ROOT / "ui/src/admin/pages/AreasPage.tsx",
+            *sorted((REPO_ROOT / "ui/src/admin/pages/areas").glob("*.tsx")),
+        ]
+        areas_page = "\n".join(path.read_text(encoding="utf-8") for path in areas_files)
 
         self.assertIn("/admin/api/area-invites", areas_page)
         self.assertIn("/admin/api/area-invites/accept", areas_page)

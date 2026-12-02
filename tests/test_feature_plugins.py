@@ -14,9 +14,9 @@ for root in (REPO_ROOT, REPO_ROOT / "src"):
 
 from oopz_sdk.models.general import DailySpeech  # noqa: E402
 
-from app.infrastructure.plugin_runtime import PluginRegistry  # noqa: E402
 from domain.plugins.base import PluginMetadata  # noqa: E402
 from domain.plugins.plugin_config import PluginConfig  # noqa: E402
+from infrastructure.runtime.plugin_runtime import PluginRegistry  # noqa: E402
 from plugins.daily_speech import DailySpeechPlugin  # noqa: E402
 from plugins.keyword_reply import KeywordReplyPlugin, match_reply  # noqa: E402
 from plugins.scheduler import SchedulerPlugin  # noqa: E402
@@ -193,19 +193,31 @@ class KeywordReplyPluginTest(unittest.IsolatedAsyncioTestCase):
 
 class FeaturePluginLoadTest(unittest.IsolatedAsyncioTestCase):
     async def test_plugins_load_through_runtime_and_mount_admin_pages(self) -> None:
+        import os
         import tempfile
 
         from starlette.testclient import httpx  # pyright: ignore[reportPrivateImportUsage]
 
-        from app.infrastructure.runtime import PluginHost, PluginRuntime
-        from web import web_player
-        from web.admin.shared import _pages
+        from infrastructure.runtime.bot_runtime import PluginHost, PluginRuntime
+        from infrastructure.storage import database
+        from interfaces.web import web_player
+        from interfaces.web.admin.shared import _pages
+        from interfaces.web.admin.shared._snapshots import _overview_payload
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        db_patch = patch.object(database, "DB_PATH", os.path.join(directory.name, "test.db"))
+        db_patch.start()
+        self.addCleanup(db_patch.stop)
+        self.addAsyncCleanup(database.close_database)
+        await database.init_database()
+
         runtime = PluginRuntime(state_path=Path(directory.name) / "plugins.json")
         self.addAsyncCleanup(runtime.stop)
-        host = PluginHost(cast(Any, SimpleNamespace(sender=_host().sender)), lambda: _host().services)
+        host = PluginHost(
+            cast(Any, SimpleNamespace(sender=_host().sender, plugins=runtime)),
+            lambda: _host().services,
+        )
         client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=web_player.app, client=("127.0.0.1", 50000)),
             base_url="http://localhost",
@@ -224,10 +236,30 @@ class FeaturePluginLoadTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(plugin=name):
                     result = await runtime.load(name, handler=host)
                     self.assertTrue(result.ok, result.message)
+                    if name == "stats":
+                        self.assertIsNotNone(runtime.get_capability("message_stats"))
                     if page:
                         self.assertEqual((await client.get(page)).status_code, 200)
                         self.assertTrue((await runtime.unload(name, handler=host)).ok)
                         self.assertEqual((await client.get(page)).status_code, 404)
+                        if name == "stats":
+                            self.assertIsNone(runtime.get_capability("message_stats"))
+
+        # stats 卸载后，总览快照仍可正常返回，消息统计字段优雅置为 None。
+        fake_redis = SimpleNamespace(
+            ping=AsyncMock(),
+            llen=AsyncMock(return_value=0),
+            get=AsyncMock(return_value=None),
+        )
+        with (
+            patch("interfaces.web.admin.shared._snapshots._get_redis", AsyncMock(return_value=fake_redis)),
+            patch("interfaces.web.admin.shared._snapshots._music_area_context", AsyncMock(return_value={"area": ""})),
+            patch("interfaces.web.admin.shared._snapshots._get_plugin_runtime", return_value=runtime),
+        ):
+            payload = await _overview_payload()
+        self.assertTrue(payload["ok"])
+        self.assertIsNone(payload["today_messages"])
+        self.assertIsNone(payload["active_users_today"])
 
 
 if __name__ == "__main__":

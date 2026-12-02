@@ -39,8 +39,8 @@ def _handler_stub(plugins: Any = None, music: Any = None) -> Any:
 
 class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     async def test_shutdown_order_keeps_dependencies_alive_during_dispatcher_drain(self) -> None:
-        from app.lifecycle.shutdown_coordinator import ShutdownCoordinator
-        from core.database import MessageStatsDB
+        from application.lifecycle.shutdown_coordinator import ShutdownCoordinator
+        from infrastructure.storage import database as database_module
 
         events: list[str] = []
         netease = AsyncMock()
@@ -82,8 +82,8 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         coordinator = ShutdownCoordinator()
         with mock.patch.object(
-            MessageStatsDB,
-            "stop",
+            database_module,
+            "close_database",
             side_effect=recorder("database"),
         ):
             await coordinator.stop(context, netease, background)
@@ -109,16 +109,16 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         netease.stop.assert_awaited_once()
 
     async def test_dispatcher_drains_plugin_command_before_registry_unload(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
-        from app.lifecycle.background_services import BackgroundServiceRunner
-        from app.lifecycle.shutdown_coordinator import ShutdownCoordinator
-        from core.database import MessageStatsDB
-        from core.message_dispatcher import MessageDispatcher
+        from application.lifecycle.background_services import BackgroundServiceRunner
+        from application.lifecycle.shutdown_coordinator import ShutdownCoordinator
         from domain.plugins.base import (
             BotModule,
             PluginCommandCapabilities,
             PluginMetadata,
         )
+        from infrastructure.runtime.bot_runtime import PluginRuntime
+        from infrastructure.runtime.message_dispatcher import MessageDispatcher
+        from infrastructure.storage import database as database_module
 
         events: list[str] = []
         dispatch_results: list[bool] = []
@@ -184,7 +184,7 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             await coordinator.stop(context, netease, background)
 
         try:
-            with mock.patch.object(MessageStatsDB, "stop", new=AsyncMock()):
+            with mock.patch.object(database_module, "close_database", new=AsyncMock()):
                 task = asyncio.create_task(shutdown())
                 # 让关停推进到分发器排空，再放行 in-flight 任务
                 await asyncio.sleep(0.05)
@@ -199,16 +199,16 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plugins.enabled_plugin_names(), [])
 
     async def test_dispatcher_timeout_skips_plugin_unload_until_worker_exits(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
-        from app.lifecycle.background_services import BackgroundServiceRunner
-        from app.lifecycle.shutdown_coordinator import ShutdownCoordinator
-        from core.database import MessageStatsDB
-        from core.message_dispatcher import MessageDispatcher
+        from application.lifecycle.background_services import BackgroundServiceRunner
+        from application.lifecycle.shutdown_coordinator import ShutdownCoordinator
         from domain.plugins.base import (
             BotModule,
             PluginCommandCapabilities,
             PluginMetadata,
         )
+        from infrastructure.runtime.bot_runtime import PluginRuntime
+        from infrastructure.runtime.message_dispatcher import MessageDispatcher
+        from infrastructure.storage import database as database_module
 
         entered = asyncio.Event()
         release = asyncio.Event()
@@ -275,8 +275,8 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         try:
             with (
-                mock.patch.object(MessageStatsDB, "stop", new=AsyncMock()),
-                mock.patch("app.lifecycle.shutdown_coordinator.logger.warning") as warning,
+                mock.patch.object(database_module, "close_database", new=AsyncMock()),
+                mock.patch("application.lifecycle.shutdown_coordinator.logger.warning") as warning,
             ):
                 await coordinator.stop(context, netease, background)
 
@@ -297,7 +297,7 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
 class BackgroundServiceRunnerIsolationTest(unittest.IsolatedAsyncioTestCase):
     async def test_stop_ingress_survives_web_player_failure(self) -> None:
-        from app.lifecycle.background_services import BackgroundServiceRunner
+        from application.lifecycle.background_services import BackgroundServiceRunner
 
         web_player = AsyncMock()
         web_player.stop.side_effect = RuntimeError("web player stop failed")
@@ -311,7 +311,7 @@ class BackgroundServiceRunnerIsolationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runner._web_player, "失败也要清引用，避免二次关停重复触发")
 
     async def test_stop_producers_continues_after_each_service_fails(self) -> None:
-        from app.lifecycle.background_services import BackgroundServiceRunner
+        from application.lifecycle.background_services import BackgroundServiceRunner
 
         music = AsyncMock()
         music.stop.side_effect = RuntimeError("music stop failed")
@@ -346,7 +346,7 @@ class BackgroundServiceRunnerIsolationTest(unittest.IsolatedAsyncioTestCase):
 
 class MessageStatsLifecycleTest(unittest.IsolatedAsyncioTestCase):
     async def test_final_flush_does_not_exceed_remaining_stop_budget(self) -> None:
-        from core.database import _MessageStatsBatcher
+        from plugins.stats.store import _MessageStatsBatcher
 
         batcher = _MessageStatsBatcher()
         entered = asyncio.Event()
@@ -369,7 +369,7 @@ class MessageStatsLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_cancels_the_flush_task_when_over_budget(self) -> None:
         """超预算的刷入任务必须被取消，不能留下悬挂任务拖住事件循环。"""
-        from core.database import _MessageStatsBatcher
+        from plugins.stats.store import _MessageStatsBatcher
 
         batcher = _MessageStatsBatcher()
         release = asyncio.Event()
@@ -390,7 +390,7 @@ class MessageStatsLifecycleTest(unittest.IsolatedAsyncioTestCase):
             release.set()
 
     async def test_stop_without_running_task_still_flushes(self) -> None:
-        from core.database import _MessageStatsBatcher
+        from plugins.stats.store import _MessageStatsBatcher
 
         batcher = _MessageStatsBatcher()
         flush = AsyncMock()
@@ -402,49 +402,48 @@ class MessageStatsLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
 
 class MusicListenerLifecycleTest(unittest.IsolatedAsyncioTestCase):
-    async def test_stop_is_idempotent_and_prevents_further_blpop_calls(self) -> None:
-        import music.music as music_module
+    async def test_stop_is_idempotent_and_cancels_auto_play_monitor(self) -> None:
+        import infrastructure.music.handler as music_module
+        from infrastructure.music.playback_engine import PlaybackEngine
 
-        class BlockingRedis:
-            def __init__(self) -> None:
-                self.calls = 0
-                self.entered = asyncio.Event()
+        entered = asyncio.Event()
+        exited = asyncio.Event()
 
-            async def blpop(self, _key: str, timeout: int):
-                self.calls += 1
-                self.entered.set()
-                await asyncio.sleep(min(0.02, timeout))
-                return None
+        async def fake_monitor(*, stop_event: asyncio.Event) -> None:
+            entered.set()
+            try:
+                await stop_event.wait()
+            finally:
+                exited.set()
 
-        redis_client = BlockingRedis()
         handler = cast(Any, music_module.MusicHandler.__new__(music_module.MusicHandler))
         handler._service_stop_event = asyncio.Event()
         handler._playback_generation = 0
         handler._auto_play_task = None
-        handler._web_command_task = None
         handler._liked_refresh_task = None
         handler._stream_tasks = set()
         handler._cover_prefetch = {}
+        handler._state_listeners = []
         handler.platforms = AsyncMock()
         handler.voice = None
+        handler.playback = PlaybackEngine(handler)
+        handler.playback.auto_play_monitor = fake_monitor
         handler._create_task = lambda coro, name=None: asyncio.create_task(coro, name=name)
 
-        with mock.patch.object(music_module, "get_redis_client", AsyncMock(return_value=redis_client)):
-            await handler.start_web_command_listener()
-            await asyncio.wait_for(redis_client.entered.wait(), timeout=1)
+        await handler.start_auto_play_monitor()
+        await asyncio.wait_for(entered.wait(), timeout=1)
 
-            await handler.stop(timeout=1)
-            calls_after_stop = redis_client.calls
-            await handler.stop(timeout=1)  # 幂等
-            await asyncio.sleep(0.05)
+        await handler.stop(timeout=1)
+        await handler.stop(timeout=1)  # 幂等
 
-        self.assertEqual(redis_client.calls, calls_after_stop, "停止后不得再发起 BLPOP")
+        self.assertTrue(exited.is_set(), "停止后自动播放监控必须退出")
         self.assertTrue(handler._service_stop_event.is_set())
+        self.assertIsNone(handler._auto_play_task)
 
 
 class AreaNotifierLifecycleTest(unittest.IsolatedAsyncioTestCase):
     async def test_notifier_stop_wakes_and_cancels_poll_task(self) -> None:
-        import services.area_join_notifier as notifier_module
+        import application.services.area_join_notifier as notifier_module
 
         stopped = asyncio.Event()
 

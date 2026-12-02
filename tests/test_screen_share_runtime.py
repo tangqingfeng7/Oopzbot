@@ -18,12 +18,16 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from app.infrastructure.runtime import BotInfrastructure, PluginHost, PluginRuntime  # noqa: E402
 from domain.plugins.plugin_operation import PluginOperationCode  # noqa: E402
+from infrastructure.runtime.bot_runtime import (  # noqa: E402
+    BotInfrastructure,
+    PluginHost,
+    PluginRuntime,
+)
+from interfaces.web import web_player  # noqa: E402
+from interfaces.web.admin.shared import _pages  # noqa: E402
+from interfaces.web.web_rate_limit import reset_all  # noqa: E402
 from tests.test_screen_share import CONFIG, FakeRedis  # noqa: E402
-from web import web_player  # noqa: E402
-from web.admin.shared import _pages  # noqa: E402
-from web.web_rate_limit import reset_all  # noqa: E402
 
 if TYPE_CHECKING:
     from plugins.screen_share import ScreenSharePlugin
@@ -56,7 +60,7 @@ class ScreenShareRuntimeTest(unittest.IsolatedAsyncioTestCase):
             base_url="http://localhost",
         )
         self.addAsyncCleanup(self.client.aclose)
-        self.stack.enter_context(patch.object(web_player, "get_sender", return_value=self.sender))
+        self.stack.enter_context(patch.object(web_player.default_runtime, "sender", self.sender))
         self.stack.enter_context(patch.object(_pages, "_admin_enabled", return_value=True))
         reset_all()
 

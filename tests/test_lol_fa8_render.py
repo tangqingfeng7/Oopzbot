@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-for root in (REPO_ROOT, REPO_ROOT / "src"):
+for root in (REPO_ROOT, REPO_ROOT / "src", Path(__file__).resolve().parent):
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
 

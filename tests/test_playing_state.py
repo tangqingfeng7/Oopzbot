@@ -1,6 +1,5 @@
 import copy
 import json
-import runpy
 import sys
 import tempfile
 import unittest
@@ -17,9 +16,11 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-import web.web_player_config as cfg  # noqa: E402
-from app.services.interaction.common_command_service import CommonCommandService  # noqa: E402
-from oopz.playing_state import (  # noqa: E402
+import interfaces.web.web_player_config as cfg  # noqa: E402
+from application.services.interaction.common_command_service import (  # noqa: E402
+    CommonCommandService,
+)
+from infrastructure.oopz.playing_state import (  # noqa: E402
     PlayingStateManager,
     build_music_activity,
     normalize_display_type,
@@ -49,7 +50,7 @@ def _last_payload(request: AsyncMock) -> dict:
 
 
 def _admin_client() -> TestClient:
-    from web.admin.config import router
+    from interfaces.web.admin.config import router
 
     app = FastAPI()
     app.include_router(router)
@@ -222,8 +223,8 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         patch_body = {"playing_state": {"default_display": "GAME", "default_text": "新动态"}}
         with (
             _admin_client() as client,
-            patch("web.admin.config._get_sender", return_value=sender),
-            patch("web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
+            patch("interfaces.web.admin.config._get_sender", return_value=sender),
+            patch("interfaces.web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
             patch.object(cfg, "persist_config_updates") as write,
         ):
             request.return_value = _response(ok=False)
@@ -240,8 +241,8 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
     def test_offline_admin_validates_whole_patch_before_saving(self) -> None:
         with (
             _admin_client() as client,
-            patch("web.admin.config._get_sender", return_value=None),
-            patch("web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
+            patch("interfaces.web.admin.config._get_sender", return_value=None),
+            patch("interfaces.web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
             patch.object(cfg, "persist_config_updates") as write,
         ):
             invalid = {"default_display": "MUSIC", "default_text": "歌" * 65}
@@ -277,48 +278,49 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         request.assert_awaited_once()
 
     async def test_write_failure_can_retry_same_command(self) -> None:
+        import yaml
+
         sender, request = _fake_transport()
         manager = PlayingStateManager(sender)
         change = {"default_display": "GAME", "default_text": "落盘"}
         with tempfile.TemporaryDirectory() as tmp:
-            config_file = Path(tmp) / "config.py"
-            config_file.write_text("", encoding="utf-8")
+            config_file = Path(tmp) / "settings.yaml"
+            config_file.write_text("{}\n", encoding="utf-8")
             with patch.object(cfg, "CONFIG_FILE_PATH", str(config_file)):
                 with patch.object(cfg, "persist_config_updates", side_effect=PermissionError("read-only")):
                     applied, errors = await manager.update_and_persist(change)
                 self.assertTrue(errors)
                 self.assertFalse(applied)
                 self.assertEqual(cfg.PLAYING_STATE_CONFIG["default_display"], "")
-                self.assertEqual(config_file.read_text(encoding="utf-8"), "")
+                self.assertEqual(config_file.read_text(encoding="utf-8"), "{}\n")
                 request.assert_not_awaited()
                 _, errors = await manager.update_and_persist(change)
                 self.assertFalse(errors)
-                self.assertEqual(runpy.run_path(str(config_file))["PLAYING_STATE_CONFIG"]["default_text"], "落盘")
+                self.assertEqual(yaml.safe_load(config_file.read_text(encoding="utf-8"))["playing_state"]["default_text"], "落盘")
                 await manager.update_and_persist({"default_text": "临时"}, persist=False)
-                self.assertEqual(runpy.run_path(str(config_file))["PLAYING_STATE_CONFIG"]["default_text"], "落盘")
+                self.assertEqual(yaml.safe_load(config_file.read_text(encoding="utf-8"))["playing_state"]["default_text"], "落盘")
                 await manager.update_and_persist({"default_text": "临时"})
-                self.assertEqual(runpy.run_path(str(config_file))["PLAYING_STATE_CONFIG"]["default_text"], "临时")
+                self.assertEqual(yaml.safe_load(config_file.read_text(encoding="utf-8"))["playing_state"]["default_text"], "临时")
 
-    def test_save_adds_fields_to_partial_config_literals(self) -> None:
-        literals = (
-            "{}",
-            '{"enabled": True}',
-            '{\n    "enabled": (True)  # 开关\n}',
-            '{\n    "enabled": True,  # 开关\n}',
+    def test_save_adds_fields_to_partial_yaml_config(self) -> None:
+        import yaml
+
+        samples = (
+            {},
+            {"playing_state": {}},
+            {"playing_state": {"enabled": True}},
         )
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.py"
-            for literal in literals:
-                with self.subTest(literal=literal):
-                    path.write_text(f"PLAYING_STATE_CONFIG = {literal}\n", encoding="utf-8")
+            path = Path(tmp) / "settings.yaml"
+            for sample in samples:
+                with self.subTest(sample=sample):
+                    path.write_text(yaml.safe_dump(sample, allow_unicode=True), encoding="utf-8")
                     cfg.persist_config_updates({"playing_state": {"default_display": "GAME", "default_text": "开播"}}, str(path))
-                    saved = runpy.run_path(str(path))["PLAYING_STATE_CONFIG"]
+                    saved = yaml.safe_load(path.read_text(encoding="utf-8"))["playing_state"]
                     self.assertEqual(saved["default_display"], "GAME")
                     self.assertEqual(saved["default_text"], "开播")
-                    if "enabled" in literal:
+                    if sample.get("playing_state", {}).get("enabled") is True:
                         self.assertIs(saved["enabled"], True)
-                    if "#" in literal:
-                        self.assertIn("# 开关", path.read_text(encoding="utf-8"))
 
     async def test_reconnect_retries_failed_clear_only(self) -> None:
         sender, request = _fake_transport()
@@ -408,7 +410,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         sender.playing_state = PlayingStateManager(sender)
         with (
             _admin_client() as client,
-            patch("web.admin.config._get_sender", return_value=sender),
+            patch("interfaces.web.admin.config._get_sender", return_value=sender),
             patch.object(cfg, "persist_config_updates") as persist_mock,
         ):
             response = client.post("/admin/api/playing-state", json={
@@ -478,7 +480,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("#116 绝区零", sender.send_message.await_args.args[0])
 
     async def test_probe_game_icon_preset_and_remote_restore(self) -> None:
-        from web.admin.config import admin_probe_playing_state_icon
+        from interfaces.web.admin.config import admin_probe_playing_state_icon
 
         sender, request = _fake_transport()
         sender.bot.config = SimpleNamespace(person_uid="bot-uid")
@@ -498,7 +500,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         await manager.sync()
         request.reset_mock()
 
-        with patch("web.admin.config._get_sender", return_value=sender):
+        with patch("interfaces.web.admin.config._get_sender", return_value=sender):
             # 预设命中：零远程请求
             r_preset = await admin_probe_playing_state_icon(game_id=116)
             self.assertEqual(r_preset.status_code, 200)
@@ -525,7 +527,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         manager = PlayingStateManager(sender)
         await manager.on_song_started({"name": "歌曲 A"})
         request.side_effect = [_response(), _response(503), _response()]
-        with patch.dict("oopz.playing_state._PROBED_ICON_CACHE", clear=True):
+        with patch.dict("infrastructure.oopz.playing_state._PROBED_ICON_CACHE", clear=True):
             preview = await manager.probe_game_icon(999251)
             self.assertTrue(preview["found"])
             self.assertFalse(preview["restored"])

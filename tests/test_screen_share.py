@@ -477,7 +477,7 @@ class ScreenShareServiceTest(unittest.IsolatedAsyncioTestCase):
     async def test_admin_active_share_link_is_sanitized_and_expires_with_session(self) -> None:
         with (
             patch("plugins.screen_share.service.time.time", return_value=1000),
-            patch("web.web_player_config.display_web_base_url", return_value="https://bot.example"),
+            patch("interfaces.web.web_player_config.display_web_base_url", return_value="https://bot.example"),
         ):
             links = await self._create()
             _, auth = await self.service.claim(links.presenter_url.split("#", 1)[1])
@@ -514,7 +514,7 @@ class ScreenShareServiceTest(unittest.IsolatedAsyncioTestCase):
     async def test_admin_listing_skips_corrupt_session_records(self) -> None:
         with (
             patch("plugins.screen_share.service.time.time", return_value=1000),
-            patch("web.web_player_config.display_web_base_url", return_value="https://bot.example"),
+            patch("interfaces.web.web_player_config.display_web_base_url", return_value="https://bot.example"),
         ):
             links = await self._create()
             _, auth = await self.service.claim(links.presenter_url.split("#", 1)[1])
@@ -525,12 +525,15 @@ class ScreenShareServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(shares), 1)
 
     async def test_role_permission_is_area_scoped_and_fail_closed(self) -> None:
+        from infrastructure.config.area_config import AreaConfig
+
         sender = SimpleNamespace(
             bot=SimpleNamespace(areas=SimpleNamespace(get_joined_areas=AsyncMock(return_value=[JoinedAreaInfo.from_api({"id": "denied-area", "name": "域", "owner": "owner"})]), get_area_user_detail=AsyncMock(return_value=AreaUserDetail.from_api({"list": [{"roleID": "20"}]})))),
         )
         registry = Mock()
-        registry.get.side_effect = lambda area: SimpleNamespace(
-            screen_share_role_ids=(20,) if area == "allowed-area" else (30,),
+        registry.get.side_effect = lambda area: AreaConfig.from_dict(
+            area,
+            {"plugin_settings": {"screen_share": {"role_ids": [20] if area == "allowed-area" else [30]}}},
         )
         with patch("plugins.screen_share.service.get_area_registry", return_value=registry):
             self.assertTrue(await self.service.authorize(sender, user="owner", area="denied-area"))
@@ -684,23 +687,25 @@ class ScreenShareCommandTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ScreenShareAssetContractTest(unittest.TestCase):
-    def test_certificate_snapshot_is_masked_and_role_ids_are_normalized(self) -> None:
-        from core.area_config import AreaConfig
-        from web.web_player_config import SCREEN_SHARE_CONFIG, config_snapshot
+    def test_plugin_config_boundary_and_area_plugin_settings_are_normalized(self) -> None:
+        from infrastructure.config.area_config import AreaConfig
+        from infrastructure.config.settings import _migrate_legacy_area_entry
+        from interfaces.web.web_player_config import config_snapshot
+        from plugins.screen_share import ScreenSharePlugin
+        from plugins.screen_share.service import _parse_role_ids
 
-        with patch.dict(
-            SCREEN_SHARE_CONFIG,
-            {**CONFIG, "agora_app_certificate": CERTIFICATE},
-            clear=True,
-        ):
-            snapshot = config_snapshot()["screen_share"]
-        self.assertEqual(snapshot["agora_app_certificate"], "")
-        self.assertTrue(snapshot["agora_app_certificate_configured"])
-        cfg = AreaConfig.from_dict(
-            "area",
-            {"screen_share_role_ids": ["20", 10, "20", 0, "bad"]},
+        self.assertNotIn("screen_share", config_snapshot())
+        schema_path = REPO_ROOT / "config" / "plugins" / "screen_share" / "schema.json"
+        schema_disk = json.loads(schema_path.read_text(encoding="utf-8"))
+        self.assertEqual(schema_disk, ScreenSharePlugin().config_spec.to_schema("screen_share"))
+
+        migrated = _migrate_legacy_area_entry({"screen_share_role_ids": ["20", 10, "20", 0, "bad"]})
+        self.assertNotIn("screen_share_role_ids", migrated)
+        cfg = AreaConfig.from_dict("area", migrated)
+        self.assertEqual(
+            _parse_role_ids(cfg.get_plugin_setting("screen_share", "role_ids", ())),
+            {10, 20},
         )
-        self.assertEqual(cfg.screen_share_role_ids, (10, 20))
 
     def test_admin_route_adds_area_channel_and_presenter_names(self) -> None:
         shares = [{
@@ -867,12 +872,14 @@ class ScreenShareAssetContractTest(unittest.TestCase):
         )
         request = SimpleNamespace(cookies={screen_share_web.PRESENTER_COOKIE_NAME: "auth"})
 
+        from interfaces.web.runtime import default_runtime
+
         async def run_announcements():
             with (
                 patch.object(screen_share_web, "get_screen_share_service", return_value=service),
                 patch.object(screen_share_web, "presenter_label", AsyncMock(return_value="小明")),
-                patch("web.web_player.get_sender", return_value=sender),
-                patch("web.web_player_config.display_web_base_url", return_value="https://example.test"),
+                patch.object(default_runtime, "sender", sender),
+                patch("interfaces.web.web_player_config.display_web_base_url", return_value="https://example.test"),
             ):
                 response = await screen_share_web.presenter_ready(cast(Any, request))
                 await screen_share_web.announce_ended(session)
@@ -948,18 +955,34 @@ class ScreenShareAssetContractTest(unittest.TestCase):
         self.assertIn('body[data-mode="viewer"] .app-shell', style)
         self.assertIn('body[data-mode="viewer"] .stage { aspect-ratio: auto;', style)
         self.assertIn("expire_stale(heartbeat_timeout=60)", plugin_source)
-        config_page = (
-            REPO_ROOT / "ui" / "src" / "admin" / "pages" / "ConfigPage.tsx"
-        ).read_text(encoding="utf-8")
+        config_page = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in [
+                REPO_ROOT / "ui" / "src" / "admin" / "pages" / "ConfigPage.tsx",
+                *sorted((REPO_ROOT / "ui" / "src" / "admin" / "pages" / "config").glob("*.tsx")),
+            ]
+        )
         plugin_pages = (
             REPO_ROOT / "ui" / "src" / "admin" / "pages" / "PluginPages.tsx"
         ).read_text(encoding="utf-8")
         admin_api = (
             REPO_ROOT / "ui" / "src" / "admin" / "lib" / "api.ts"
         ).read_text(encoding="utf-8")
-        self.assertIn('screen_share.default_quality', config_page)
-        self.assertIn('hasPlugin("screen-share")', config_page)
+        plugins_page = (
+            REPO_ROOT / "ui" / "src" / "admin" / "pages" / "PluginsPage.tsx"
+        ).read_text(encoding="utf-8")
+        areas_page = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in [
+                REPO_ROOT / "ui" / "src" / "admin" / "pages" / "AreasPage.tsx",
+                *sorted((REPO_ROOT / "ui" / "src" / "admin" / "pages" / "areas").glob("*.tsx")),
+            ]
+        )
+        self.assertNotIn("screen_share.", config_page)
+        self.assertNotIn('hasPlugin("screen-share")', config_page)
         self.assertNotIn("当前屏幕共享", config_page)
+        self.assertIn("certificate", plugins_page)
+        self.assertIn("plugin_settings", areas_page)
         self.assertIn('/admin/api/screen-shares', plugin_pages)
         self.assertIn('/stop', plugin_pages)
         self.assertIn('"/admin/screen-share"', plugin_source)

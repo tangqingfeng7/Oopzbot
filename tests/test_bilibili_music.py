@@ -12,7 +12,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from domain.playback import AreaId, PlaybackSessionSnapshot  # noqa: E402
-from music.music import MusicHandler  # noqa: E402
+from infrastructure.music.handler import MusicHandler  # noqa: E402
 
 
 class _FakeResponse:
@@ -64,7 +64,7 @@ class _FakeRequestContext:
 
 class BilibiliMusicTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        import music.bilibili_music as bilibili_music
+        import infrastructure.music.bilibili as bilibili_music
 
         self.module = bilibili_music
         config_patch = patch.dict(
@@ -122,6 +122,8 @@ class BilibiliMusicTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(video_headers["User-Agent"], self.module.USER_AGENT)
 
     async def test_stream_headers_reach_voice_download(self) -> None:
+        from infrastructure.music.playback_engine import PlaybackEngine
+
         bili = self.module.BilibiliMusic()
         handler = MusicHandler.__new__(MusicHandler)
         handler._playback_lock = asyncio.Lock()
@@ -130,6 +132,7 @@ class BilibiliMusicTest(unittest.IsolatedAsyncioTestCase):
         handler._playback_generation = 1
         handler._play_start_time = 0
         handler._play_duration = 120
+        handler.playback = PlaybackEngine(handler)
 
         queue = Mock()
         queue.clear_current = AsyncMock()
@@ -142,7 +145,7 @@ class BilibiliMusicTest(unittest.IsolatedAsyncioTestCase):
         handler.platforms = Mock()
         handler.platforms.get.return_value = bili
 
-        await handler._stream_to_voice_channel(
+        await handler.playback.stream_to_voice_channel(
             "https://cdn.example/audio.m4s",
             "song",
             PlaybackSessionSnapshot(AreaId("area-A"), "voice-A", 1),

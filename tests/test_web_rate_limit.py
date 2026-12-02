@@ -10,7 +10,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from web.web_rate_limit import (  # noqa: E402
+from interfaces.web.web_rate_limit import (  # noqa: E402
     DEFAULT_LIMITER,
     LOGIN_LIMITER,
     SEARCH_LIMITER,
@@ -98,7 +98,7 @@ class RateLimiterTest(unittest.TestCase):
 
     def test_tracking_is_bounded_even_when_monotonic_does_not_advance(self) -> None:
         limiter = RateLimiter(max_requests=1, window_seconds=60)
-        with mock.patch("web.web_rate_limit.time.monotonic", return_value=100.0):
+        with mock.patch("interfaces.web.web_rate_limit.time.monotonic", return_value=100.0):
             for index in range(5000):
                 limiter.is_allowed(f"source-{index}")
         self.assertLessEqual(len(limiter._hits), limiter._MAX_TRACKED_IPS)
@@ -162,7 +162,7 @@ class LoginGuardTest(unittest.TestCase):
 
     def test_old_failure_count_expires(self) -> None:
         with mock.patch(
-            "web.web_rate_limit.time.monotonic",
+            "interfaces.web.web_rate_limit.time.monotonic",
             side_effect=(100.0, 401.0, 402.0),
         ):
             self.assertFalse(

@@ -97,7 +97,7 @@ class StaleConnectionDetectionTest(unittest.IsolatedAsyncioTestCase):
     """长时间收不到任何数据说明连接已经死了，必须主动断开触发重连。"""
 
     def _transport(self, stale: float):
-        import app.infrastructure.oopz_connection as module
+        import infrastructure.oopz.connection as module
 
         transport = cast(
             Any, module.ProjectWebSocketTransport.__new__(module.ProjectWebSocketTransport)
@@ -107,7 +107,7 @@ class StaleConnectionDetectionTest(unittest.IsolatedAsyncioTestCase):
         return transport
 
     async def test_no_data_beyond_threshold_closes_and_raises(self) -> None:
-        import app.infrastructure.oopz_connection as module
+        import infrastructure.oopz.connection as module
 
         transport = self._transport(0.02)
         never = asyncio.Event()
@@ -124,7 +124,7 @@ class StaleConnectionDetectionTest(unittest.IsolatedAsyncioTestCase):
         transport.close.assert_awaited_once()
 
     async def test_recent_data_passes_straight_through(self) -> None:
-        import app.infrastructure.oopz_connection as module
+        import infrastructure.oopz.connection as module
 
         transport = self._transport(5.0)
 
@@ -137,7 +137,7 @@ class StaleConnectionDetectionTest(unittest.IsolatedAsyncioTestCase):
         transport.close.assert_not_awaited()
 
     async def test_non_positive_timeout_disables_the_check(self) -> None:
-        import app.infrastructure.oopz_connection as module
+        import infrastructure.oopz.connection as module
 
         transport = self._transport(0)
         calls: list[str] = []
@@ -227,8 +227,8 @@ class ProjectTransportWiringTest(unittest.IsolatedAsyncioTestCase):
         from oopz_sdk.services import BaseService
         from oopz_sdk.testing.factories import make_config
 
-        import app.infrastructure.oopz_connection as module
-        from core.proxy_utils import ProxySettings
+        import infrastructure.oopz.connection as module
+        from infrastructure.http.proxy import ProxySettings
 
         class _FutureService(BaseService):
             pass

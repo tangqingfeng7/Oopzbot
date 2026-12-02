@@ -10,8 +10,9 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-for root in (ROOT, ROOT / "src"):
-    sys.path.insert(0, str(root))
+for root in (ROOT, ROOT / "src", Path(__file__).resolve().parent):
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
 
 from test_lol_fa8_area_search import CHECK, GAMES, PROFILE  # noqa: E402
 

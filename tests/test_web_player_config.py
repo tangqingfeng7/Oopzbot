@@ -1,5 +1,6 @@
-import ast
 import copy
+import json
+import os
 import sys
 import tempfile
 import threading
@@ -8,6 +9,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
 
@@ -15,43 +18,33 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 
-import web.web_player_config as cfg  # noqa: E402
+import infrastructure.config.settings as settings_store  # noqa: E402
+import interfaces.web.web_player_config as cfg  # noqa: E402
 
 
 class WebPlayerConfigPersistTest(unittest.TestCase):
-    def _load_assignments(self, path: Path) -> dict:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        values = {}
-        for node in tree.body:
-            if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Dict):
-                continue
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    values[target.id] = ast.literal_eval(node.value)
-        return values
-
     def _config_example_dicts(self) -> dict:
-        tree = ast.parse((REPO_ROOT / "config.example.py").read_text(encoding="utf-8"))
-        result = {}
-        for node in tree.body:
-            if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Dict):
-                continue
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    result[target.id] = ast.literal_eval(node.value)
-        return result
+        return settings_store.load_settings_yaml(
+            (REPO_ROOT / "config" / "settings.example.yaml").read_text(encoding="utf-8")
+        )
 
-    def test_schema_defaults_match_config_example(self) -> None:
-        """CONFIG_FIELD_SCHEMA 的默认值是单一来源，必须与 config.example.py 完全一致。"""
+    def test_schema_defaults_match_settings_example_and_core_defaults(self) -> None:
+        """CONFIG_FIELD_SCHEMA 的默认值必须与 settings.example.yaml 及 core.settings 一致。"""
         example = self._config_example_dicts()
         for group, fields in cfg.GROUP_DEFAULTS.items():
             source_name = cfg.CONFIG_GROUP_SOURCES[group]
-            self.assertIn(source_name, example, f"config.example.py 缺少 {source_name}")
+            self.assertIn(source_name, example, f"settings.example.yaml 缺少 {source_name}")
+            self.assertIn(source_name, settings_store.DEFAULT_SETTINGS)
             for field, default in fields.items():
                 self.assertEqual(
                     example[source_name].get(field),
                     default,
-                    f"{group}.{field} 默认值与 config.example.py 漂移",
+                    f"{group}.{field} 默认值与 settings.example.yaml 漂移",
+                )
+                self.assertEqual(
+                    settings_store.DEFAULT_SETTINGS[source_name].get(field),
+                    default,
+                    f"{group}.{field} 默认值与 core.settings.DEFAULT_SETTINGS 漂移",
                 )
 
     def test_config_field_schema_omits_sensitive_defaults(self) -> None:
@@ -112,11 +105,9 @@ class WebPlayerConfigPersistTest(unittest.TestCase):
 
     def test_persist_config_updates_creates_missing_music_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "config.py"
+            config_path = Path(tmp) / "settings.yaml"
             config_path.write_text(
-                'WEB_PLAYER_CONFIG = {\n'
-                '    "url": "",\n'
-                '}\n',
+                yaml.safe_dump({"web_player": {"url": ""}}, allow_unicode=True),
                 encoding="utf-8",
             )
 
@@ -125,17 +116,17 @@ class WebPlayerConfigPersistTest(unittest.TestCase):
                 path=str(config_path),
             )
 
-            assignments = self._load_assignments(config_path)
-            self.assertIn("MUSIC_CONFIG", assignments)
-            self.assertEqual(assignments["MUSIC_CONFIG"]["default_volume"], 50)
-            self.assertIn("auto_play_enabled", assignments["MUSIC_CONFIG"])
+            saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            self.assertIn("music", saved)
+            self.assertEqual(saved["music"]["default_volume"], 50)
+            self.assertIn("auto_play_enabled", saved["music"])
 
     def test_persist_updates_replace_symlink_target_without_replacing_link(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "runtime.py"
-            link = Path(tmp) / "config.py"
+            target = Path(tmp) / "runtime-settings.yaml"
+            link = Path(tmp) / "settings.yaml"
             target.write_text(
-                'ADMIN_UIDS = []\nWEB_PLAYER_CONFIG = {"url": ""}\n',
+                yaml.safe_dump({"admin_uids": [], "web_player": {"url": ""}}, allow_unicode=True),
                 encoding="utf-8",
             )
             link.symlink_to(target)
@@ -147,20 +138,21 @@ class WebPlayerConfigPersistTest(unittest.TestCase):
             cfg.persist_admin_uids(["docker-admin"], path=str(link))
 
             self.assertTrue(link.is_symlink())
-            self.assertEqual(link.resolve(), target)
-            self.assertFalse(Path(f"{target}.tmp").exists())
-            updated = target.read_text(encoding="utf-8")
-            self.assertIn("https://docker.example", updated)
-            self.assertIn("docker-admin", updated)
+            self.assertEqual(link.resolve(), target.resolve())
+            self.assertEqual(list(Path(tmp).glob(".runtime-settings.yaml.*.tmp")), [])
+            saved = yaml.safe_load(target.read_text(encoding="utf-8"))
+            self.assertEqual(saved["web_player"]["url"], "https://docker.example")
+            self.assertEqual(saved["admin_uids"], ["docker-admin"])
 
     def test_concurrent_config_and_admin_updates_are_serialized(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "config.py"
+            config_path = Path(tmp) / "settings.yaml"
             config_path.write_text(
-                'ADMIN_UIDS = []\nWEB_PLAYER_CONFIG = {"url": ""}\n',
+                yaml.safe_dump({"admin_uids": [], "web_player": {"url": ""}}, allow_unicode=True),
                 encoding="utf-8",
             )
-            config_path.chmod(0o640)
+            if os.name != "nt":
+                config_path.chmod(0o640)
             barrier = threading.Barrier(2)
             errors: list[BaseException] = []
             real_lock = cfg.config_file_write_lock
@@ -198,22 +190,129 @@ class WebPlayerConfigPersistTest(unittest.TestCase):
 
             self.assertFalse(any(thread.is_alive() for thread in threads))
             self.assertEqual(errors, [])
-            updated = config_path.read_text(encoding="utf-8")
-            self.assertIn("https://concurrent.example", updated)
-            self.assertIn("concurrent-admin", updated)
-            self.assertEqual(config_path.stat().st_mode & 0o777, 0o640)
-            self.assertEqual(list(config_path.parent.glob(".config.py.*")), [])
+            saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["web_player"]["url"], "https://concurrent.example")
+            self.assertEqual(saved["admin_uids"], ["concurrent-admin"])
+            if os.name != "nt":
+                self.assertEqual(config_path.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(list(config_path.parent.glob(".settings.yaml.*")), [])
+
+    def test_reload_from_file_preserves_env_overrides(self) -> None:
+        """从磁盘重新加载配置后，必须重跑环境变量覆盖，防止容器部署参数被冲掉。"""
+        saved_redis = copy.deepcopy(cfg.REDIS_CONFIG)
+        saved_web = copy.deepcopy(cfg.WEB_PLAYER_CONFIG)
+        saved_oopz = copy.deepcopy(cfg.OOPZ_CONFIG)
+        saved_locked = settings_store.get_env_locked_fields()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                settings_file = Path(tmp) / "settings.yaml"
+                settings_file.write_text(
+                    yaml.safe_dump(
+                        {
+                            "redis": {"host": "127.0.0.1", "port": 6379},
+                            "web_player": {"admin_path": "/admin", "port": 8080},
+                            "oopz": {"proxy": ""},
+                        },
+                        allow_unicode=True,
+                    ),
+                    encoding="utf-8",
+                )
+                with mock.patch.dict(
+                    os.environ,
+                    {
+                        "BOT_REDIS_HOST": "redis-container",
+                        "BOT_WEB_ADMIN_PATH": "/ops-secret",
+                        "BOT_OOPZ_PROXY": "direct",
+                    },
+                    clear=False,
+                ):
+                    cfg.reload_config_from_file(path=str(settings_file))
+                    self.assertEqual(cfg.REDIS_CONFIG["host"], "redis-container")
+                    self.assertEqual(cfg.WEB_PLAYER_CONFIG["admin_path"], "/ops-secret")
+                    self.assertEqual(cfg.OOPZ_CONFIG["proxy"], "direct")
+                    locked = cfg.env_locked_fields()
+                    self.assertEqual(locked["redis"]["host"], "BOT_REDIS_HOST")
+                    self.assertEqual(locked["web_player"]["admin_path"], "BOT_WEB_ADMIN_PATH")
+                    self.assertEqual(locked["oopz"]["proxy"], "BOT_OOPZ_PROXY")
+        finally:
+            cfg.REDIS_CONFIG.clear()
+            cfg.REDIS_CONFIG.update(saved_redis)
+            cfg.WEB_PLAYER_CONFIG.clear()
+            cfg.WEB_PLAYER_CONFIG.update(saved_web)
+            cfg.OOPZ_CONFIG.clear()
+            cfg.OOPZ_CONFIG.update(saved_oopz)
+            settings_store.set_env_locked_fields(saved_locked)
+
+    def test_legacy_config_py_and_private_key_py_auto_migrate(self) -> None:
+        """首次启动存在旧版 config.py / private_key.py / area_configs_override.json 时自动迁移。"""
+        saved_snapshot = {
+            key: copy.deepcopy(value)
+            for key, value in settings_store.SECTION_CONTAINERS.items()
+        }
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                legacy_cfg = root / "config.py"
+                legacy_cfg.write_text(
+                    'OOPZ_CONFIG = {"person_uid": "uid-legacy", "proxy": "direct"}\n'
+                    'WEB_PLAYER_CONFIG = {"admin_enabled": True, "admin_path": "/ops-123"}\n'
+                    'ADMIN_UIDS = ["admin-1"]\n',
+                    encoding="utf-8",
+                )
+                legacy_key = root / "private_key.py"
+                legacy_key.write_text(
+                    'PRIVATE_KEY_PEM = b"""-----BEGIN PRIVATE KEY-----\nlegacy-key-data\n-----END PRIVATE KEY-----"""\n',
+                    encoding="utf-8",
+                )
+                legacy_area = root / "area_configs_override.json"
+                legacy_area.write_text(
+                    json.dumps({"area-1": {"name": "测试域", "default_channel": "ch-1"}}),
+                    encoding="utf-8",
+                )
+
+                target_settings = root / "config" / "settings.yaml"
+                target_key = root / "config" / "private_key.pem"
+
+                migrated = settings_store.migrate_legacy_config_files(
+                    settings_path=str(target_settings),
+                    private_key_path=str(target_key),
+                    legacy_config_paths=(str(legacy_cfg),),
+                    legacy_private_key_paths=(str(legacy_key),),
+                    legacy_area_overrides_path=str(legacy_area),
+                )
+
+                self.assertEqual(len(migrated), 2)
+                self.assertTrue(target_settings.is_file())
+                self.assertTrue(target_key.is_file())
+                data = yaml.safe_load(target_settings.read_text(encoding="utf-8"))
+                self.assertEqual(data["oopz"]["person_uid"], "uid-legacy")
+                self.assertEqual(data["oopz"]["proxy"], "direct")
+                self.assertTrue(data["web_player"]["admin_enabled"])
+                self.assertEqual(data["web_player"]["admin_path"], "/ops-123")
+                self.assertEqual(data["admin_uids"], ["admin-1"])
+                self.assertEqual(data["area_configs"]["area-1"]["name"], "测试域")
+                self.assertIn("legacy-key-data", target_key.read_text(encoding="utf-8"))
+                # 旧文件原样保留不删，方便用户回退核对
+                self.assertTrue(legacy_cfg.is_file())
+                self.assertTrue(legacy_key.is_file())
+        finally:
+            for key, value in saved_snapshot.items():
+                container = settings_store.SECTION_CONTAINERS[key]
+                if isinstance(container, dict) and isinstance(value, dict):
+                    container.clear()
+                    container.update(value)
+                elif isinstance(container, list) and isinstance(value, list):
+                    container.clear()
+                    container.extend(value)
 
     def test_sensitive_transaction_artifacts_are_ignored(self) -> None:
         git_patterns = {
-            "/.config.py.*.tmp",
-            "/.config.py.*.bak",
-            "/.private_key.py.*.tmp",
-            "/.private_key.py.*.bak",
-            "/config/.runtime.py.*.tmp",
-            "/config/.runtime.py.*.bak",
-            "/config/.private_key.py.*.tmp",
-            "/config/.private_key.py.*.bak",
+            "/config/settings.yaml",
+            "/config/private_key.pem",
+            "/config/.settings.yaml.*.tmp",
+            "/config/.settings.yaml.*.bak",
+            "/config/.private_key.pem.*.tmp",
+            "/config/.private_key.pem.*.bak",
         }
         docker_patterns = {pattern.removeprefix("/") for pattern in git_patterns}
         gitignore = set((REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())

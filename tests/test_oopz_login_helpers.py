@@ -27,9 +27,9 @@ from oopz_sdk.auth import _builtin_login_bundle as bundle  # noqa: E402
 from oopz_sdk.auth import api_password_login as api_login_module  # noqa: E402
 from oopz_sdk.exceptions import OopzPasswordLoginError  # noqa: E402
 
-import core.config_file_store as config_file_store  # noqa: E402
-import oopz.credentials as credentials_module  # noqa: E402
-import web.web_player_config as web_config  # noqa: E402
+import infrastructure.config.file_store as config_file_store  # noqa: E402
+import infrastructure.oopz.credentials as credentials_module  # noqa: E402
+import interfaces.web.web_player_config as web_config  # noqa: E402
 
 PRIVATE_KEY_PEM = "-----BEGIN PRIVATE KEY-----\nunit-test-key\n-----END PRIVATE KEY-----"
 
@@ -52,47 +52,15 @@ class _Response:
         return self._payload
 
 
-class ConfigRewriteTest(unittest.TestCase):
-    def test_replace_config_value_updates_only_requested_field(self) -> None:
-        content = 'OOPZ_CONFIG = {"device_id": "old-device", "jwt_token": "old-token"}'
-
-        updated, replaced = credentials_module._replace_config_value(
-            content, "jwt_token", "new-token"
-        )
-
-        self.assertTrue(replaced)
-        self.assertIn('"device_id": "old-device"', updated)
-        self.assertIn('"jwt_token": "new-token"', updated)
-
-    def test_blank_values_are_not_written_back(self) -> None:
-        """登录结果缺字段时不能把配置里已有的值清空。"""
-        content = 'OOPZ_CONFIG = {"jwt_token": "old-token"}'
-
-        for empty in (None, ""):
-            with self.subTest(value=empty):
-                updated, replaced = credentials_module._replace_config_value(
-                    content, "jwt_token", empty
-                )
-                self.assertFalse(replaced)
-                self.assertEqual(updated, content)
-
-    def test_missing_credential_field_is_reported(self) -> None:
-        with (
-            patch.object(credentials_module, "_read_config_template", return_value="X = 1\n"),
-            self.assertRaises(OopzPasswordLoginError),
-        ):
-            credentials_module._updated_config_content(_CREDENTIALS)
-
-
 class CredentialPersistenceTest(unittest.TestCase):
-    """凭据要一次性原子写入 config.py 与 private_key.py。"""
+    """凭据要一次性原子写入 config/settings.yaml 与 config/private_key.pem。"""
 
     @contextmanager
     def _workspace(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            config_path = root / "config.py"
-            private_key_path = root / "private_key.py"
+            config_path = root / "settings.yaml"
+            private_key_path = root / "private_key.pem"
             with (
                 patch.object(credentials_module, "CONFIG_PATH", str(config_path)),
                 patch.object(credentials_module, "PRIVATE_KEY_PATH", str(private_key_path)),
@@ -101,40 +69,66 @@ class CredentialPersistenceTest(unittest.TestCase):
 
     @staticmethod
     def _config_text() -> str:
-        return (
-            "OOPZ_CONFIG = {\n"
-            '    "app_version": "old",\n'
-            '    "device_id": "old",\n'
-            '    "person_uid": "old",\n'
-            '    "jwt_token": "old",\n'
-            "}\n"
+        import yaml
+
+        return yaml.safe_dump(
+            {
+                "oopz": {
+                    "app_version": "old",
+                    "device_id": "old",
+                    "person_uid": "old",
+                    "jwt_token": "old",
+                },
+                "admin_uids": [],
+            },
+            allow_unicode=True,
+            sort_keys=False,
         )
 
+    def test_blank_values_are_not_written_back(self) -> None:
+        """登录结果缺字段时不能把配置里已有的值清空。"""
+        import yaml
+
+        with self._workspace() as (_root, config_path, private_key_path):
+            config_path.write_text(self._config_text(), encoding="utf-8")
+            with patch.object(credentials_module, "_apply_runtime"):
+                credentials_module.save_credentials(
+                    {"jwt_token": "", "device_id": None, "person_uid": "person-only"},
+                    require_private_key=False,
+                )
+            saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["oopz"]["jwt_token"], "old")
+            self.assertEqual(saved["oopz"]["device_id"], "old")
+            self.assertEqual(saved["oopz"]["person_uid"], "person-only")
+            self.assertFalse(private_key_path.exists())
+
     def test_save_credentials_preserves_symlinks(self) -> None:
-        """用户常把 config.py 软链到别处，写入不能把链接替换成普通文件。"""
+        """软链指向外部配置文件时，原子写入不能把链接替换成普通文件。"""
+        import yaml
+
         with self._workspace() as (root, config_path, private_key_path):
-            config_target = root / "runtime.py"
-            private_key_target = root / "private-key-runtime.py"
+            config_target = root / "runtime-settings.yaml"
+            private_key_target = root / "runtime-private-key.pem"
             config_target.write_text(self._config_text(), encoding="utf-8")
-            private_key_target.write_text("old-private-key", encoding="utf-8")
+            private_key_target.write_text("old-private-key\n", encoding="utf-8")
             config_path.symlink_to(config_target)
             private_key_path.symlink_to(private_key_target)
 
             with patch.object(credentials_module, "_apply_runtime"):
                 saved = credentials_module.save_credentials(_CREDENTIALS)
 
-            self.assertEqual(saved, ["config.py", "private_key.py"])
+            self.assertEqual(saved, ["settings.yaml", "private_key.pem"])
             self.assertTrue(config_path.is_symlink())
             self.assertTrue(private_key_path.is_symlink())
-            config_text = config_path.read_text(encoding="utf-8")
+            saved_yaml = yaml.safe_load(config_path.read_text(encoding="utf-8"))
             for field, value in (
                 ("app_version", "70000"),
                 ("device_id", "device-new"),
                 ("person_uid", "person-new"),
                 ("jwt_token", "jwt-new"),
             ):
-                self.assertIn(f'"{field}": "{value}"', config_text)
-            self.assertIn("PRIVATE_KEY_PEM", private_key_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved_yaml["oopz"][field], value)
+            self.assertEqual(private_key_path.read_text(encoding="utf-8").strip(), PRIVATE_KEY_PEM)
 
     def test_second_replace_failure_rolls_back_both_files(self) -> None:
         """第二个文件提交失败时，第一个也必须回滚，否则凭据会半新半旧。"""
@@ -185,10 +179,11 @@ class CredentialPersistenceTest(unittest.TestCase):
             self.assertEqual(config_path.read_text(encoding="utf-8"), self._config_text())
 
     def test_web_and_oopz_writers_share_one_transaction_lock(self) -> None:
-        """两个写入方各写 config.py 的不同片段，必须串行，否则会互相覆盖。"""
+        """两个写入方各写 settings.yaml 的不同片段，必须串行，否则会互相覆盖。"""
+        import yaml
         with self._workspace() as (_root, config_path, private_key_path):
-            config_path.write_text("ADMIN_UIDS = []\n" + self._config_text(), encoding="utf-8")
-            private_key_path.write_text("old-private-key", encoding="utf-8")
+            config_path.write_text(self._config_text(), encoding="utf-8")
+            private_key_path.write_text("old-private-key\n", encoding="utf-8")
 
             barrier = threading.Barrier(2)
             errors: list[BaseException] = []
@@ -229,9 +224,9 @@ class CredentialPersistenceTest(unittest.TestCase):
 
             self.assertFalse(any(thread.is_alive() for thread in threads))
             self.assertEqual(errors, [])
-            updated = config_path.read_text(encoding="utf-8")
-            self.assertIn("shared-lock-admin", updated)
-            self.assertIn('"jwt_token": "jwt-new"', updated)
+            saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            self.assertIn("shared-lock-admin", saved["admin_uids"])
+            self.assertEqual(saved["oopz"]["jwt_token"], "jwt-new")
 
 
 class BuiltinLoginBundleTest(unittest.TestCase):

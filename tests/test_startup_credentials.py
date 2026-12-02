@@ -15,7 +15,7 @@ if str(SRC_ROOT) not in sys.path:
 
 from oopz_sdk.auth.manager import DEFAULT_REFRESH_THRESHOLD_SECONDS  # noqa: E402
 
-import app.lifecycle.oopz_session as session_config  # noqa: E402
+import application.lifecycle.oopz_session as session_config  # noqa: E402
 
 
 def _jwt(exp: float | None) -> str:

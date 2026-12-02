@@ -11,8 +11,8 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from core.proxy_utils import is_fake_ip, resolve_proxy_settings  # noqa: E402
-from oopz.remote_fetch import (  # noqa: E402
+from infrastructure.http.proxy import is_fake_ip, resolve_proxy_settings  # noqa: E402
+from infrastructure.http.remote_fetch import (  # noqa: E402
     PublicTargetResolver,
     RemoteFetchError,
     ResolvedTarget,
@@ -59,15 +59,14 @@ def _fetcher(*responses, resolver=None, proxy_value: bool | str = False):
 
 
 class _DohResponse:
-    def __init__(self, payload, status_code=200):
-        self._payload = payload
-        self.status_code = status_code
+    def __init__(self, payload, status=200):
+        import json
+
+        self.data = json.dumps(payload).encode("utf-8")
+        self.status = status
         self.closed = False
 
-    def json(self):
-        return self._payload
-
-    def close(self):
+    def release_conn(self):
         self.closed = True
 
 
@@ -238,28 +237,35 @@ class TrustedDnsTest(unittest.TestCase):
                 {"Status": 0, "Answer": [{"type": 28, "data": "2001:4860::1"}]}
             ),
         )
+        fake_pool = mock.Mock()
+        fake_pool.request.side_effect = responses
         with mock.patch.object(
-            sys.modules["oopz.remote_fetch"].requests.Session,
-            "get",
-            side_effect=responses,
-        ) as get:
+            sys.modules["infrastructure.http.remote_fetch"],
+            "_create_doh_pool_manager",
+            return_value=fake_pool,
+        ):
             result = resolve_via_trusted_dns("cdn.example.com")
 
         self.assertEqual(result, ("1.2.3.4", "2001:4860::1"))
-        self.assertEqual(get.call_count, 2)
-        for call in get.call_args_list:
-            self.assertFalse(call.kwargs["allow_redirects"])
+        self.assertEqual(fake_pool.request.call_count, 2)
+        for call in fake_pool.request.call_args_list:
+            self.assertFalse(call.kwargs["redirect"])
+            self.assertFalse(call.kwargs["retries"])
         self.assertTrue(all(response.closed for response in responses))
+        fake_pool.clear.assert_called_once()
 
     def test_resolution_failure_is_not_permissive(self) -> None:
         response = _DohResponse({"Status": 2})
+        fake_pool = mock.Mock()
+        fake_pool.request.return_value = response
         with mock.patch.object(
-            sys.modules["oopz.remote_fetch"].requests.Session,
-            "get",
-            return_value=response,
+            sys.modules["infrastructure.http.remote_fetch"],
+            "_create_doh_pool_manager",
+            return_value=fake_pool,
         ):
             self.assertIsNone(resolve_via_trusted_dns("bad.example.com"))
         self.assertTrue(response.closed)
+        fake_pool.clear.assert_called_once()
 
 
 class DownloadLimitedTest(unittest.TestCase):
@@ -376,9 +382,9 @@ class DownloadLimitedTest(unittest.TestCase):
         resp = _FakeResponse([b"ok"])
         fetcher, transport = _fetcher(resp, proxy_value="")
         with (
-            mock.patch("oopz.remote_fetch.proxy_bypass", return_value=False),
+            mock.patch("infrastructure.http.remote_fetch.proxy_bypass", return_value=False),
             mock.patch(
-                "oopz.remote_fetch.getproxies",
+                "infrastructure.http.remote_fetch.getproxies",
                 return_value={
                     "http": "http://http-proxy.example:8080",
                     "https": "http://https-proxy.example:8443",
@@ -398,8 +404,8 @@ class DownloadLimitedTest(unittest.TestCase):
         resp = _FakeResponse([b"ok"])
         fetcher, transport = _fetcher(resp, proxy_value="")
         with (
-            mock.patch("oopz.remote_fetch.proxy_bypass", return_value=True),
-            mock.patch("oopz.remote_fetch.getproxies") as getproxies_mock,
+            mock.patch("infrastructure.http.remote_fetch.proxy_bypass", return_value=True),
+            mock.patch("infrastructure.http.remote_fetch.getproxies") as getproxies_mock,
         ):
             fetcher.fetch(
                 "https://8.8.8.8/file",
@@ -425,7 +431,7 @@ class PinnedTransportTest(unittest.TestCase):
 
     def test_direct_https_pins_ip_and_preserves_sni_and_certificate_name(self) -> None:
         response = _FakeResponse([b"ok"])
-        with mock.patch("oopz.remote_fetch.HTTPSConnectionPool") as pool_factory:
+        with mock.patch("infrastructure.http.remote_fetch.HTTPSConnectionPool") as pool_factory:
             pool_factory.return_value.request.return_value = response
             result = self.transport.request(
                 self.target,
@@ -449,7 +455,7 @@ class PinnedTransportTest(unittest.TestCase):
 
     def test_http_proxy_receives_only_the_validated_ip_target(self) -> None:
         response = _FakeResponse([b"ok"])
-        with mock.patch("oopz.remote_fetch.ProxyManager") as manager_factory:
+        with mock.patch("infrastructure.http.remote_fetch.ProxyManager") as manager_factory:
             manager_factory.return_value.request.return_value = response
             result = self.transport.request(
                 self.target,
@@ -476,7 +482,7 @@ class PinnedTransportTest(unittest.TestCase):
 
     def test_socks_proxy_receives_only_the_validated_ip_target(self) -> None:
         response = _FakeResponse([b"ok"])
-        with mock.patch("oopz.remote_fetch.SOCKSProxyManager") as manager_factory:
+        with mock.patch("infrastructure.http.remote_fetch.SOCKSProxyManager") as manager_factory:
             manager_factory.return_value.request.return_value = response
             result = self.transport.request(
                 self.target,

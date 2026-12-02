@@ -9,10 +9,10 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from music.music import MusicHandler  # noqa: E402
-from music.music_playback import AudioPlayback  # noqa: E402
-from music.music_web_control import WebControlExecutor  # noqa: E402
-from music.voice_browser import ProjectBrowserVoiceTransport  # noqa: E402
+from infrastructure.music.audio_playback import AudioPlayback  # noqa: E402
+from infrastructure.music.handler import MusicHandler  # noqa: E402
+from infrastructure.music.web_control import WebControlExecutor  # noqa: E402
+from infrastructure.oopz.voice_browser import ProjectBrowserVoiceTransport  # noqa: E402
 
 
 class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
@@ -73,7 +73,7 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(update.kwargs["pause_elapsed"], 30)
 
         redis = Mock(set=AsyncMock())
-        with patch("music.music_web_control.get_redis_client", AsyncMock(return_value=redis)):
+        with patch("infrastructure.music.web_control.get_redis_client", AsyncMock(return_value=redis)):
             await executor._handle_volume(60)
         self.voice.set_volume.assert_awaited_once_with(60)
 
@@ -219,7 +219,7 @@ class PlaybackEndDetectionTest(unittest.IsolatedAsyncioTestCase):
         self.voice.get_state = AsyncMock(return_value="playing")
         self.controller = AudioPlayback(self.voice, proxy_value=False)
         self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/mpeg"))
-        patcher = patch("music.music_playback._PLAY_POLL_INTERVAL", 0.01)
+        patcher = patch("infrastructure.music.audio_playback._PLAY_POLL_INTERVAL", 0.01)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -397,7 +397,7 @@ class WarmupBeforeJoinTest(unittest.IsolatedAsyncioTestCase):
         self.voice.join.assert_awaited_once()
 
     async def test_join_gives_up_waiting_after_timeout(self) -> None:
-        with patch("music.music_playback._WARMUP_WAIT_TIMEOUT", 0.05):
+        with patch("infrastructure.music.audio_playback._WARMUP_WAIT_TIMEOUT", 0.05):
             warm = asyncio.get_running_loop().create_task(self.controller.warmup())
             await self.started.wait()
 
@@ -437,6 +437,214 @@ class SeleniumFallbackTest(unittest.IsolatedAsyncioTestCase):
             await transport._init_browser()
 
         selenium.assert_not_called()
+
+
+class VoiceBrowserCrashRecoveryTest(unittest.IsolatedAsyncioTestCase):
+    def _make_transport(self, *, max_attempts: int = 3) -> ProjectBrowserVoiceTransport:
+        cfg = Mock(person_uid="oopz-bot-1")
+        return ProjectBrowserVoiceTransport(
+            cfg,
+            proxy_value=False,
+            max_recovery_attempts=max_attempts,
+            recovery_backoff_base=0.0,
+        )
+
+    async def test_playwright_disconnect_event_restarts_and_rejoins_room(self) -> None:
+        transport = self._make_transport()
+        browser_events: dict[str, list] = {}
+        page_events: dict[str, list] = {}
+        fake_browser = Mock()
+        fake_browser.is_connected.return_value = True
+        fake_browser.on.side_effect = lambda name, cb: browser_events.setdefault(name, []).append(cb)
+        fake_page = Mock()
+        fake_page.is_closed.return_value = False
+        fake_page.on.side_effect = lambda name, cb: page_events.setdefault(name, []).append(cb)
+
+        eval_calls: list[tuple[str, tuple]] = []
+
+        async def fake_start() -> None:
+            transport._started = True
+            transport._available = True
+            transport._browser = fake_browser
+            transport._page = fake_page
+            fake_browser.is_connected.return_value = True
+            fake_page.is_closed.return_value = False
+            transport._attach_playwright_crash_listeners(fake_browser, fake_page)
+
+        async def fake_eval(method: str, *args):
+            eval_calls.append((method, args))
+            if method == "agoraState":
+                return "joined"
+            return {"ok": True, "uid": 1001}
+
+        with (
+            patch.object(transport, "start", side_effect=fake_start) as start_mock,
+            patch.object(transport, "_eval_on_browser", side_effect=fake_eval),
+        ):
+            await transport.start()
+            joined = await transport.join(
+                app_id="app-1",
+                token="tok-1",
+                room_id="room-1",
+                uid=1001,
+                oopz_uid="oopz-bot-1",
+            )
+            self.assertTrue(joined)
+            await transport.set_volume(42)
+            await transport.set_voice_state(mic_muted=False, speaker_muted=True)
+            eval_calls.clear()
+
+            # 模拟底层 Chromium 进程意外断开
+            fake_browser.is_connected.return_value = False
+            for cb in browser_events["disconnected"]:
+                cb()
+            self.assertTrue(transport._crashed)
+            self.assertFalse(transport.available)
+
+            state = await transport.get_state()
+
+        self.assertEqual(state, "joined")
+        self.assertEqual(start_mock.await_count, 2)
+        self.assertEqual(transport.recovery_count, 1)
+        self.assertFalse(transport._crashed)
+        self.assertEqual(
+            [name for name, _ in eval_calls],
+            [
+                "agoraJoin",
+                "agoraSetVoiceIdentity",
+                "agoraSetVolume",
+                "agoraSetVoiceState",
+                "agoraState",
+            ],
+        )
+        self.assertEqual(eval_calls[0][1], ("app-1", "tok-1", "room-1", 1001))
+        self.assertEqual(eval_calls[2][1], (42,))
+        self.assertEqual(eval_calls[3][1], (False, True))
+
+    async def test_mid_call_target_closed_error_recovers_and_retries_once(self) -> None:
+        transport = self._make_transport()
+        transport._started = True
+        transport._available = True
+
+        class TargetClosedError(RuntimeError):
+            pass
+
+        attempts = 0
+
+        async def fake_start() -> None:
+            transport._started = True
+            transport._available = True
+
+        async def fake_eval(method: str, *args):
+            nonlocal attempts
+            if method == "agoraPause":
+                attempts += 1
+                if attempts == 1:
+                    raise TargetClosedError("Target page, context or browser has been closed")
+                return {"ok": True}
+            return {"ok": True}
+
+        with (
+            patch.object(transport, "start", side_effect=fake_start),
+            patch.object(transport, "_eval_on_browser", side_effect=fake_eval),
+        ):
+            ok = await transport.pause()
+
+        self.assertTrue(ok)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(transport.recovery_count, 1)
+
+    async def test_non_crash_error_does_not_trigger_recovery(self) -> None:
+        transport = self._make_transport()
+        transport._started = True
+        transport._available = True
+
+        with (
+            patch.object(transport, "_recover_browser", new=AsyncMock()) as recover,
+            patch.object(
+                transport,
+                "_eval_on_browser",
+                AsyncMock(side_effect=ValueError("invalid param")),
+            ),
+            self.assertRaises(ValueError),
+        ):
+            await transport.seek(10.0)
+
+        recover.assert_not_awaited()
+
+    async def test_concurrent_calls_during_crash_restart_only_once(self) -> None:
+        transport = self._make_transport()
+        transport._started = True
+        transport._crashed = True
+        transport._crash_reason = "page crashed"
+
+        started_gate = asyncio.Event()
+        release_start = asyncio.Event()
+        start_calls = 0
+
+        async def slow_start() -> None:
+            nonlocal start_calls
+            start_calls += 1
+            started_gate.set()
+            await release_start.wait()
+            transport._started = True
+            transport._available = True
+
+        with (
+            patch.object(transport, "start", side_effect=slow_start),
+            patch.object(transport, "_eval_on_browser", AsyncMock(return_value="joined")),
+        ):
+            t1 = asyncio.create_task(transport.get_state())
+            await asyncio.wait_for(started_gate.wait(), timeout=1)
+            t2 = asyncio.create_task(transport.get_state())
+            await asyncio.sleep(0.02)
+            release_start.set()
+            results = await asyncio.gather(t1, t2)
+
+        self.assertEqual(results, ["joined", "joined"])
+        self.assertEqual(start_calls, 1)
+        self.assertEqual(transport.recovery_count, 1)
+
+    async def test_recovery_fails_fast_after_max_attempts(self) -> None:
+        transport = self._make_transport(max_attempts=2)
+        transport._started = True
+        transport._crashed = True
+
+        with (
+            patch.object(
+                transport,
+                "start",
+                AsyncMock(side_effect=RuntimeError("launch failed")),
+            ) as start_mock,
+            self.assertRaisesRegex(RuntimeError, "已重试 2 次"),
+        ):
+            await transport.get_state()
+
+        self.assertEqual(start_mock.await_count, 2)
+        self.assertTrue(transport._crashed)
+
+    async def test_intentional_close_and_crashed_leave_do_not_trigger_recovery(self) -> None:
+        transport = self._make_transport()
+        transport._started = True
+        transport._crashed = True
+        transport._last_join_params = {
+            "app_id": "app-1",
+            "token": "tok",
+            "room_id": "room-1",
+            "uid": 1,
+            "oopz_uid": "u1",
+        }
+
+        with patch.object(transport, "_recover_browser", new=AsyncMock()) as recover:
+            await transport.leave()
+            self.assertIsNone(transport._last_join_params)
+            self.assertIsNone(transport._joined_room)
+            await transport.close()
+
+        recover.assert_not_awaited()
+        self.assertFalse(transport._started)
+        self.assertFalse(transport._crashed)
+        self.assertFalse(transport._closing)
 
 
 if __name__ == "__main__":

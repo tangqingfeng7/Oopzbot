@@ -3,12 +3,9 @@ import asyncio
 import json
 import sys
 import unittest
-import uuid
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
-
-from redis.exceptions import ResponseError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
@@ -20,7 +17,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from async_barrier import AsyncBarrier  # noqa: E402
 
-import core.queue_manager as qm  # noqa: E402
+import infrastructure.redis.client as qm  # noqa: E402
+from infrastructure.redis.music_queue import QueueManager  # noqa: E402
 
 
 def _real_client(name: str) -> AsyncMock:
@@ -92,7 +90,7 @@ class RedisFallbackRecoveryTest(RedisStateMachineTestCase):
     async def test_queue_manager_instances_follow_recovery(self) -> None:
         with patch.object(qm.aioredis, "Redis", side_effect=ConnectionError("down")):
             await qm.get_redis_client(force_reset=True)
-            queue = qm.QueueManager(area="test-area")
+            queue = QueueManager(area="test-area")
             self.assertIsInstance(await queue.client(), qm._InMemoryRedis)
 
         real = _real_client("RealRedis")
@@ -338,17 +336,19 @@ class RedisFallbackRecoveryTest(RedisStateMachineTestCase):
 
 
 class PlaybackControlRedisSwapTest(unittest.IsolatedAsyncioTestCase):
-    """慢速平台解析结束后，提交必须使用恢复后的当前 Redis。"""
+    """慢速平台解析结束后，提交必须使用恢复后的当前 Redis，并通过进程内直调通知。"""
 
     async def test_add_song_does_not_write_to_retired_fallback(self) -> None:
-        from app.services.playback.control_service import PlaybackControlService
-        from core.redis_keys import QUEUE, WEB_COMMANDS, area_key
+        from application.services.playback.control_service import PlaybackControlService
+        from domain.playback import AreaId, AreaWebCommand
+        from infrastructure.redis.keys import QUEUE, area_key
 
         retired = qm._InMemoryRedis()
         recovered = qm._InMemoryRedis()
         current = {"client": retired}
         resolver_entered = asyncio.Event()
         release_resolver = asyncio.Event()
+        dispatched: list[object] = []
 
         async def resolve_url(*_args, **_kwargs):
             resolver_entered.set()
@@ -361,10 +361,15 @@ class PlaybackControlRedisSwapTest(unittest.IsolatedAsyncioTestCase):
         async def provider():
             return current["client"]
 
+        async def dispatcher(command):
+            dispatched.append(command)
+            return True
+
         service = PlaybackControlService(
             retired,
             redis_provider=provider,
             platform_resolver=lambda _name: platform,
+            command_dispatcher=dispatcher,
         )
         task = asyncio.create_task(
             service.add_song(
@@ -380,39 +385,42 @@ class PlaybackControlRedisSwapTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"ok": True, "position": 1, "name": "song"})
         queue_key = area_key(QUEUE, "area-A")
         self.assertEqual(await retired.llen(queue_key), 0)
-        self.assertEqual(await retired.llen(WEB_COMMANDS), 0)
         self.assertEqual(await recovered.llen(queue_key), 1)
-        self.assertEqual(await recovered.llen(WEB_COMMANDS), 1)
+        self.assertEqual(
+            dispatched,
+            [
+                AreaWebCommand(
+                    AreaId("area-A"),
+                    "notify",
+                    {"name": "song", "artists": "artist", "position": 1},
+                )
+            ],
+        )
 
     async def test_concurrent_add_song_returns_distinct_atomic_positions(self) -> None:
-        from app.services.playback.control_service import PlaybackControlService
-        from core.redis_keys import QUEUE, WEB_COMMANDS, area_key
-        from domain.playback import decode_web_command
+        from application.services.playback.control_service import PlaybackControlService
+        from infrastructure.redis.keys import QUEUE, area_key
 
         queue_key = area_key(QUEUE, "area-A")
         barrier = AsyncBarrier(2)
-        hook_calls: list[str] = []
+        dispatched: list[Any] = []
 
         class ConcurrentMemoryRedis(qm._InMemoryRedis):
-            async def enqueue_song_and_notify(
-                self,
-                queue_key: str,
-                song: object,
-                commands_key: str,
-                notification_template: str,
-            ) -> int:
-                hook_calls.append(str(song))
-                # 两个请求同时抵达原子入口，位置分配必须仍然互斥
+            async def rpush(self, key: str, *values: object) -> int:
                 await barrier.wait()
-                return await super().enqueue_song_and_notify(
-                    queue_key, song, commands_key, notification_template
-                )
+                return await super().rpush(key, *values)
+
+        async def dispatcher(command):
+            dispatched.append(command)
+            return True
 
         client = ConcurrentMemoryRedis()
         platform = Mock(name="Platform")
         platform.get_song_url = AsyncMock(return_value="https://example.test/song.mp3")
         service = PlaybackControlService(
-            client, platform_resolver=lambda _name: platform
+            client,
+            platform_resolver=lambda _name: platform,
+            command_dispatcher=dispatcher,
         )
 
         results = await asyncio.gather(
@@ -425,43 +433,12 @@ class PlaybackControlRedisSwapTest(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-        self.assertEqual(len(hook_calls), 2, "两个请求都必须经过原子入队入口")
         self.assertEqual(sorted(cast("int", r["position"]) for r in results), [1, 2])
         self.assertEqual(await client.llen(queue_key), 2)
-        self.assertEqual(await client.llen(WEB_COMMANDS), 2)
-
         queued = [json.loads(str(raw)) for raw in await client.lrange(queue_key, 0, -1)]
-        notifications = [
-            decode_web_command(str(raw))
-            for raw in await client.lrange(WEB_COMMANDS, 0, -1)
-        ]
-        self.assertEqual([c.payload["position"] for c in notifications], [1, 2])
-        self.assertEqual(
-            [c.payload["name"] for c in notifications],
-            [song["name"] for song in queued],
-        )
-
-    async def test_memory_wrong_type_prevalidation_prevents_partial_queue_write(
-        self,
-    ) -> None:
-        from app.services.playback.control_service import PlaybackControlService
-        from core.redis_keys import QUEUE, WEB_COMMANDS, area_key
-
-        client = qm._InMemoryRedis()
-        await client.set(WEB_COMMANDS, "not-a-list")
-        platform = Mock(name="Platform")
-        platform.get_song_url = AsyncMock(return_value="https://example.test/song.mp3")
-        service = PlaybackControlService(
-            client, platform_resolver=lambda _name: platform
-        )
-
-        with self.assertRaisesRegex(TypeError, "Web 命令键"):
-            await service.add_song(
-                area="area-A", body={"id": "1", "name": "song", "artists": "artist"}
-            )
-
-        self.assertEqual(await client.llen(area_key(QUEUE, "area-A")), 0)
-        self.assertEqual(await client.get(WEB_COMMANDS), "not-a-list")
+        self.assertEqual(sorted(c.payload["position"] for c in dispatched), [1, 2])
+        by_pos = {c.payload["position"]: c.payload["name"] for c in dispatched}
+        self.assertEqual([by_pos[1], by_pos[2]], [song["name"] for song in queued])
 
 
 class QueueManagerAppendPositionTest(unittest.IsolatedAsyncioTestCase):
@@ -470,105 +447,12 @@ class QueueManagerAppendPositionTest(unittest.IsolatedAsyncioTestCase):
         client.rpush = AsyncMock(return_value=3)
         client.pipeline = Mock()
         with patch.object(qm, "get_redis_client", new=AsyncMock(return_value=client)):
-            queue = qm.QueueManager(area="area-A")
+            queue = QueueManager(area="area-A")
             position = await queue.add_to_queue({"name": "song"})
 
         self.assertEqual(position, 2)
         client.rpush.assert_awaited_once()
         client.pipeline.assert_not_called()
-
-
-class RealRedisAtomicEnqueueTest(unittest.IsolatedAsyncioTestCase):
-    """CI 提供 Redis；本地无 Redis 时只跳过真实 Lua 集成层。"""
-
-    async def asyncSetUp(self) -> None:
-        self.client: Any = qm.aioredis.Redis(**dict(qm.REDIS_CONFIG))
-        try:
-            await self.client.ping()
-        except Exception as exc:
-            await self.client.aclose()
-            self.skipTest(f"Redis unavailable: {exc}")
-        prefix = f"oopzbot:test:{uuid.uuid4().hex}"
-        self.queue_key = f"{prefix}:queue"
-        self.commands_key = f"{prefix}:commands"
-
-    async def asyncTearDown(self) -> None:
-        if hasattr(self, "client"):
-            await self.client.delete(self.queue_key, self.commands_key)
-            await self.client.aclose()
-
-    @staticmethod
-    def _notification_template(name: str) -> str:
-        from domain.playback import AreaId, AreaWebCommand, encode_web_command
-
-        return encode_web_command(
-            AreaWebCommand(
-                AreaId("area-A"),
-                "notify",
-                {"name": name, "artists": "artist", "position": 0},
-            )
-        )
-
-    async def test_lua_serializes_queue_position_and_notification_order(self) -> None:
-        from core.queue_manager import atomic_enqueue_song_and_notify
-        from domain.playback import decode_web_command
-
-        results = await asyncio.gather(
-            *(
-                atomic_enqueue_song_and_notify(
-                    self.client,
-                    self.queue_key,
-                    json.dumps({"name": name}),
-                    self.commands_key,
-                    self._notification_template(name),
-                )
-                for name in ("song-1", "song-2")
-            )
-        )
-
-        self.assertEqual(sorted(results), [1, 2])
-        queued = [
-            json.loads(raw) for raw in await self.client.lrange(self.queue_key, 0, -1)
-        ]
-        notifications = [
-            decode_web_command(raw)
-            for raw in await self.client.lrange(self.commands_key, 0, -1)
-        ]
-        self.assertEqual([c.payload["position"] for c in notifications], [1, 2])
-        self.assertEqual(
-            [c.payload["name"] for c in notifications],
-            [song["name"] for song in queued],
-        )
-
-    async def test_lua_prevalidates_both_key_types_before_any_write(self) -> None:
-        from core.queue_manager import atomic_enqueue_song_and_notify
-
-        await self.client.set(self.queue_key, "not-a-list")
-        with self.assertRaises(ResponseError):
-            await atomic_enqueue_song_and_notify(
-                self.client,
-                self.queue_key,
-                json.dumps({"name": "song"}),
-                self.commands_key,
-                self._notification_template("song"),
-            )
-        self.assertEqual(await self.client.get(self.queue_key), "not-a-list")
-        self.assertEqual(await self.client.llen(self.commands_key), 0)
-
-        await self.client.delete(self.queue_key, self.commands_key)
-        await self.client.set(self.commands_key, "not-a-list")
-        with self.assertRaises(ResponseError):
-            await atomic_enqueue_song_and_notify(
-                self.client,
-                self.queue_key,
-                json.dumps({"name": "song"}),
-                self.commands_key,
-                self._notification_template("song"),
-            )
-        self.assertEqual(await self.client.llen(self.queue_key), 0)
-        self.assertEqual(await self.client.get(self.commands_key), "not-a-list")
-
-
 
 
 if __name__ == "__main__":

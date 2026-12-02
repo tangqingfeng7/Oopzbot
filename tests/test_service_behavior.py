@@ -22,7 +22,7 @@ from oopz_sdk.models import (  # noqa: E402
 )
 from oopz_sdk.models.channel import VoiceChannelMembersResult  # noqa: E402
 
-from app.services.runtime import CommandRuntimeView  # noqa: E402
+from application.services.runtime import CommandRuntimeView  # noqa: E402
 
 
 def _runtime(**components: object) -> CommandRuntimeView:
@@ -49,21 +49,21 @@ class CommandAccessServiceTest(unittest.TestCase):
     def test_is_admin_is_fail_closed_when_admin_list_empty(self) -> None:
         # 空名单曾被当作「所有人都是管理员」——那是首启默认态，
         # 等于装好即全员可用禁言/封禁/撤回/插件管理
-        import app.services.routing.command_access_service as module
+        import application.services.routing.command_access_service as module
 
         with patch.object(module, "ADMIN_UIDS", []):
             self.assertFalse(module.CommandAccessService.is_admin("user-1"))
             self.assertFalse(module.CommandAccessService.has_configured_admins())
 
     def test_is_admin_checks_membership_when_admin_list_present(self) -> None:
-        import app.services.routing.command_access_service as module
+        import application.services.routing.command_access_service as module
 
         with patch.object(module, "ADMIN_UIDS", ["admin-1"]):
             self.assertTrue(module.CommandAccessService.is_admin("admin-1"))
             self.assertFalse(module.CommandAccessService.is_admin("user-1"))
 
     def test_public_mention_prefers_domain_rule(self) -> None:
-        from app.services.routing.command_access_service import CommandAccessService
+        from application.services.routing.command_access_service import CommandAccessService
 
         service = CommandAccessService(self.runtime)
 
@@ -71,7 +71,7 @@ class CommandAccessServiceTest(unittest.TestCase):
         self.plugins.has_public_mention_prefix.assert_not_called()
 
     def test_public_mention_can_fallback_to_plugin_capability(self) -> None:
-        import app.services.routing.command_access_service as module
+        import application.services.routing.command_access_service as module
 
         service = module.CommandAccessService(self.runtime)
         self.plugins.has_public_mention_prefix.return_value = True
@@ -82,7 +82,7 @@ class CommandAccessServiceTest(unittest.TestCase):
         self.plugins.has_public_mention_prefix.assert_called_once_with("插件命令")
 
     def test_public_slash_can_fallback_to_plugin_capability(self) -> None:
-        import app.services.routing.command_access_service as module
+        import application.services.routing.command_access_service as module
 
         service = module.CommandAccessService(self.runtime)
         self.plugins.has_public_slash_command.return_value = True
@@ -93,7 +93,7 @@ class CommandAccessServiceTest(unittest.TestCase):
         self.plugins.has_public_slash_command.assert_called_once_with("/plugin-demo")
 
     def test_admin_membership_still_checked_when_list_present(self) -> None:
-        import app.services.routing.command_access_service as module
+        import application.services.routing.command_access_service as module
 
         with patch.object(module, "ADMIN_UIDS", ["admin-1"]):
             self.assertTrue(module.CommandAccessService.has_configured_admins())
@@ -103,7 +103,7 @@ class CommandAccessServiceTest(unittest.TestCase):
     def test_plugin_declared_admin_only_mention_is_not_public(self) -> None:
         # 内置管理名单只覆盖内置命令；插件声明的 is_public_command=False
         # 若不在这里拦住，闸门会因为内置名单没命中而直接放行
-        from app.services.routing.command_access_service import CommandAccessService
+        from application.services.routing.command_access_service import CommandAccessService
 
         service = CommandAccessService(self.runtime)
         self.plugins.has_admin_only_mention_prefix.return_value = True
@@ -112,7 +112,7 @@ class CommandAccessServiceTest(unittest.TestCase):
         self.plugins.has_public_mention_prefix.assert_not_called()
 
     def test_plugin_declared_admin_only_slash_is_not_public(self) -> None:
-        from app.services.routing.command_access_service import CommandAccessService
+        from application.services.routing.command_access_service import CommandAccessService
 
         service = CommandAccessService(self.runtime)
         self.plugins.has_admin_only_slash_command.return_value = True
@@ -133,7 +133,7 @@ class RoleServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_give_role_delegates_edit_when_role_resolves(self) -> None:
-        from app.services.community.role_service import RoleService
+        from application.services.community.role_service import RoleService
 
         self.target_resolution.resolve_target.return_value = "user-1"
         self.sender.bot.areas.get_area_can_give_list.return_value = [
@@ -141,7 +141,7 @@ class RoleServiceTest(unittest.IsolatedAsyncioTestCase):
         ]
         self.sender.edit_user_role.return_value = OperationResult(message="ok")
 
-        with patch("app.services.community.role_service.get_resolver") as get_resolver:
+        with patch("application.services.community.role_service.get_resolver") as get_resolver:
             get_resolver.return_value.user.return_value = "测试用户"
 
             service = RoleService(self.handler)
@@ -151,14 +151,14 @@ class RoleServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sender.send_message.assert_called_once()
 
     async def test_give_role_reports_unknown_role_without_edit(self) -> None:
-        from app.services.community.role_service import RoleService
+        from application.services.community.role_service import RoleService
 
         self.target_resolution.resolve_target.return_value = "user-1"
         self.sender.bot.areas.get_area_can_give_list.return_value = [
             RoleInfo(roleID=7, name="成员"),
         ]
 
-        with patch("app.services.community.role_service.get_resolver") as get_resolver:
+        with patch("application.services.community.role_service.get_resolver") as get_resolver:
             get_resolver.return_value.user.return_value = "测试用户"
 
             service = RoleService(self.handler)
@@ -168,7 +168,7 @@ class RoleServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sender.send_message.assert_called_once()
 
     async def test_remove_role_delegates_edit_when_role_resolves(self) -> None:
-        from app.services.community.role_service import RoleService
+        from application.services.community.role_service import RoleService
 
         self.target_resolution.resolve_target.return_value = "user-1"
         self.sender.bot.areas.get_area_user_detail.return_value = AreaUserDetail.from_api({
@@ -176,7 +176,7 @@ class RoleServiceTest(unittest.IsolatedAsyncioTestCase):
         })
         self.sender.edit_user_role.return_value = OperationResult(message="ok")
 
-        with patch("app.services.community.role_service.get_resolver") as get_resolver:
+        with patch("application.services.community.role_service.get_resolver") as get_resolver:
             get_resolver.return_value.user.return_value = "测试用户"
 
             service = RoleService(self.handler)
@@ -186,7 +186,7 @@ class RoleServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sender.send_message.assert_called_once()
 
     async def test_show_assignable_roles_reports_missing_target(self) -> None:
-        from app.services.community.role_service import RoleService
+        from application.services.community.role_service import RoleService
 
         self.target_resolution.resolve_target.return_value = None
 
@@ -198,7 +198,7 @@ class RoleServiceTest(unittest.IsolatedAsyncioTestCase):
     async def test_show_roles_formats_sdk_string_mute_deadlines(self) -> None:
         import datetime
 
-        from app.services.community.role_service import RoleService
+        from application.services.community.role_service import RoleService
 
         self.target_resolution.resolve_target.return_value = "user-1"
         self.sender.bot.areas.get_area_user_detail.return_value = AreaUserDetail.from_api({
@@ -212,7 +212,7 @@ class RoleServiceTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"{label}: {datetime.datetime.fromtimestamp(seconds):%Y-%m-%d %H:%M}", message)
 
     async def test_rejected_role_change_is_reported_as_failure(self) -> None:
-        from app.services.community.role_service import RoleService
+        from application.services.community.role_service import RoleService
 
         self.target_resolution.resolve_target.return_value = "user-1"
         self.sender.bot.areas.get_area_can_give_list.return_value = [RoleInfo(roleID=7, name="成员")]
@@ -236,7 +236,7 @@ class MemberServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_show_members_stops_on_sender_error(self) -> None:
-        from app.services.community.member_service import MemberService
+        from application.services.community.member_service import MemberService
 
         self.sender.bot.areas.get_all_area_members.side_effect = RuntimeError("网络错误")
 
@@ -247,7 +247,7 @@ class MemberServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("失败", self.sender.send_message.call_args.args[0])
 
     async def test_show_members_aggregates_unique_members(self) -> None:
-        from app.services.community.member_service import MemberService
+        from application.services.community.member_service import MemberService
 
         self.sender.bot.areas.get_all_area_members.return_value = [
             AreaMemberInfo.model_validate({"uid": "u1", "online": 1, "playingState": "游戏中"}),
@@ -255,7 +255,7 @@ class MemberServiceTest(unittest.IsolatedAsyncioTestCase):
             AreaMemberInfo.model_validate({"uid": "u1", "online": 1, "playingState": "游戏中"}),
         ]
 
-        with patch("app.services.community.member_service.get_resolver") as get_resolver:
+        with patch("application.services.community.member_service.get_resolver") as get_resolver:
             resolver = get_resolver.return_value
             resolver.area.return_value = "测试区域"
             resolver.user.side_effect = lambda uid: {"u1": "用户1", "u2": "用户2"}.get(uid, uid)
@@ -270,7 +270,7 @@ class MemberServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("在线 1", message)
 
     async def test_show_whois_reports_missing_target(self) -> None:
-        from app.services.community.member_service import MemberService
+        from application.services.community.member_service import MemberService
 
         self.target_resolution.resolve_target.return_value = None
 
@@ -282,7 +282,7 @@ class MemberServiceTest(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_profiles_display_sdk_fields(self) -> None:
-        from app.services.community.member_service import MemberService
+        from application.services.community.member_service import MemberService
 
         service = MemberService(self.handler)
         self.sender.bot.person.get_person_info.return_value = UserInfo.from_api({
@@ -312,12 +312,12 @@ class MemberServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("头像: https://example.test/avatar", text)
 
     async def test_member_search_preserves_name_mapping_and_selection(self) -> None:
-        from app.services.community.member_service import MemberService
+        from application.services.community.member_service import MemberService
 
         self.sender.search_area_members.return_value = [AreaMemberInfo(uid="user")]
         selection = Mock()
         with (
-            patch("app.services.community.member_service.get_resolver") as get_resolver,
+            patch("application.services.community.member_service.get_resolver") as get_resolver,
             patch.object(MemberService, "_selection_service", return_value=selection),
         ):
             resolver = get_resolver.return_value
@@ -337,14 +337,14 @@ class TargetResolutionServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_resolve_target_returns_unique_prefix_match_in_area(self) -> None:
-        from app.services.community.target_resolution_service import TargetResolutionService
+        from application.services.community.target_resolution_service import TargetResolutionService
 
         self.sender.bot.areas.get_all_area_members.return_value = [
             SimpleNamespace(uid="user-1"), SimpleNamespace(uid="user-2"),
         ]
 
         service = TargetResolutionService(self.runtime)
-        with patch("app.services.community.target_resolution_service.get_resolver") as get_resolver:
+        with patch("application.services.community.target_resolution_service.get_resolver") as get_resolver:
             resolver = get_resolver.return_value
             resolver.find_uid_by_name.return_value = None
             resolver.ensure_users = AsyncMock(return_value={"user-1": "皇帝", "user-2": "小明"})
@@ -357,14 +357,14 @@ class TargetResolutionServiceTest(unittest.IsolatedAsyncioTestCase):
         resolver.ensure_users.assert_called_once_with(["user-1", "user-2"])
 
     async def test_resolve_target_rejects_ambiguous_matches_in_area(self) -> None:
-        from app.services.community.target_resolution_service import TargetResolutionService
+        from application.services.community.target_resolution_service import TargetResolutionService
 
         self.sender.bot.areas.get_all_area_members.return_value = [
             SimpleNamespace(uid="user-1"), SimpleNamespace(uid="user-2"),
         ]
 
         service = TargetResolutionService(self.runtime)
-        with patch("app.services.community.target_resolution_service.get_resolver") as get_resolver:
+        with patch("application.services.community.target_resolution_service.get_resolver") as get_resolver:
             resolver = get_resolver.return_value
             resolver.find_uid_by_name.return_value = None
             resolver.ensure_users = AsyncMock(return_value={"user-1": "皇帝", "user-2": "皇后"})
@@ -389,7 +389,7 @@ class ModerationCommandActionsTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_mute_user_reports_missing_target_instead_of_usage(self) -> None:
-        from app.services.routing.builtin_command_actions import ModerationCommandActions
+        from application.services.routing.builtin_command_actions import ModerationCommandActions
 
         self.target_resolution.parse_mute_args.return_value = (None, 10)
 
@@ -400,7 +400,7 @@ class ModerationCommandActionsTest(unittest.IsolatedAsyncioTestCase):
         self.sender.send_message.assert_called_once_with("找不到用户: 皇", channel="channel-1", area="area-1")
 
     async def test_mute_user_still_reports_usage_when_target_is_empty(self) -> None:
-        from app.services.routing.builtin_command_actions import ModerationCommandActions
+        from application.services.routing.builtin_command_actions import ModerationCommandActions
 
         self.target_resolution.parse_mute_args.return_value = (None, 10)
 
@@ -414,7 +414,7 @@ class ModerationCommandActionsTest(unittest.IsolatedAsyncioTestCase):
 
 class RecallServiceTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        from app.services.runtime import RecentMessageStore
+        from application.services.runtime import RecentMessageStore
 
         self.sender = AsyncMock()
         self.message_lookup = AsyncMock()
@@ -427,7 +427,7 @@ class RecallServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_recall_message_reports_empty_recent_messages(self) -> None:
-        from app.services.safety.recall_service import RecallService
+        from application.services.safety.recall_service import RecallService
 
         service = RecallService(self.handler)
         await service.recall_message(None, "channel-1", "area-1")
@@ -436,7 +436,7 @@ class RecallServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sender.send_message.assert_called_once()
 
     async def test_recall_message_uses_latest_message_in_same_channel(self) -> None:
-        from app.services.safety.recall_service import RecallService
+        from application.services.safety.recall_service import RecallService
 
         self.handler.recent_messages.replace([
             {"messageId": "old", "channel": "channel-2", "area": "area-1", "content": "旧消息", "timestamp": "ts-old"},
@@ -453,7 +453,7 @@ class RecallServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sender.send_message.assert_called_once()
 
     async def test_recall_multiple_rejects_invalid_count(self) -> None:
-        from app.services.safety.recall_service import RecallService
+        from application.services.safety.recall_service import RecallService
 
         service = RecallService(self.handler)
         await service.recall_multiple(0, "channel-1", "area-1")
@@ -462,7 +462,7 @@ class RecallServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sender.send_message.assert_called_once()
 
     async def test_configure_auto_recall_can_enable_and_disable(self) -> None:
-        import app.services.safety.recall_service as module
+        import application.services.safety.recall_service as module
 
         service = module.RecallService(self.handler)
         config = {"enabled": False, "delay": 30}
@@ -489,7 +489,7 @@ class MessageRecallSchedulerTest(unittest.IsolatedAsyncioTestCase):
         import asyncio
         import time
 
-        import app.services.safety.message_recall_scheduler as module
+        import application.services.safety.message_recall_scheduler as module
 
         config = {"enabled": True, "delay": 0.01, "max_pending": 10}
         with patch.object(module, "AUTO_RECALL_CONFIG", config):
@@ -511,7 +511,7 @@ class MessageRecallSchedulerTest(unittest.IsolatedAsyncioTestCase):
                 await service.stop()
 
     async def test_pending_limit_skips_extra_tasks(self) -> None:
-        import app.services.safety.message_recall_scheduler as module
+        import application.services.safety.message_recall_scheduler as module
 
         config = {"enabled": True, "delay": 30, "max_pending": 1}
         with patch.object(module, "AUTO_RECALL_CONFIG", config):
@@ -526,7 +526,7 @@ class MessageRecallSchedulerTest(unittest.IsolatedAsyncioTestCase):
                 await service.stop()
 
     async def test_schedule_after_stop_does_not_restart_worker(self) -> None:
-        import app.services.safety.message_recall_scheduler as module
+        import application.services.safety.message_recall_scheduler as module
 
         config = {"enabled": True, "delay": 30, "max_pending": 10}
         with patch.object(module, "AUTO_RECALL_CONFIG", config):
@@ -542,7 +542,7 @@ class MessageRecallSchedulerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await service.cancel_all(), 0)
 
     async def test_explicit_schedule_uses_same_bounded_worker(self) -> None:
-        import app.services.safety.message_recall_scheduler as module
+        import application.services.safety.message_recall_scheduler as module
 
         config = {"enabled": True, "delay": 30, "max_pending": 1}
         with patch.object(module, "AUTO_RECALL_CONFIG", config):
@@ -578,11 +578,11 @@ class ModerationServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_mute_user_sends_success_message(self) -> None:
-        from app.services.safety.moderation_service import ModerationService
+        from application.services.safety.moderation_service import ModerationService
 
         self.sender.bot.moderation.mute_user.return_value = OperationResult(message="已禁言 测试用户")
 
-        with patch("app.services.safety.moderation_service.NameResolver") as resolver_cls:
+        with patch("application.services.safety.moderation_service.NameResolver") as resolver_cls:
             resolver_cls.return_value.user.return_value = "测试用户"
 
             service = ModerationService(self.handler)
@@ -592,11 +592,11 @@ class ModerationServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[ok]", self.sender.send_message.call_args.args[0])
 
     async def test_unmute_user_sends_error_message(self) -> None:
-        from app.services.safety.moderation_service import ModerationService
+        from application.services.safety.moderation_service import ModerationService
 
         self.sender.bot.moderation.unmute_user.side_effect = RuntimeError("权限不足")
 
-        with patch("app.services.safety.moderation_service.NameResolver") as resolver_cls:
+        with patch("application.services.safety.moderation_service.NameResolver") as resolver_cls:
             resolver_cls.return_value.user.return_value = "测试用户"
 
             service = ModerationService(self.handler)
@@ -607,11 +607,11 @@ class ModerationServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("权限不足", self.sender.send_message.call_args.args[0])
 
     async def test_remove_from_area_delegates_to_sender(self) -> None:
-        from app.services.safety.moderation_service import ModerationService
+        from application.services.safety.moderation_service import ModerationService
 
         self.sender.bot.moderation.remove_from_area.return_value = OperationResult(message="已移出域 测试用户")
 
-        with patch("app.services.safety.moderation_service.NameResolver") as resolver_cls:
+        with patch("application.services.safety.moderation_service.NameResolver") as resolver_cls:
             resolver_cls.return_value.user.return_value = "测试用户"
 
             service = ModerationService(self.handler)
@@ -621,11 +621,11 @@ class ModerationServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[ok]", self.sender.send_message.call_args.args[0])
 
     async def test_show_block_list_reports_empty_list(self) -> None:
-        from app.services.safety.moderation_service import ModerationService
+        from application.services.safety.moderation_service import ModerationService
 
         self.sender.bot.moderation.get_area_blocks.return_value = []
 
-        with patch("app.services.safety.moderation_service.get_resolver") as get_resolver:
+        with patch("application.services.safety.moderation_service.get_resolver") as get_resolver:
             get_resolver.return_value.area.return_value = "测试区域"
 
             service = ModerationService(self.handler)
@@ -634,13 +634,13 @@ class ModerationServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("当前无封禁用户", self.sender.send_message.call_args.args[0])
 
     async def test_show_block_list_formats_entries(self) -> None:
-        from app.services.safety.moderation_service import ModerationService
+        from application.services.safety.moderation_service import ModerationService
 
         self.sender.bot.moderation.get_area_blocks.return_value = [
             UserInfo(uid='user-1234567890'), UserInfo(uid='user-abcdef1234'),
         ]
 
-        with patch("app.services.safety.moderation_service.get_resolver") as get_resolver:
+        with patch("application.services.safety.moderation_service.get_resolver") as get_resolver:
             resolver = get_resolver.return_value
             resolver.area.return_value = "测试区域"
             resolver.user.side_effect = lambda uid: {"user-1234567890": "用户甲", "user-abcdef1234": "用户乙"}.get(uid, "")
@@ -679,7 +679,7 @@ class HelpServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_show_help_for_normal_user_filters_plugin_caps(self) -> None:
-        from app.services.interaction.help_service import HelpService
+        from application.services.interaction.help_service import HelpService
 
         self.access.is_admin.return_value = False
         self.plugins.list_command_descriptors.return_value = [
@@ -704,7 +704,7 @@ class HelpServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("styleTags", self.sender.send_message.call_args.kwargs)
 
     async def test_show_help_for_admin_includes_admin_sections(self) -> None:
-        from app.services.interaction.help_service import HelpService
+        from application.services.interaction.help_service import HelpService
 
         self.access.is_admin.return_value = True
         self.plugins.list_command_descriptors.return_value = []
@@ -720,7 +720,7 @@ class HelpServiceTest(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_show_help_can_render_topic_view(self) -> None:
-        from app.services.interaction.help_service import HelpService
+        from application.services.interaction.help_service import HelpService
 
         self.access.is_admin.return_value = False
         self.plugins.list_command_descriptors.return_value = []
@@ -755,7 +755,7 @@ class PluginManagementServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_show_plugin_list_splits_loaded_and_available(self) -> None:
-        from app.services.plugins.plugin_management_service import PluginManagementService
+        from application.services.plugins.plugin_management_service import PluginManagementService
 
         self.plugins.list_descriptors.return_value = [
             self.plugin_descriptor_cls(
@@ -781,7 +781,7 @@ class PluginManagementServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("extra_b", message)
 
     async def test_load_rejects_invalid_plugin_name(self) -> None:
-        import app.services.plugins.plugin_management_service as module
+        import application.services.plugins.plugin_management_service as module
 
         with patch.object(module, "normalize_plugin_name", return_value=None):
             service = module.PluginManagementService(self.handler)
@@ -792,7 +792,7 @@ class PluginManagementServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("不合法", self.sender.send_message.call_args.args[0])
 
     async def test_load_delegates_to_plugin_runtime(self) -> None:
-        import app.services.plugins.plugin_management_service as module
+        import application.services.plugins.plugin_management_service as module
         from domain.plugins.plugin_operation import PluginOperationCode, PluginOperationResult
 
         self.plugins.load.return_value = PluginOperationResult.success(
@@ -808,7 +808,7 @@ class PluginManagementServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sender.send_message.call_args.args[0], "[ok] 已加载: demo")
 
     async def test_unload_delegates_to_plugin_runtime(self) -> None:
-        import app.services.plugins.plugin_management_service as module
+        import application.services.plugins.plugin_management_service as module
         from domain.plugins.plugin_operation import PluginOperationCode, PluginOperationResult
 
         self.plugins.unload.return_value = PluginOperationResult.failure(
@@ -833,7 +833,7 @@ class CommonCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_show_voice_channels_reports_empty_state(self) -> None:
-        from app.services.interaction.common_command_service import CommonCommandService
+        from application.services.interaction.common_command_service import CommonCommandService
 
         self.sender.bot.channels.get_voice_channel_members.return_value = VoiceChannelMembersResult()
 
@@ -844,13 +844,13 @@ class CommonCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("没有语音频道在线成员", self.sender.send_message.call_args.args[0])
 
     async def test_show_voice_channels_formats_online_members(self) -> None:
-        from app.services.interaction.common_command_service import CommonCommandService
+        from application.services.interaction.common_command_service import CommonCommandService
 
         self.sender.bot.channels.get_voice_channel_members.return_value = VoiceChannelMembersResult.from_api({
             'channelMembers': {'voice-1': [{'uid': 'u1', 'isBot': False}, {'uid': 'u2', 'isBot': True}]},
         })
 
-        with patch("app.services.interaction.common_command_service.get_resolver") as get_resolver:
+        with patch("application.services.interaction.common_command_service.get_resolver") as get_resolver:
             resolver = get_resolver.return_value
             resolver.area.return_value = "测试区域"
             resolver.channel.return_value = "语音一厅"
@@ -875,7 +875,7 @@ class ChatInteractionServiceTest(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_send_unknown_command_sends_help_hint(self) -> None:
-        from app.services.interaction.chat_interaction_service import ChatInteractionService
+        from application.services.interaction.help_service import ChatInteractionService
 
         service = ChatInteractionService(self.handler)
         await service.send_unknown_command("/unknown", "channel-1", "area-1")
@@ -893,7 +893,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_handle_mention_play_delegates_with_keyword(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_mention("播放 稻香", "channel-1", "area-1", "user-1")
@@ -903,7 +903,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sender.send_message.assert_not_called()
 
     async def test_handle_mention_play_without_keyword_sends_usage(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_mention("播放", "channel-1", "area-1", "user-1")
@@ -914,7 +914,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("请输入歌名", self.sender.send_message.call_args.args[0])
 
     async def test_handle_mention_like_list_parses_page(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_mention("喜欢列表 3", "channel-1", "area-1", "user-1")
@@ -923,7 +923,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.music.show_liked_list.assert_called_once_with("channel-1", "area-1", 3)
 
     async def test_handle_mention_returns_false_for_unknown_text(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_mention("天气不错", "channel-1", "area-1", "user-1")
@@ -933,7 +933,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sender.send_message.assert_not_called()
 
     async def test_handle_slash_play_without_keyword_sends_usage(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_slash("/play", None, None, ["/play"], "channel-1", "area-1", "user-1")
@@ -944,7 +944,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("用法: /bf 歌曲名", self.sender.send_message.call_args.args[0])
 
     async def test_handle_slash_yun_play_delegates_with_arg(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_slash("/yun", "play", "晴天", ["/yun", "play", "晴天"], "channel-1", "area-1", "user-1")
@@ -953,7 +953,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.music.play_netease.assert_called_once_with("晴天", "channel-1", "area-1", "user-1")
 
     async def test_handle_slash_like_list_defaults_to_first_page_when_arg_invalid(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_slash("/like", "list", "abc", ["/like", "list", "abc"], "channel-1", "area-1", "user-1")
@@ -962,7 +962,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.music.show_liked_list.assert_called_once_with("channel-1", "area-1", 1)
 
     async def test_handle_slash_like_play_reports_invalid_index(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_slash("/like", "play", "abc", ["/like", "play", "abc"], "channel-1", "area-1", "user-1")
@@ -973,7 +973,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/like play <编号>", self.sender.send_message.call_args.args[0])
 
     async def test_handle_slash_like_count_is_clamped(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_slash("/like", "99", None, ["/like", "99"], "channel-1", "area-1", "user-1")
@@ -982,7 +982,7 @@ class MusicCommandServiceTest(unittest.IsolatedAsyncioTestCase):
         self.music.play_liked.assert_called_once_with("channel-1", "area-1", "user-1", 20)
 
     async def test_handle_slash_returns_false_for_non_music_command(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         service = MusicCommandService(self.handler)
         result = await service.handle_slash("/members", None, None, ["/members"], "channel-1", "area-1", "user-1")
@@ -1007,7 +1007,7 @@ class MusicCommandInteractiveSelectionTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_search_candidates_stores_song_choices(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         self.music.search_candidates.return_value = [
             {"id": 1, "name": "稻香", "artists": "周杰伦", "durationText": "3:42"},
@@ -1023,7 +1023,7 @@ class MusicCommandInteractiveSelectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("选择", message)
 
     async def test_handle_pick_plays_selected_song(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         self.selection.pick.return_value = (
             SimpleNamespace(kind="song", items=[{"id": 1}]),
@@ -1043,7 +1043,7 @@ class MusicCommandInteractiveSelectionTest(unittest.IsolatedAsyncioTestCase):
         self.selection.clear.assert_called_once_with("user-1", "channel-1", "area-1")
 
     async def test_handle_slash_play_uses_fast_match_before_candidate_search(self) -> None:
-        from app.services.interaction.music_command_service import MusicCommandService
+        from application.services.interaction.music_command_service import MusicCommandService
 
         self.music.search_best_candidate.return_value = {
             "id": 1,
@@ -1086,7 +1086,7 @@ class SetupServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_show_health_check_reports_failures_and_next_steps(self) -> None:
-        from app.services.interaction.setup_service import SetupService
+        from application.services.interaction.setup_service import SetupService
 
         service = SetupService(self.handler)
         fake_report = {
@@ -1109,7 +1109,7 @@ class SetupServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/admin/setup", message)
 
     async def test_show_setup_wizard_formats_steps(self) -> None:
-        from app.services.interaction.setup_service import SetupService
+        from application.services.interaction.setup_service import SetupService
 
         service = SetupService(self.handler)
         fake_report = {
@@ -1145,7 +1145,7 @@ class SetupServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("尚未配置管理员", message)
 
     async def _wizard_message(self, user: str) -> str:
-        from app.services.interaction.setup_service import SetupService
+        from application.services.interaction.setup_service import SetupService
 
         service = SetupService(self.handler)
         with patch.object(service, "build_report", return_value={"wizard_steps": []}):
@@ -1161,7 +1161,7 @@ class SetupServiceTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("尚未配置管理员", message)
         self.assertIn("uid-abc123", message)
-        self.assertIn("ADMIN_UIDS", message)
+        self.assertIn("admin_uids", message)
 
     async def test_wizard_falls_back_when_caller_uid_unknown(self) -> None:
         self.access.has_configured_admins.return_value = False

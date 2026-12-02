@@ -129,32 +129,36 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         if TestClient is None:
             self.skipTest(f"缺少 TestClient 依赖: {_TESTCLIENT_ERROR}")
-        import web.web_player as web_player
+        import interfaces.web.web_player as web_player
+        from interfaces.web.runtime import WebRuntimeState
 
         self.module = web_player
-        self.module.register_runtime_dependencies(
+        self.runtime = WebRuntimeState()
+        self.runtime.bind(
             music=SimpleNamespace(),
             plugins=_FakePlugins(),
             plugin_host=SimpleNamespace(),
         )
+        self.addAsyncCleanup(self.runtime.close)
         # 限流器与登录锁定是模块级单例，TestClient 的所有请求又共用 "testclient"
         # 这一个桶；不重置会让用例按执行顺序随机拿 429。
-        import web.web_rate_limit as web_rate_limit
+        import interfaces.web.web_rate_limit as web_rate_limit
 
         web_rate_limit.reset_all()
         from fastapi import APIRouter
 
-        from web.plugin_routes import register_web
+        from interfaces.web.plugin_routes import register_web
 
+        self.app = self.module.create_web_app(self.runtime)
         router = APIRouter()
         for name in ("screen_share.web", "screen_share.admin", "stats.admin", "scheduler.admin"):
             router.include_router(importlib.import_module(f"plugins.{name}").router)
         router.include_router(importlib.import_module("plugins.keyword_reply.admin").build_router(dict))
-        self.addCleanup(register_web(self.module.app, router))
-        self.client = TestClient(self.module.app, client=("127.0.0.1", 50000))
+        self.addCleanup(register_web(self.app, router))
+        self.client = TestClient(self.app, client=("127.0.0.1", 50000))
 
     def test_plugins_api_requires_login(self) -> None:
-        with patch.object(self.module, "_admin_enabled", return_value=True):
+        with patch.object(self.module.cfg, "admin_enabled", return_value=True):
             response = self.client.get("/admin/api/plugins")
 
         self.assertEqual(response.status_code, 401)
@@ -181,7 +185,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(other_presenter.status_code, 200)
 
     def test_screen_share_stop_api_requires_admin_login(self) -> None:
-        with patch.object(self.module, "_admin_enabled", return_value=True):
+        with patch.object(self.module.cfg, "admin_enabled", return_value=True):
             response = self.client.post(
                 "/admin/api/screen-shares/session-abcdefghijkl/stop",
                 json={},
@@ -201,8 +205,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         service = SimpleNamespace(stop_by_id=AsyncMock(return_value=session))
         announce = AsyncMock()
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
             patch(
                 "plugins.screen_share.admin.get_screen_share_service",
                 return_value=service,
@@ -221,8 +225,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
 
     def test_plugins_api_returns_inventory_when_logged_in(self) -> None:
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
         ):
             response = self.client.get("/admin/api/plugins")
 
@@ -234,8 +238,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
 
     def test_plugin_load_rejects_invalid_name(self) -> None:
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
         ):
             response = self.client.post("/admin/api/plugins/bad-name/load")
 
@@ -245,7 +249,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("插件名不合法", data["error"])
 
     def test_plugin_runtime_operations_are_awaited(self) -> None:
-        import web.admin.plugins as plugin_routes
+        import interfaces.web.admin.plugins as plugin_routes
 
         host = SimpleNamespace()
         operations = (
@@ -264,8 +268,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
                 )
                 runtime = SimpleNamespace(**{method_name: operation})
                 with (
-                    patch.object(self.module, "_admin_enabled", return_value=True),
-                    patch.object(self.module, "_is_admin_authorized", return_value=True),
+                    patch.object(self.module.cfg, "admin_enabled", return_value=True),
+                    patch.object(self.module, "is_admin_authorized", return_value=True),
                     patch.object(plugin_routes, "_get_plugin_runtime", return_value=runtime),
                     patch.object(plugin_routes, "_get_plugin_host", return_value=host),
                 ):
@@ -276,11 +280,11 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
                 operation.assert_awaited_once_with("alpha", handler=host)
 
     def test_member_endpoint_returns_503_when_sender_missing(self) -> None:
-        import web.admin.shared._runtime as runtime
+        import interfaces.web.admin.shared._runtime as runtime
 
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
             patch.object(runtime, "_get_sender", return_value=None),
         ):
             response = self.client.get("/admin/api/members/blocks")
@@ -295,7 +299,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         r.seed("music:web_access_token", "token-1")
         r.seed("music:web_active_area", "old-area")
 
-        with patch.object(self.module, "get_redis", AsyncMock(return_value=r)):
+        with patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)):
             response = self.client.get("/w/token-1")
 
         self.assertEqual(response.status_code, 200)
@@ -307,7 +311,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         r.seed("music:web_access_token", "token-1")
         r.seed("music:web_active_area", "old-area")
 
-        with patch.object(self.module, "get_redis", AsyncMock(return_value=r)):
+        with patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)):
             response = self.client.get("/w/token-1?area=area-2")
 
         self.assertEqual(response.status_code, 200)
@@ -318,7 +322,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         r.seed("music:web_access_token", "token-1")
 
         with (
-            patch.object(self.module, "get_redis", AsyncMock(return_value=r)),
+            patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)),
             patch.object(self.module.cfg, "cookie_secure", return_value=True),
         ):
             response = self.client.get("/w/token-1")
@@ -332,7 +336,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         r.seed("music:web_access_token", "token-1")
 
         with (
-            patch.object(self.module, "get_redis", AsyncMock(return_value=r)),
+            patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)),
             patch.object(self.module.cfg, "cookie_secure", return_value=True),
         ):
             response = self.client.get("/w/token-1", headers={"x-forwarded-proto": "https"})
@@ -345,8 +349,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         """走真实的 /admin/api/login，用于断言后台 Cookie 的 Secure 属性。"""
         r = _FakeRedis()
         with (
-            patch.object(self.module, "get_redis", AsyncMock(return_value=r)),
-            patch.object(self.module, "_admin_enabled", return_value=True),
+            patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
             patch.object(self.module.cfg, "admin_password", return_value="pw"),
             patch.object(self.module.cfg, "admin_cookie_secure", return_value=True),
         ):
@@ -374,8 +378,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
     def _health(self, *, as_admin: bool):
         r = _FakeRedis()
         with (
-            patch.object(self.module, "get_redis", AsyncMock(return_value=r)),
-            patch.object(self.module, "_is_admin_authorized", return_value=as_admin),
+            patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)),
+            patch.object(self.module, "is_admin_authorized", return_value=as_admin),
         ):
             return self.client.get("/health")
 
@@ -402,8 +406,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
     def _admin_login_with_password(self, password: str):
         r = _FakeRedis()
         with (
-            patch.object(self.module, "get_redis", AsyncMock(return_value=r)),
-            patch.object(self.module, "_admin_enabled", return_value=True),
+            patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
             patch.object(self.module.cfg, "admin_password", return_value="pw"),
             patch.object(self.module.cfg, "admin_login_max_failures", return_value=3),
             patch.object(self.module.cfg, "admin_login_lock_seconds", return_value=300),
@@ -432,8 +436,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         # secrets.compare_digest 对含非 ASCII 的 str 会抛 TypeError（500）
         r = _FakeRedis()
         with (
-            patch.object(self.module, "get_redis", AsyncMock(return_value=r)),
-            patch.object(self.module, "_admin_enabled", return_value=True),
+            patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
             patch.object(self.module.cfg, "admin_password", return_value="密码123"),
         ):
             wrong = self.client.post("/admin/api/login", json={"password": "别的"})
@@ -452,7 +456,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         )
 
         self.client.cookies.set("web_token", "token-1")
-        with patch.object(self.module, "get_redis", AsyncMock(return_value=r)):
+        with patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)):
             response = self.client.get("/api/status")
 
         self.assertEqual(response.status_code, 200)
@@ -482,7 +486,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         )
 
         self.client.cookies.set("web_token", "token-1")
-        with patch.object(self.module, "get_redis", AsyncMock(return_value=r)):
+        with patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)):
             status = self.client.get("/api/status")
             queue = self.client.get("/api/queue")
 
@@ -494,7 +498,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
     def test_player_page_protects_cover_requests_and_uses_song_platform(self) -> None:
         r = _FakeRedis().seed("music:web_access_token", "token-1")
 
-        with patch.object(self.module, "get_redis", AsyncMock(return_value=r)):
+        with patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)):
             response = self.client.get("/w/token-1")
 
         self.assertEqual(response.status_code, 200)
@@ -518,7 +522,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("fetchPlayerLyric(d.id", app_src)
 
     async def test_public_playback_endpoints_return_exact_409_without_area(self) -> None:
-        from core.queue_manager import _InMemoryRedis
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
 
         r = _InMemoryRedis()
         await r.set("music:web_access_token", "token-1")
@@ -532,7 +536,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             ("post", "/api/queue/action", {"action": "remove", "index": 0}),
         )
 
-        with patch.object(self.module, "get_redis", AsyncMock(return_value=r)):
+        with patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)):
             for method, url, body in requests:
                 with self.subTest(url=url):
                     call = getattr(self.client, method)
@@ -556,8 +560,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(global_key, await r.keys())
 
     def test_admin_playback_endpoints_return_exact_409_without_area(self) -> None:
-        import web.admin.shared._area as area_module
-        from core.queue_manager import _InMemoryRedis
+        import interfaces.web.admin.shared._area as area_module
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
 
         r = _InMemoryRedis()
         requests = (
@@ -568,9 +572,9 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             ("post", "/admin/api/add", {"id": "1"}),
         )
         with (
-            patch.object(self.module, "get_redis", AsyncMock(return_value=r)),
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
             patch.object(area_module.cfg, "OOPZ_CONFIG", {"default_area": ""}),
             patch.object(area_module, "get_active_area", return_value=""),
             patch.object(area_module, "_resolve_area", return_value=""),
@@ -598,8 +602,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             return {"ok": True, "area": area, "action": action}
 
         with (
-            patch.object(self.module, "get_redis", AsyncMock(return_value=r)),
-            patch.object(self.module, "execute_control_action", side_effect=fake_control),
+            patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)),
+            patch.object(self.runtime, "execute_control_action", side_effect=fake_control),
         ):
             self.client.cookies.set("web_token", "token-1")
             response = self.client.post("/api/control", json={"action": "volume", "volume": 50})
@@ -607,23 +611,22 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["area"], "")
 
-    def test_config_update_writes_config_py(self) -> None:
-        import web.web_player_config as cfg
+    def test_config_update_writes_settings_json(self) -> None:
+        import yaml
+
+        import interfaces.web.web_player_config as cfg
 
         baseline = copy.deepcopy(cfg.CONFIG_BASELINES["web_player"])
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "config.py"
+            config_path = Path(tmp) / "settings.yaml"
             config_path.write_text(
-                'WEB_PLAYER_CONFIG = {\n'
-                '    "url": "",\n'
-                '    "host": "0.0.0.0",\n'
-                '}\n',
+                yaml.safe_dump({"web_player": {"url": "", "host": "0.0.0.0"}}, allow_unicode=True),
                 encoding="utf-8",
             )
             try:
                 with (
-                    patch.object(self.module, "_admin_enabled", return_value=True),
-                    patch.object(self.module, "_is_admin_authorized", return_value=True),
+                    patch.object(self.module.cfg, "admin_enabled", return_value=True),
+                    patch.object(self.module, "is_admin_authorized", return_value=True),
                     patch.object(cfg, "CONFIG_FILE_PATH", str(config_path)),
                 ):
                     response = self.client.post(
@@ -638,34 +641,35 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
                 data = response.json()
                 self.assertTrue(data["ok"])
                 self.assertTrue(data["persisted"])
-                self.assertEqual(data["config_source"], "config.py")
-                self.assertIn('"url": "https://example.test"', config_path.read_text(encoding="utf-8"))
+                self.assertEqual(data["config_source"], "config/settings.yaml")
+                saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["web_player"]["url"], "https://example.test")
             finally:
                 cfg.WEB_PLAYER_CONFIG.clear()
                 cfg.WEB_PLAYER_CONFIG.update(copy.deepcopy(baseline))
 
     def test_config_update_syncs_announcement_style_to_runtime_and_sdk(self) -> None:
-        import web.web_player_config as cfg
-        from app.infrastructure.gateways.sender_gateway import SenderGateway
+        import yaml
+
+        import interfaces.web.web_player_config as cfg
+        from infrastructure.oopz.sender_gateway import SenderGateway
 
         baseline = copy.deepcopy(cfg.OOPZ_CONFIG)
         fake_bot_config = SimpleNamespace(use_announcement_style=True)
         fake_sender = SimpleNamespace(bot=SimpleNamespace(config=fake_bot_config))
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "config.py"
+            config_path = Path(tmp) / "settings.yaml"
             config_path.write_text(
-                'OOPZ_CONFIG = {\n'
-                '    "use_announcement_style": True,\n'
-                '}\n',
+                yaml.safe_dump({"oopz": {"use_announcement_style": True}}, allow_unicode=True),
                 encoding="utf-8",
             )
             try:
                 cfg.OOPZ_CONFIG["use_announcement_style"] = True
                 with (
-                    patch.object(self.module, "_admin_enabled", return_value=True),
-                    patch.object(self.module, "_is_admin_authorized", return_value=True),
+                    patch.object(self.module.cfg, "admin_enabled", return_value=True),
+                    patch.object(self.module, "is_admin_authorized", return_value=True),
                     patch.object(cfg, "CONFIG_FILE_PATH", str(config_path)),
-                    patch("web.admin.config._get_sender", return_value=fake_sender),
+                    patch("interfaces.web.admin.config._get_sender", return_value=fake_sender),
                 ):
                     response = self.client.post(
                         "/admin/api/config",
@@ -680,15 +684,16 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(data["ok"])
                 self.assertFalse(cfg.OOPZ_CONFIG["use_announcement_style"])
                 self.assertFalse(fake_bot_config.use_announcement_style)
-                self.assertIn('"use_announcement_style": False', config_path.read_text(encoding="utf-8"))
+                saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                self.assertIs(saved["oopz"]["use_announcement_style"], False)
                 self.assertEqual(SenderGateway._style_tags("area-unconfigured", None), [])
             finally:
                 cfg.OOPZ_CONFIG.clear()
                 cfg.OOPZ_CONFIG.update(copy.deepcopy(baseline))
 
     def test_oopz_login_payload_falls_back_to_config_account(self) -> None:
-        import web.web_player_config as cfg
-        from web.admin.config import _parse_oopz_login_payload
+        import interfaces.web.web_player_config as cfg
+        from interfaces.web.admin.config import _parse_oopz_login_payload
 
         with patch.object(
             cfg,
@@ -704,7 +709,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
     def test_netease_qr_login_returns_qr_image_when_logged_in(self) -> None:
         calls = []
 
-        def fake_get(base_url, path, params=None, **_kwargs):
+        async def fake_get(base_url, path, params=None, **_kwargs):
             calls.append((base_url, path, params or {}))
             if path == "/login/qr/key":
                 payload = {"code": 200, "data": {"unikey": "qr-key"}}
@@ -723,9 +728,9 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             raise AssertionError(f"unexpected path: {path}")
 
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
-            patch("web.admin.config._netease_api_get", side_effect=fake_get),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
+            patch("interfaces.web.admin.config._netease_api_get", side_effect=fake_get),
         ):
             response = self.client.post(
                 "/admin/api/netease/login/qr",
@@ -741,7 +746,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1][:2], ("http://localhost:3000", "/login/qr/create"))
 
     def test_netease_qr_check_returns_cookie_and_profile_on_success(self) -> None:
-        def fake_get(base_url, path, params=None, **_kwargs):
+        async def fake_get(base_url, path, params=None, **_kwargs):
             self.assertEqual(base_url, "http://localhost:3000")
             self.assertEqual(path, "/login/qr/check")
             self.assertEqual((params or {}).get("key"), "qr-key")
@@ -755,22 +760,11 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             }
             return payload, _FakeNeteaseResponse(payload)
 
-        def fake_post(base_url, path, data=None, **kwargs):
-            self.assertEqual(base_url, "http://localhost:3000")
-            self.assertEqual(path, "/login/status")
-            self.assertEqual((kwargs.get("headers") or {}).get("Cookie"), "MUSIC_U=abc; __csrf=def")
-            self.assertEqual((data or {}).get("cookie"), "MUSIC_U=abc; __csrf=def")
-            payload = {
-                "code": 200,
-                "data": {"profile": {"userId": 12345, "nickname": "测试账号"}},
-            }
-            return payload, _FakeNeteaseResponse(payload)
-
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
-            patch("web.admin.config._netease_api_get", side_effect=fake_get),
-            patch("web.admin.config._netease_account_status", return_value={
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
+            patch("interfaces.web.admin.config._netease_api_get", side_effect=fake_get),
+            patch("interfaces.web.admin.config._netease_account_status", return_value={
                 "ok": True,
                 "logged_in": True,
                 "profile": {"user_id": "12345", "nickname": "测试账号"},
@@ -790,22 +784,11 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["profile"]["nickname"], "测试账号")
 
     def test_netease_account_endpoint_returns_current_profile(self) -> None:
-        def fake_post(base_url, path, data=None, **kwargs):
-            self.assertEqual(base_url, "http://localhost:3000")
-            self.assertEqual(path, "/login/status")
-            self.assertEqual((kwargs.get("headers") or {}).get("Cookie"), "MUSIC_U=abc")
-            self.assertEqual((data or {}).get("cookie"), "MUSIC_U=abc")
-            payload = {
-                "code": 200,
-                "data": {"profile": {"userId": 67890, "nickname": "已保存账号"}},
-            }
-            return payload, _FakeNeteaseResponse(payload)
-
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
-            patch("web.admin.config.cfg.NETEASE_CLOUD", {"base_url": "http://localhost:3000", "cookie": "MUSIC_U=abc"}),
-            patch("web.admin.config._netease_account_status", return_value={
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
+            patch("interfaces.web.admin.config.cfg.NETEASE_CLOUD", {"base_url": "http://localhost:3000", "cookie": "MUSIC_U=abc"}),
+            patch("interfaces.web.admin.config._netease_account_status", return_value={
                 "ok": True,
                 "logged_in": True,
                 "profile": {"user_id": "67890", "nickname": "已保存账号"},
@@ -821,7 +804,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["profile"]["nickname"], "已保存账号")
 
     def test_bilibili_qr_login_returns_qr_image_when_logged_in(self) -> None:
-        def fake_get(path, params=None):
+        async def fake_get(path, params=None):
             self.assertEqual(path, "/x/passport-login/web/qrcode/generate")
             payload = {
                 "code": 0,
@@ -833,10 +816,10 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             return payload, _FakeNeteaseResponse(payload)
 
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
-            patch("web.admin.config._bilibili_api_get", side_effect=fake_get),
-            patch("web.admin.config._make_qr_data_uri", return_value="data:image/png;base64,bili"),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
+            patch("interfaces.web.admin.config._bilibili_api_get", side_effect=fake_get),
+            patch("interfaces.web.admin.config._make_qr_data_uri", return_value="data:image/png;base64,bili"),
         ):
             response = self.client.post("/admin/api/bilibili/login/qr", json={})
 
@@ -847,7 +830,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["qrimg"], "data:image/png;base64,bili")
 
     def test_bilibili_qr_check_returns_cookie_and_profile_on_success(self) -> None:
-        def fake_get(path, params=None):
+        async def fake_get(path, params=None):
             self.assertEqual(path, "/x/passport-login/web/qrcode/poll")
             self.assertEqual((params or {}).get("qrcode_key"), "bili-key")
             payload = {
@@ -865,10 +848,10 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             return payload, _FakeNeteaseResponse(payload)
 
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
-            patch("web.admin.config._bilibili_api_get", side_effect=fake_get),
-            patch("web.admin.config._bilibili_account_status", return_value={
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
+            patch("interfaces.web.admin.config._bilibili_api_get", side_effect=fake_get),
+            patch("interfaces.web.admin.config._bilibili_account_status", return_value={
                 "ok": True,
                 "logged_in": True,
                 "profile": {"user_id": "100", "nickname": "B站测试账号"},
@@ -891,26 +874,11 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["profile"]["nickname"], "B站测试账号")
 
     def test_bilibili_account_endpoint_returns_current_profile(self) -> None:
-        def fake_get(path, headers=None):
-            self.assertEqual(path, "/x/web-interface/nav")
-            self.assertEqual((headers or {}).get("Cookie"), "SESSDATA=sess")
-            payload = {
-                "code": 0,
-                "message": "0",
-                "data": {
-                    "isLogin": True,
-                    "mid": 24680,
-                    "uname": "已保存B站账号",
-                    "face": "https://i0.hdslb.com/face.jpg",
-                },
-            }
-            return payload, _FakeNeteaseResponse(payload)
-
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
-            patch("web.admin.config.cfg.BILIBILI_MUSIC_CONFIG", {"enabled": True, "cookie": "SESSDATA=sess"}),
-            patch("web.admin.config._bilibili_account_status", return_value={
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
+            patch("interfaces.web.admin.config.cfg.BILIBILI_MUSIC_CONFIG", {"enabled": True, "cookie": "SESSDATA=sess"}),
+            patch("interfaces.web.admin.config._bilibili_account_status", return_value={
                 "ok": True,
                 "logged_in": True,
                 "profile": {"user_id": "24680", "nickname": "已保存B站账号"},
@@ -939,7 +907,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             "/admin/system",
         ]
 
-        with patch.object(self.module, "_admin_enabled", return_value=True):
+        with patch.object(self.module.cfg, "admin_enabled", return_value=True):
             for path in paths:
                 with self.subTest(path=path):
                     response = self.client.get(path)
@@ -950,7 +918,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('id="pluginNavigation"', response.text)
 
     def test_screen_share_page_includes_confirmation_modal(self) -> None:
-        with patch.object(self.module, "_admin_enabled", return_value=True):
+        with patch.object(self.module.cfg, "admin_enabled", return_value=True):
             response = self.client.get("/admin/screen-share")
 
         self.assertEqual(response.status_code, 200)
@@ -959,8 +927,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
 
     def test_setup_page_and_diagnostics_api_are_removed(self) -> None:
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
         ):
             for path in ("/admin/setup", "/admin/api/setup/diagnostics"):
                 with self.subTest(path=path):
@@ -968,8 +936,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
 
     def test_scheduled_message_templates_api_returns_items_when_logged_in(self) -> None:
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
         ):
             response = self.client.get("/admin/api/scheduled-message-templates")
 
@@ -981,8 +949,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
 
     def test_scheduled_message_template_apply_creates_task(self) -> None:
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
             patch("plugins.scheduler.admin.ScheduledMessageDB.create", return_value=99) as create_task,
         ):
             response = self.client.post(
@@ -995,7 +963,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         create_task.assert_called_once()
 
     def test_admin_logs_filters_noise_by_default(self) -> None:
-        from web.admin.shared._snapshots import _tail_file
+        from interfaces.web.admin.shared._snapshots import _tail_file
 
         sample = "\n".join([
             "2026-11-24 05:18:59 [aiosqlite] DEBUG: executing functools.partial(...)",
@@ -1031,7 +999,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(raw_all), 8)
 
     def test_members_endpoint_caches_area_meta_and_local_keyword_search(self) -> None:
-        from web.admin.members import _members as members_mod
+        from interfaces.web.admin.members import _members as members_mod
 
         members = [
             SimpleNamespace(uid="u1", online=1, role=10, role_sort=1, playing_state="", display_type=0),
@@ -1058,8 +1026,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         members_mod._area_meta_cache.invalidate()
         members_mod._members_resp_cache.invalidate()
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
             patch.object(members_mod, "_get_sender", return_value=fake_sender),
             patch.object(members_mod, "get_resolver", return_value=SimpleNamespace(user_cached=lambda *_a, **_kw: "")),
         ):
@@ -1087,7 +1055,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
     def test_members_list_sorts_online_first_across_all_and_single_area(self) -> None:
         from unittest.mock import AsyncMock
 
-        from web.admin.members import _members as members_mod
+        from interfaces.web.admin.members import _members as members_mod
 
         area_a_page = SimpleNamespace(
             members=[
@@ -1134,8 +1102,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         members_mod._area_meta_cache.invalidate()
         members_mod._members_resp_cache.invalidate()
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
             patch.object(members_mod, "_get_sender", return_value=fake_sender),
             patch.object(members_mod, "get_resolver", return_value=SimpleNamespace(user_cached=lambda *_a, **_kw: "")),
         ):
@@ -1150,7 +1118,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(uids_single, ["u_on_a", "u_off_hi"])
 
     def test_single_area_sorts_before_pagination_and_reuses_roster(self) -> None:
-        from web.admin.members import _members as members_mod
+        from interfaces.web.admin.members import _members as members_mod
 
         members = [
             SimpleNamespace(uid=f"user{i}", online=int(i == 20), role=0, role_sort=0, playing_state="", display_type="")
@@ -1164,8 +1132,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         ))
         members_mod._members_resp_cache.invalidate()
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
             patch.object(members_mod, "_get_sender", return_value=sender),
             patch.object(members_mod, "_area_role_names", new_callable=AsyncMock, return_value={}),
             patch.object(members_mod, "get_resolver", return_value=SimpleNamespace(user_cached=lambda *_a, **_kw: "")),
@@ -1268,7 +1236,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
                 normalize(invalid)
 
     def test_admin_article_channel_create_and_settings_mapping(self) -> None:
-        from web.admin.members import _channels as channels_mod
+        from interfaces.web.admin.members import _channels as channels_mod
 
         create_channel = AsyncMock(return_value=SimpleNamespace(channel_id="ch-art", name="讨论区"))
         update_channel = AsyncMock(return_value=SimpleNamespace(ok=True, message=""))
@@ -1281,10 +1249,10 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             )
         )
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
             patch.object(channels_mod, "_require_sender", return_value=fake_sender),
-            patch("web.admin.shared._runtime._get_sender", return_value=fake_sender),
+            patch("interfaces.web.admin.shared._runtime._get_sender", return_value=fake_sender),
         ):
             resp_create = self.client.post(
                 "/admin/api/channels/create",
@@ -1332,7 +1300,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             OperationResult,
         )
 
-        from web.admin.members import _articles as articles_mod
+        from interfaces.web.admin.members import _articles as articles_mod
 
         section = ArticleSection.from_api({"id": 101, "name": "攻略", "sort": 1})
         article = ArticleInfo.from_api({
@@ -1473,10 +1441,10 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch.object(self.module, "_admin_enabled", return_value=True),
-            patch.object(self.module, "_is_admin_authorized", return_value=True),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
             patch.object(articles_mod, "_require_sender", return_value=fake_sender),
-            patch("web.admin.shared._runtime._get_sender", return_value=fake_sender),
+            patch("interfaces.web.admin.shared._runtime._get_sender", return_value=fake_sender),
             patch.object(articles_mod, "get_resolver", return_value=SimpleNamespace(user_cached=lambda *_a, **_kw: "")),
         ):
             r_sec = self.client.get("/admin/api/articles/sections?area=area-1&channel=ch-art")

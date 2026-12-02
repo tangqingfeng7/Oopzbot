@@ -11,7 +11,12 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-import core.queue_manager as qm  # noqa: E402
+import infrastructure.redis.client as qm  # noqa: E402
+from infrastructure.redis.music_queue import (  # noqa: E402
+    QueueManager,
+    atomic_queue_move_to_front,
+    atomic_queue_pop_random,
+)
 
 
 class AsyncQueueTestCase(unittest.IsolatedAsyncioTestCase):
@@ -24,7 +29,7 @@ class AsyncQueueTestCase(unittest.IsolatedAsyncioTestCase):
         self.connect = patcher.start()
         self.addCleanup(patcher.stop)
         self.client = await qm.get_redis_client(force_reset=True)
-        self.queue = qm.QueueManager("test-area")
+        self.queue = QueueManager("test-area")
 
 
 class QueueManagerAsyncTest(AsyncQueueTestCase):
@@ -74,32 +79,18 @@ class QueueManagerAsyncTest(AsyncQueueTestCase):
         self.assertEqual(await self.queue.get_play_mode(), "shuffle")
 
     async def test_areas_are_isolated(self) -> None:
-        other = qm.QueueManager("other-area")
+        other = QueueManager("other-area")
         await self.queue.add_to_queue({"name": "A"})
         self.assertEqual(await other.get_queue_length(), 0)
 
 
 class InMemoryBackendTest(AsyncQueueTestCase):
-    async def test_atomic_enqueue_assigns_position_and_notification(self) -> None:
-        position = await qm.atomic_enqueue_song_and_notify(
-            self.client, "qk", "song-1", "ck", '{"payload":{}}'
-        )
-        self.assertEqual(position, 1)
-        self.assertEqual(await self.client.llen("qk"), 1)
-        self.assertEqual(await self.client.llen("ck"), 1)
-
-    async def test_atomic_enqueue_rejects_shared_key(self) -> None:
-        with self.assertRaises(ValueError):
-            await qm.atomic_enqueue_song_and_notify(
-                self.client, "same", "song", "same", '{"payload":{}}'
-            )
-
     async def test_move_to_front_and_pop_random(self) -> None:
         await self.client.rpush("k", "a", "b", "c")
-        self.assertTrue(await qm.atomic_queue_move_to_front(self.client, "k", 2))
+        self.assertTrue(await atomic_queue_move_to_front(self.client, "k", 2))
         self.assertEqual(await self.client.lrange("k", 0, -1), ["c", "a", "b"])
 
-        popped = await qm.atomic_queue_pop_random(self.client, "k")
+        popped = await atomic_queue_pop_random(self.client, "k")
         self.assertIn(popped, {"a", "b", "c"})
         self.assertEqual(await self.client.llen("k"), 2)
 

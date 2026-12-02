@@ -15,8 +15,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from async_barrier import AsyncBarrier  # noqa: E402
 
-import web.web_link_token as web_link_token  # noqa: E402
-from web.web_link_token import (  # noqa: E402
+import interfaces.web.web_link_token as web_link_token  # noqa: E402
+from interfaces.web.web_link_token import (  # noqa: E402
     KEY_WEB_LAST_ACCESS,
     clear_token,
     seconds_since_access,
@@ -96,7 +96,7 @@ class LastAccessTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await seconds_since_access(redis_client=self.redis), float("inf"))
 
     async def test_out_of_order_touch_keeps_maximum_timestamp(self) -> None:
-        from core.queue_manager import _InMemoryRedis
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
 
         redis_client = _InMemoryRedis()
         with mock.patch.object(web_link_token.time, "time", return_value=200.0):
@@ -108,7 +108,7 @@ class LastAccessTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(web_link_token._memory_last_access, 200.0)
 
     async def test_memory_backend_replaces_non_finite_existing_timestamp(self) -> None:
-        from core.queue_manager import _InMemoryRedis
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
 
         redis_client = _InMemoryRedis()
         for poisoned in ("nan", "inf", "-inf"):
@@ -128,7 +128,7 @@ class LastAccessTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(web_link_token._memory_last_access, 200.0)
 
     async def test_memory_backend_concurrent_max_update_is_atomic(self) -> None:
-        from core.queue_manager import _InMemoryRedis
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
 
         redis_client = _InMemoryRedis()
         values = [50.0, 200.0, 125.0, 175.0]

@@ -47,12 +47,12 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         return PluginOperationResult.success(f"已卸载 {plugin_name}", plugin_name=plugin_name)
 
     async def test_load_all_initializes_state_file_when_missing(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
+        from infrastructure.runtime.bot_runtime import PluginRuntime
 
         runtime = PluginRuntime(state_path=self.state_path)
         with (
-            patch("app.infrastructure.runtime.discover_plugins", return_value=["alpha", "beta"]),
-            patch("app.infrastructure.runtime.load_plugin", side_effect=self._load_side_effect),
+            patch("infrastructure.runtime.bot_runtime.discover_plugins", return_value=["alpha", "beta"]),
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=self._load_side_effect),
         ):
             loaded = await runtime.load_all()
 
@@ -62,7 +62,7 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["enabled_plugins"], ["alpha", "beta"])
 
     async def test_load_all_respects_existing_state_file(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
+        from infrastructure.runtime.bot_runtime import PluginRuntime
 
         self.state_path.write_text(
             json.dumps({"enabled_plugins": ["beta"], "known_plugins": ["alpha", "beta"]}, ensure_ascii=False),
@@ -70,8 +70,8 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         )
         runtime = PluginRuntime(state_path=self.state_path)
         with (
-            patch("app.infrastructure.runtime.discover_plugins", return_value=["alpha", "beta"]),
-            patch("app.infrastructure.runtime.load_plugin", side_effect=self._load_side_effect) as load_plugin,
+            patch("infrastructure.runtime.bot_runtime.discover_plugins", return_value=["alpha", "beta"]),
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=self._load_side_effect) as load_plugin,
         ):
             loaded = await runtime.load_all()
 
@@ -80,14 +80,14 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.enabled_plugin_names(), ["beta"])
 
     async def test_load_all_loads_new_plugins_and_remembers_them(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
+        from infrastructure.runtime.bot_runtime import PluginRuntime
 
         self.state_path.write_text(json.dumps({"enabled_plugins": ["beta"]}), encoding="utf-8")
         runtime = PluginRuntime(state_path=self.state_path)
         with (
-            patch("app.infrastructure.runtime.discover_plugins", return_value=["alpha", "beta"]),
-            patch("app.infrastructure.runtime.load_plugin", side_effect=self._load_side_effect),
-            patch("app.infrastructure.runtime.unload_plugin", side_effect=self._unload_side_effect),
+            patch("infrastructure.runtime.bot_runtime.discover_plugins", return_value=["alpha", "beta"]),
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=self._load_side_effect),
+            patch("infrastructure.runtime.bot_runtime.unload_plugin", side_effect=self._unload_side_effect),
         ):
             loaded = await runtime.load_all()
             await runtime.unload("alpha")
@@ -97,7 +97,7 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload, {"enabled_plugins": ["beta"], "known_plugins": ["alpha", "beta"]})
 
     async def test_load_all_retries_new_plugin_that_failed_to_load(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
+        from infrastructure.runtime.bot_runtime import PluginRuntime
 
         self.state_path.write_text(
             json.dumps({"enabled_plugins": ["beta"], "known_plugins": ["beta"]}),
@@ -111,8 +111,8 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
             return await self._load_side_effect(registry, plugin_name, plugins_dir, handler)
 
         with (
-            patch("app.infrastructure.runtime.discover_plugins", return_value=["alpha", "beta"]),
-            patch("app.infrastructure.runtime.load_plugin", side_effect=fail_alpha),
+            patch("infrastructure.runtime.bot_runtime.discover_plugins", return_value=["alpha", "beta"]),
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=fail_alpha),
         ):
             await runtime.load_all()
 
@@ -120,12 +120,12 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["known_plugins"], ["beta"])
 
     async def test_load_and_unload_refresh_state_file(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
+        from infrastructure.runtime.bot_runtime import PluginRuntime
 
         runtime = PluginRuntime(state_path=self.state_path)
         with (
-            patch("app.infrastructure.runtime.load_plugin", side_effect=self._load_side_effect),
-            patch("app.infrastructure.runtime.unload_plugin", side_effect=self._unload_side_effect),
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=self._load_side_effect),
+            patch("infrastructure.runtime.bot_runtime.unload_plugin", side_effect=self._unload_side_effect),
         ):
             load_result = await runtime.load("alpha")
             unload_result = await runtime.unload("alpha")
@@ -136,11 +136,11 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["enabled_plugins"], [])
 
     async def test_persistence_failure_returns_failure_but_keeps_memory_state(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
+        from infrastructure.runtime.bot_runtime import PluginRuntime
 
         runtime = PluginRuntime(state_path=self.state_path)
         with (
-            patch("app.infrastructure.runtime.load_plugin", side_effect=self._load_side_effect),
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=self._load_side_effect),
             patch.object(runtime, "_persist_enabled_plugins_sync", return_value="disk error"),
         ):
             result = await runtime.load("alpha")
@@ -155,7 +155,7 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(PluginOperationCode.SUCCESS), "success")
 
     async def test_stop_unloads_plugins_once_without_disabling_next_start(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
+        from infrastructure.runtime.bot_runtime import PluginRuntime
 
         self.state_path.write_text(
             json.dumps({"enabled_plugins": ["alpha"]}),
@@ -175,7 +175,7 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["enabled_plugins"], ["alpha"])
 
     async def test_stop_returns_within_budget_when_plugin_unload_blocks(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
+        from infrastructure.runtime.bot_runtime import PluginRuntime
 
         runtime = PluginRuntime(state_path=self.state_path)
         plugin = _FakePlugin("slow")
@@ -195,7 +195,7 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
             self.assertLess(elapsed, 0.15)
 
     async def test_stop_uses_reverse_order_and_isolates_plugin_failures(self) -> None:
-        from app.infrastructure.runtime import PluginRuntime
+        from infrastructure.runtime.bot_runtime import PluginRuntime
 
         runtime = PluginRuntime(state_path=self.state_path)
         first = _FakePlugin("first")

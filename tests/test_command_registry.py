@@ -61,12 +61,12 @@ _LEGACY_ADMIN_ONLY_MENTION_PREFIXES = (
 
 class CommandRegistryDerivationTest(unittest.TestCase):
     def test_admin_slash_commands_match_legacy(self) -> None:
-        from domain.routing.public_command_rules import ADMIN_ONLY_COMMANDS
+        from domain.routing.command_registry import ADMIN_ONLY_COMMANDS
 
         self.assertEqual(set(ADMIN_ONLY_COMMANDS), set(_LEGACY_ADMIN_ONLY_COMMANDS))
 
     def test_admin_mention_prefixes_match_legacy(self) -> None:
-        from domain.routing.public_command_rules import ADMIN_ONLY_MENTION_PREFIXES
+        from domain.routing.command_registry import ADMIN_ONLY_MENTION_PREFIXES
 
         # 消费方使用 any(startswith(...))，顺序无关，故比较集合。
         self.assertEqual(
@@ -103,7 +103,7 @@ class SlashRouterAliasGoldenTest(unittest.TestCase):
     def _router(self):
         from unittest.mock import Mock
 
-        from app.services.routing.slash_command_router import SlashCommandRouter
+        from application.services.routing.slash_command_router import SlashCommandRouter
 
         return SlashCommandRouter(Mock())
 
@@ -161,7 +161,7 @@ class MentionRouterAliasGoldenTest(unittest.TestCase):
     def _router(self):
         from unittest.mock import Mock
 
-        from app.services.routing.mention_command_router import MentionCommandRouter
+        from application.services.routing.mention_command_router import MentionCommandRouter
 
         return MentionCommandRouter(Mock())
 
@@ -242,19 +242,19 @@ class HelpCatalogDerivationTest(unittest.TestCase):
     _EXPECTED_ADMIN_ONLY_TOPICS = frozenset({"plugin", "admin"})
 
     def test_admin_only_topics_are_fail_closed(self) -> None:
-        from app.services.interaction.help_catalog import ADMIN_ONLY_TOPICS
+        from application.services.interaction.help_catalog import ADMIN_ONLY_TOPICS
 
         self.assertEqual(set(ADMIN_ONLY_TOPICS), set(self._EXPECTED_ADMIN_ONLY_TOPICS))
 
     def test_admin_topic_is_restricted(self) -> None:
         # 回归守卫：管理主题必须受限，且不能再被任何公开命令降级
-        from app.services.interaction.help_catalog import ADMIN_ONLY_TOPICS
+        from application.services.interaction.help_catalog import ADMIN_ONLY_TOPICS
 
         self.assertIn("admin", ADMIN_ONLY_TOPICS)
 
     def test_every_registry_topic_has_catalog_entry(self) -> None:
         # 注册表引用的每个 help_topic 都必须在 HELP_TOPICS 中存在，杜绝悬挂引用。
-        from app.services.interaction.help_catalog import HELP_TOPICS
+        from application.services.interaction.help_catalog import HELP_TOPICS
         from domain.routing.command_registry import COMMANDS
 
         referenced = {spec.help_topic for spec in COMMANDS if spec.help_topic is not None}
@@ -263,7 +263,7 @@ class HelpCatalogDerivationTest(unittest.TestCase):
 
     def test_admin_only_topics_consistent_with_independent_rule(self) -> None:
         # 独立重算「主题内任一命令为 admin 即算管理员主题」，防止派生逻辑回退成 fail-open。
-        from app.services.interaction.help_catalog import ADMIN_ONLY_TOPICS
+        from application.services.interaction.help_catalog import ADMIN_ONLY_TOPICS
         from domain.routing.command_registry import COMMANDS
 
         expected = {spec.help_topic for spec in COMMANDS if spec.admin and spec.help_topic}
@@ -271,7 +271,7 @@ class HelpCatalogDerivationTest(unittest.TestCase):
 
     def test_non_admin_overview_hides_restricted_topics(self) -> None:
         # 过滤必须基于 ADMIN_ONLY_TOPICS 而非行文本字面量
-        from app.services.interaction.help_catalog import (
+        from application.services.interaction.help_catalog import (
             ADMIN_ONLY_TOPICS,
             HELP_TOPICS,
             overview_lines,
@@ -285,7 +285,7 @@ class HelpCatalogDerivationTest(unittest.TestCase):
             self.assertIn(f"帮助 {label}", admin)
 
     def test_public_query_help_contains_role_queries_only(self) -> None:
-        from app.services.interaction.help_catalog import HELP_TOPICS
+        from application.services.interaction.help_catalog import HELP_TOPICS
 
         query = "\n".join(HELP_TOPICS["query"].lines)
         admin = "\n".join(HELP_TOPICS["admin"].lines)
@@ -299,34 +299,51 @@ class HelpCatalogDerivationTest(unittest.TestCase):
 
 
 class OverviewMenuDerivationTest(unittest.TestCase):
-    """锁定 overview 总览菜单的派生，确保派生输出与迁移前逐字一致且不与主题表背离。"""
+    """锁定 overview 总览菜单的派生，以及插件帮助主题的动态合并。"""
 
-    # 迁移前 overview.lines 的原始硬编码值（golden snapshot）。
-    _LEGACY_OVERVIEW_LINES = (
+    # 核心内置主题（插件主题由各插件自行声明，加载后动态拼入）。
+    _CORE_OVERVIEW_LINES = (
         "帮助主题:",
         "  帮助 音乐  点歌、队列、喜欢列表",
         "  帮助 查询  成员、资料、语音、身份组",
-        "  帮助 共享  网页屏幕共享",
         "  帮助 管理  禁言、撤回、清理、身份组变更",
         "  帮助 插件  插件命令与管理",
         "  帮助 系统  系统体检与首启向导",
     )
 
-    def test_overview_lines_match_legacy(self) -> None:
-        from app.services.interaction.help_catalog import HELP_TOPICS
+    def test_overview_lines_match_core_catalog(self) -> None:
+        from application.services.interaction.help_catalog import HELP_TOPICS
 
-        self.assertEqual(HELP_TOPICS["overview"].lines, self._LEGACY_OVERVIEW_LINES)
+        self.assertEqual(HELP_TOPICS["overview"].lines, self._CORE_OVERVIEW_LINES)
+
+    def test_plugin_help_topic_is_merged_dynamically(self) -> None:
+        from application.services.interaction.help_catalog import (
+            merge_help_topics,
+            overview_lines,
+            resolve_help_topic,
+        )
+        from plugins.screen_share import ScreenSharePlugin
+
+        plugin_topics = ScreenSharePlugin().help_topics
+        merged_topics, _, _ = merge_help_topics(plugin_topics)
+        self.assertEqual(resolve_help_topic("屏幕共享", topics=merged_topics), "screen_share")
+        self.assertIsNone(resolve_help_topic("屏幕共享"))
+        self.assertIn(
+            "  帮助 共享  网页屏幕共享",
+            overview_lines(is_admin=False, plugin_topics=plugin_topics),
+        )
+        self.assertNotIn("  帮助 共享  网页屏幕共享", overview_lines(is_admin=False))
 
     def test_menu_order_covers_all_non_overview_topics(self) -> None:
         # 菜单顺序正好覆盖除 overview 外的全部主题，新增/删除主题会强制更新菜单。
-        from app.services.interaction.help_catalog import HELP_TOPICS, MENU_ORDER
+        from application.services.interaction.help_catalog import HELP_TOPICS, MENU_ORDER
 
         non_overview = set(HELP_TOPICS) - {"overview"}
         self.assertEqual(set(MENU_ORDER), non_overview)
         self.assertEqual(len(MENU_ORDER), len(non_overview), "MENU_ORDER 含重复主题")
 
     def test_menu_topics_carry_label_and_blurb(self) -> None:
-        from app.services.interaction.help_catalog import HELP_TOPICS, MENU_ORDER
+        from application.services.interaction.help_catalog import HELP_TOPICS, MENU_ORDER
 
         for key in MENU_ORDER:
             topic = HELP_TOPICS[key]
@@ -341,7 +358,7 @@ class CommandSuggestionsConsistencyTest(unittest.TestCase):
     _NON_REGISTRY_TRIGGERS = frozenset({"播放", "/bf"})
 
     def test_every_suggestion_trigger_is_known(self) -> None:
-        from app.services.interaction.help_catalog import COMMAND_SUGGESTIONS
+        from application.services.interaction.help_catalog import COMMAND_SUGGESTIONS
         from domain.routing.command_registry import COMMANDS
 
         registry_aliases = {
@@ -364,7 +381,7 @@ class MentionAdminGateGuardTest(unittest.IsolatedAsyncioTestCase):
     def _build_router(self, *, is_admin: bool) -> tuple[Any, Any]:
         from unittest.mock import AsyncMock, Mock
 
-        from app.services.routing.mention_command_router import MentionCommandRouter
+        from application.services.routing.mention_command_router import MentionCommandRouter
 
         runtime = AsyncMock()
         runtime.plugins.try_dispatch_mention.return_value = False
@@ -423,7 +440,7 @@ class SlashAdminGateGuardTest(unittest.IsolatedAsyncioTestCase):
     def _build_router(self, *, is_admin: bool) -> tuple[Any, Any]:
         from unittest.mock import AsyncMock, Mock
 
-        from app.services.routing.slash_command_router import SlashCommandRouter
+        from application.services.routing.slash_command_router import SlashCommandRouter
 
         runtime = AsyncMock()
         runtime.plugins.try_dispatch_slash.return_value = False
@@ -485,7 +502,7 @@ class SlashRouterIdentityIsolationTest(unittest.IsolatedAsyncioTestCase):
     def _router(self):
         from unittest.mock import AsyncMock, Mock
 
-        from app.services.routing.slash_command_router import SlashCommandRouter
+        from application.services.routing.slash_command_router import SlashCommandRouter
 
         runtime = AsyncMock()
         runtime.plugins.try_dispatch_slash.return_value = False

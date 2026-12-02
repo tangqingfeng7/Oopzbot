@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import gc
 import hashlib
 import hmac
 import json
@@ -38,7 +40,7 @@ from oopz_sdk.adapters.onebot.v11.types import (  # noqa: E402
 )
 from oopz_sdk.client.bot import OopzBot  # noqa: E402
 
-from core.onebot_migration import (  # noqa: E402
+from infrastructure.storage.onebot_migration import (  # noqa: E402
     SDK_BACKUP_SUFFIX,
     migrate_onebot_v11_database,
 )
@@ -125,6 +127,8 @@ class OneBotSdkAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.adapter = OneBotV11Adapter(cast("OopzBot", self.bot), "bot-uid", db_path=self.db_path)
 
     async def asyncTearDown(self) -> None:
+        self.adapter = cast(Any, None)
+        gc.collect()
         self.temp_dir.cleanup()
 
     async def test_id_mapping_is_stable(self) -> None:
@@ -197,10 +201,11 @@ class OneBotMigrationTest(unittest.IsolatedAsyncioTestCase):
         self.path = Path(self.temp_dir.name) / "onebot.sqlite3"
 
     def tearDown(self) -> None:
+        gc.collect()
         self.temp_dir.cleanup()
 
     def _create_legacy(self, *, malformed_messages: bool = False) -> None:
-        with sqlite3.connect(self.path) as connection:
+        with contextlib.closing(sqlite3.connect(self.path)) as connection:
             connection.execute(
                 "CREATE TABLE onebot_v11_id_map (source TEXT NOT NULL UNIQUE, number INTEGER NOT NULL UNIQUE, created_at INTEGER NOT NULL)"
             )
@@ -236,17 +241,17 @@ class OneBotMigrationTest(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_ids_are_migrated_and_backed_up(self) -> None:
         self._create_legacy()
         backup = await migrate_onebot_v11_database(self.path)
-        self.assertEqual(backup, Path(str(self.path) + SDK_BACKUP_SUFFIX))
         assert backup is not None
+        self.assertEqual(backup.resolve(), Path(str(self.path) + SDK_BACKUP_SUFFIX).resolve())
         self.assertTrue(backup.is_file())
-        with sqlite3.connect(self.path) as connection:
+        with contextlib.closing(sqlite3.connect(self.path)) as connection:
             row = connection.execute("SELECT string, number, source FROM onebot_v11_id_map").fetchone()
         self.assertEqual(row, ("user:user-1", 12345, "user:user-1"))
 
     async def test_legacy_messages_are_migrated(self) -> None:
         self._create_legacy()
         await migrate_onebot_v11_database(self.path)
-        with sqlite3.connect(self.path) as connection:
+        with contextlib.closing(sqlite3.connect(self.path)) as connection:
             row = connection.execute(
                 "SELECT ob_message_id, oopz_message_id, raw_json FROM message_map WHERE ob_message_id='88'"
             ).fetchone()
@@ -261,7 +266,7 @@ class OneBotMigrationTest(unittest.IsolatedAsyncioTestCase):
         backup = await migrate_onebot_v11_database(self.path)
         assert backup is not None
         original = backup.read_bytes()
-        with sqlite3.connect(self.path) as connection:
+        with contextlib.closing(sqlite3.connect(self.path)) as connection:
             connection.execute(
                 "CREATE TABLE onebot_v11_messages (ob_message_id TEXT PRIMARY KEY, oopz_message_id TEXT NOT NULL, "
                 "detail_type TEXT NOT NULL, area TEXT NOT NULL DEFAULT '', channel TEXT NOT NULL DEFAULT '', "
@@ -281,7 +286,7 @@ class OneBotMigrationTest(unittest.IsolatedAsyncioTestCase):
         self._create_legacy(malformed_messages=True)
         with self.assertRaises(sqlite3.OperationalError):
             await migrate_onebot_v11_database(self.path)
-        with sqlite3.connect(self.path) as connection:
+        with contextlib.closing(sqlite3.connect(self.path)) as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(onebot_v11_id_map)")}
             legacy_messages = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='onebot_v11_messages'"

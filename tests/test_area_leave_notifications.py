@@ -14,12 +14,12 @@ if str(SRC_ROOT) not in sys.path:
 from oopz_sdk.exceptions import OopzRateLimitError  # noqa: E402
 from oopz_sdk.models import AreaMembersPage, AreaOperateLogEntry  # noqa: E402
 
-from core.area_config import AreaConfig, AreaConfigRegistry  # noqa: E402
-from services.area_join_notifier import (  # noqa: E402
+from application.services.area_join_notifier import (  # noqa: E402
     _resolve_display_name,
     _run_join_poll_loop,
     make_ws_handler,
 )
+from infrastructure.config.area_config import AreaConfig, AreaConfigRegistry  # noqa: E402
 
 
 class LeaveNotificationTest(unittest.IsolatedAsyncioTestCase):
@@ -29,12 +29,12 @@ class LeaveNotificationTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(AreaConfigRegistry, "_load"):
             self.registry = AreaConfigRegistry()
         self.registry.update_config("area-1", {"default_channel": "text-1"})
-        patches.enter_context(patch("core.area_config.get_area_registry", return_value=self.registry))
+        patches.enter_context(patch("infrastructure.config.area_config.get_area_registry", return_value=self.registry))
         self.resolver = Mock()
         self.resolver.user_cached.return_value = "小明"
         self.resolver.ensure_users = AsyncMock(return_value={"u1": "小明"})
         self.resolver.user.return_value = "小明"
-        patches.enter_context(patch("oopz.name_resolver.get_resolver", return_value=self.resolver))
+        patches.enter_context(patch("infrastructure.oopz.name_resolver.get_resolver", return_value=self.resolver))
         self.sender = Mock()
         self.sender.send_message = AsyncMock()
         self.sender.bot.areas.get_area_members = AsyncMock(side_effect=[
@@ -54,7 +54,7 @@ class LeaveNotificationTest(unittest.IsolatedAsyncioTestCase):
             if completed >= rounds:
                 event.set()
 
-        with patch("services.area_join_notifier._wait_or_stop", side_effect=next_round):
+        with patch("application.services.area_join_notifier._wait_or_stop", side_effect=next_round):
             await _run_join_poll_loop(
                 self.sender, "欢迎 {name}", 5, "bot",
                 message_template_leave=template,
@@ -94,7 +94,7 @@ class LeaveNotificationTest(unittest.IsolatedAsyncioTestCase):
         self.changed.assert_awaited_once_with("leave", "area-1", "u1")
 
     async def test_incomplete_snapshot_is_not_used_as_leave_baseline(self):
-        with patch("services.area_join_notifier.fetch_member_uid_snapshot", AsyncMock(side_effect=[
+        with patch("application.services.area_join_notifier.fetch_member_uid_snapshot", AsyncMock(side_effect=[
             ({"bot", "u1"}, False, False),
             ({"bot"}, False, True),
             ({"bot", "u1"}, False, False),

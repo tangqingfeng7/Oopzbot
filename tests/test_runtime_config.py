@@ -9,7 +9,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from app import runtime  # noqa: E402
+from application import runtime  # noqa: E402
 
 
 class RuntimeConfigValidationTest(unittest.TestCase):
@@ -189,10 +189,10 @@ class DockerRuntimeConfigTest(unittest.TestCase):
         self.assertNotIn("./config.py:/app/config.py", compose)
         self.assertNotIn("./private_key.py:/app/private_key.py", compose)
         self.assertIn("./config:/app/config", compose)
-        self.assertIn("ln -s /app/config/runtime.py /app/config.py", dockerfile)
-        self.assertIn("ln -s /app/config/private_key.py /app/private_key.py", dockerfile)
+        self.assertNotIn("ln -s /app/config/runtime.py /app/config.py", dockerfile)
+        self.assertNotIn("ln -s /app/config/private_key.py /app/private_key.py", dockerfile)
         self.assertIn("mkdir -p config data logs", quickstart)
-        self.assertIn("cp config.example.py config/runtime.py", quickstart)
+        self.assertIn("cp config/settings.example.yaml config/settings.yaml", quickstart)
         self.assertIn("openssl req -x509", quickstart)
 
     def test_runtime_config_secrets_are_excluded_from_git_and_build_context(self) -> None:
@@ -201,10 +201,10 @@ class DockerRuntimeConfigTest(unittest.TestCase):
             encoding="utf-8"
         ).splitlines()
 
-        self.assertIn("/config/runtime.py", gitignore)
-        self.assertIn("/config/private_key.py", gitignore)
-        self.assertIn("config/runtime.py", dockerignore)
-        self.assertIn("config/private_key.py", dockerignore)
+        self.assertIn("/config/settings.yaml", gitignore)
+        self.assertIn("/config/private_key.pem", gitignore)
+        self.assertIn("config/settings.yaml", dockerignore)
+        self.assertIn("config/private_key.pem", dockerignore)
 
     def test_compose_forwards_documented_runtime_environment(self) -> None:
         compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
@@ -275,7 +275,57 @@ class DockerRuntimeConfigTest(unittest.TestCase):
         self.assertIn("--build-arg BOT_GID=100", workflow)
         self.assertIn('Path("/app/data/.write-test").write_text("data"', workflow)
         self.assertIn('persist_admin_uids(["docker-ci"])', workflow)
-        self.assertIn('Path("/app/config.py").is_symlink()', workflow)
+        self.assertIn('/app/config/settings.yaml', workflow)
+        self.assertIn('/app/config/private_key.pem', workflow)
+
+    def test_legacy_plugin_configs_migrate_out_of_core_settings(self) -> None:
+        import json
+        import tempfile
+
+        import yaml
+
+        from infrastructure.config import settings as settings_module
+
+        app_id = "a" * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy_cfg = root / "config.py"
+            legacy_cfg.write_text(
+                "\n".join([
+                    "OOPZ_CONFIG = {'default_area': 'area-1'}",
+                    f"SCREEN_SHARE_CONFIG = {{'enabled': True, 'agora_app_id': {app_id!r}}}",
+                    "MESSAGE_STATS_CONFIG = {'enabled': False}",
+                    "AREA_CONFIGS = {'area-1': {'name': '测试域', 'screen_share_role_ids': [10, '20']}}",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            settings_path = root / "config" / "settings.yaml"
+            private_key_path = root / "config" / "private_key.pem"
+            plugins_dir = root / "config" / "plugins"
+
+            with mock.patch.object(settings_module, "load_settings"):
+                migrated = settings_module.migrate_legacy_config_files(
+                    settings_path=str(settings_path),
+                    private_key_path=str(private_key_path),
+                    plugin_config_dir=str(plugins_dir),
+                    legacy_config_paths=(str(legacy_cfg),),
+                    legacy_private_key_paths=(),
+                    legacy_area_overrides_path=str(root / "missing.json"),
+                )
+
+            self.assertIn(str(settings_path), migrated)
+            settings_doc = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+            self.assertNotIn("screen_share", settings_doc)
+            self.assertNotIn("message_stats", settings_doc)
+            self.assertEqual(
+                settings_doc["area_configs"]["area-1"]["plugin_settings"]["screen_share"]["role_ids"],
+                [10, 20],
+            )
+            screen_cfg = json.loads((plugins_dir / "screen_share" / "config.json").read_text(encoding="utf-8"))
+            stats_cfg = json.loads((plugins_dir / "stats" / "config.json").read_text(encoding="utf-8"))
+            self.assertTrue(screen_cfg["enabled"])
+            self.assertEqual(screen_cfg["agora_app_id"], "a" * 32)
+            self.assertFalse(stats_cfg["enabled"])
 
 
 if __name__ == "__main__":

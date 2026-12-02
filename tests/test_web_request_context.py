@@ -10,7 +10,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from web.web_request_context import (  # noqa: E402
+from interfaces.web.web_request_context import (  # noqa: E402
     RequestContext,
     cookie_secure_for,
     request_is_https,
@@ -92,7 +92,7 @@ class WebServerProxyBoundaryTest(unittest.IsolatedAsyncioTestCase):
     async def test_uvicorn_proxy_header_rewrite_is_disabled(self) -> None:
         import asyncio
 
-        import web.web_player as web_player
+        import interfaces.web.web_player as web_player
 
         # 服务已改为在事件循环里跑 uvicorn 任务，不再自建线程
         server = mock.Mock()
