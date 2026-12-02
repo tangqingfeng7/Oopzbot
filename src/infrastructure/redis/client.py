@@ -98,6 +98,15 @@ async def _wait_for_probe(timeout: float) -> None:
         await asyncio.wait_for(_condition().wait(), timeout=timeout)
 
 
+async def _reconcile_fallback_before_switch(
+    fallback: _InMemoryRedis,
+    target: RedisDataStore,
+) -> None:
+    from infrastructure.redis.music_queue import merge_fallback_queues
+
+    await merge_fallback_queues(fallback, target)
+
+
 async def get_redis_client(force_reset: bool = False) -> RedisDataStore:
     """返回全局共享 Redis 客户端；连接失败时统一回退到内存实现。"""
     global _redis_client, _last_redis_retry, _redis_generation
@@ -194,6 +203,7 @@ async def get_redis_client(force_reset: bool = False) -> RedisDataStore:
             break
 
     candidate: RedisDataStore | None = None
+    discarded_client: RedisDataStore | None = None
     healthy = False
     fatal_probe_error: BaseException | None = None
     if probe_kind == "recovery":
@@ -203,6 +213,33 @@ async def get_redis_client(force_reset: bool = False) -> RedisDataStore:
             logger.exception("Redis 恢复探测异常")
         except BaseException as exc:
             fatal_probe_error = exc
+        if (
+            candidate is not None
+            and isinstance(probe_client, _InMemoryRedis)
+            and fatal_probe_error is None
+        ):
+            _cond = _condition()
+            async with _cond:
+                still_current = (
+                    probe_token is not None
+                    and _redis_probe_token is probe_token
+                    and _redis_generation == probe_generation
+                    and _redis_client is probe_client
+                )
+            if still_current:
+                try:
+                    await _reconcile_fallback_before_switch(probe_client, candidate)
+                except Exception as exc:
+                    logger.warning(
+                        "Redis 恢复前合并离线队列失败，继续保留内存队列等待下次重试: %s",
+                        exc,
+                    )
+                    discarded_client = candidate
+                    candidate = None
+                except BaseException as exc:
+                    discarded_client = candidate
+                    candidate = None
+                    fatal_probe_error = exc
     elif probe_client is not None:
         try:
             healthy = bool(await probe_client.ping())
@@ -211,7 +248,6 @@ async def get_redis_client(force_reset: bool = False) -> RedisDataStore:
         except BaseException as exc:
             fatal_probe_error = exc
 
-    discarded_client: RedisDataStore | None = None
     _cond = _condition()
     async with _cond:
         probe_owns_state = probe_token is not None and _redis_probe_token is probe_token

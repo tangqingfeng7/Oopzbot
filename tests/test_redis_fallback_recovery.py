@@ -455,5 +455,140 @@ class QueueManagerAppendPositionTest(unittest.IsolatedAsyncioTestCase):
         client.pipeline.assert_not_called()
 
 
+class _FakeRemoteRedis:
+    """模拟独立远端 Redis 服务器（非 _InMemoryRedis 子类），用于验证断线恢复队列合并。"""
+
+    def __init__(self) -> None:
+        self._store = qm._InMemoryRedis()
+        self.ping_ok = True
+        self.fail_on_rpush = False
+        self.closed = False
+
+    async def ping(self) -> bool:
+        if not self.ping_ok:
+            raise ConnectionError("remote redis down")
+        return True
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+    async def rpush(self, key: str, *values: object) -> int:
+        if self.fail_on_rpush:
+            raise ConnectionError("redis died during merge")
+        return await self._store.rpush(key, *values)
+
+    async def lpush(self, key: str, *values: object) -> int:
+        return await self._store.lpush(key, *values)
+
+    async def lrange(self, key: str, start: int, end: int) -> list[object]:
+        return await self._store.lrange(key, start, end)
+
+    async def llen(self, key: str) -> int:
+        return await self._store.llen(key)
+
+    async def lpop(self, key: str) -> object | None:
+        return await self._store.lpop(key)
+
+    async def lindex(self, key: str, index: int) -> object | None:
+        return await self._store.lindex(key, index)
+
+    async def delete(self, *keys: str) -> int:
+        return await self._store.delete(*keys)
+
+    async def get(self, key: str) -> object | None:
+        return await self._store.get(key)
+
+    async def set(self, key: str, value: object, **kwargs: object) -> None:
+        await self._store.set(key, value, **kwargs)
+
+
+class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
+    """Redis 断线恢复时，应按域合并未消费的离线点歌并同步离线清空，再对外暴露新客户端。"""
+
+    async def test_recovery_merges_offline_additions_and_clears_per_area(self) -> None:
+        from infrastructure.redis.keys import QUEUE, area_key
+
+        remote = _FakeRemoteRedis()
+        # 断线前远端 Redis 已存有四个域的队列
+        await remote.rpush(area_key(QUEUE, "area-A"), json.dumps({"name": "OldA1"}), json.dumps({"name": "OldA2"}))
+        await remote.rpush(area_key(QUEUE, "area-B"), json.dumps({"name": "OldB1"}), json.dumps({"name": "OldB2"}))
+        await remote.rpush(area_key(QUEUE, "area-C"), json.dumps({"name": "OldC1"}))
+        await remote.rpush(area_key(QUEUE, "area-D"), json.dumps({"name": "OldD1"}))
+
+        # 模拟 Redis 断线并降级到内存队列
+        remote.ping_ok = False
+        self._reset_state(remote)
+        fallback = await qm.get_redis_client()
+        self.assertIsInstance(fallback, qm._InMemoryRedis)
+
+        qa = QueueManager("area-A")
+        qb = QueueManager("area-B")
+        qc = QueueManager("area-C")
+        qd = QueueManager("area-D")
+
+        # 断线期间操作：
+        # - area-A 点了两首新歌，其中第一首已消费播放，仅剩 NewA2 未消费
+        await qa.add_to_queue({"name": "NewA1"})
+        await qa.add_to_queue({"name": "NewA2"})
+        consumed = await qa.play_next()
+        self.assertEqual(consumed, {"name": "NewA1"})
+        # - area-B 清空队列后又点了新歌 AfterClearB1
+        await qb.clear_queue()
+        await qb.add_to_queue({"name": "AfterClearB1"})
+        # - area-C 仅清空队列
+        await qc.clear_queue()
+        # - area-D 离线期间未操作
+
+        # Redis 恢复上线
+        remote.ping_ok = True
+        remote.closed = False
+        qm._last_redis_retry = 0.0
+        with patch.object(qm, "_try_connect_redis", new=AsyncMock(return_value=remote)):
+            recovered = await qm.get_redis_client()
+
+        self.assertIs(recovered, remote)
+        self.assertFalse(qm.is_degraded())
+        self.assertEqual(
+            [s["name"] for s in await qa.get_queue()],
+            ["OldA1", "OldA2", "NewA2"],
+        )
+        self.assertEqual(
+            [s["name"] for s in await qb.get_queue()],
+            ["AfterClearB1"],
+        )
+        self.assertEqual(await qc.get_queue(), [])
+        self.assertEqual(
+            [s["name"] for s in await qd.get_queue()],
+            ["OldD1"],
+        )
+
+    async def test_merge_failure_keeps_fallback_and_retries_without_losing_songs(self) -> None:
+        fallback = qm._InMemoryRedis()
+        self._reset_state(fallback)
+        qm._last_redis_retry = qm.time.monotonic()
+        qa = QueueManager("area-retry")
+        await qa.add_to_queue({"name": "OfflineSong"})
+
+        flaky = _FakeRemoteRedis()
+        flaky.fail_on_rpush = True
+        qm._last_redis_retry = 0.0
+        with patch.object(qm, "_try_connect_redis", new=AsyncMock(return_value=flaky)):
+            selected = await qm.get_redis_client()
+
+        # 合并失败不得切回，且必须关闭失败候选并保留离线歌曲
+        self.assertIs(selected, fallback)
+        self.assertTrue(flaky.closed)
+        self.assertEqual([s["name"] for s in await qa.get_queue()], ["OfflineSong"])
+
+        # 下次恢复正常后，离线歌曲成功写入远端 Redis
+        healthy = _FakeRemoteRedis()
+        qm._last_redis_retry = 0.0
+        with patch.object(qm, "_try_connect_redis", new=AsyncMock(return_value=healthy)):
+            recovered = await qm.get_redis_client()
+
+        self.assertIs(recovered, healthy)
+        self.assertEqual([s["name"] for s in await qa.get_queue()], ["OfflineSong"])
+
+
 if __name__ == "__main__":
     unittest.main()

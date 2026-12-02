@@ -36,6 +36,88 @@ from infrastructure.redis.protocol import (
 
 logger = get_logger("QueueManager")
 
+_QUEUE_PREFIX, _, _QUEUE_SUFFIX = KEY_QUEUE.partition(":")
+_AREA_QUEUE_PATTERN = (
+    f"{_QUEUE_PREFIX}:*:{_QUEUE_SUFFIX}" if _QUEUE_SUFFIX else f"{_QUEUE_PREFIX}:*"
+)
+
+
+def _area_from_queue_key(key: str) -> str | None:
+    prefix = f"{_QUEUE_PREFIX}:"
+    suffix = f":{_QUEUE_SUFFIX}" if _QUEUE_SUFFIX else ""
+    if not key.startswith(prefix) or (suffix and not key.endswith(suffix)):
+        return None
+    end = len(key) - len(suffix) if suffix else len(key)
+    area = key[len(prefix) : end].strip()
+    if not area:
+        return None
+    try:
+        return area if _area_key(KEY_QUEUE, area) == key else None
+    except ValueError:
+        return None
+
+
+async def _merge_single_queue_key(
+    fallback: _InMemoryRedis,
+    target: RedisDataStore,
+    key: str,
+    cleared: bool,
+    items: list[object],
+) -> bool:
+    if not cleared and not items:
+        return False
+    if cleared:
+        await target.delete(key)
+    if items:
+        await target.rpush(key, *items)
+    await fallback.consume_list_changes({key: (cleared, items)})
+    return True
+
+
+async def merge_fallback_queue_for_area(
+    fallback: _InMemoryRedis,
+    target: RedisDataStore,
+    area: str,
+) -> bool:
+    key = _area_key(KEY_QUEUE, area)
+    changes = await fallback.export_list_changes(key)
+    entry = changes.get(key)
+    if entry is None:
+        return False
+    cleared, items = entry
+    merged = await _merge_single_queue_key(fallback, target, key, cleared, items)
+    if merged:
+        logger.info(
+            "已将域 %s 的离线队列合并到 Redis (cleared=%s, items=%d)",
+            area,
+            cleared,
+            len(items),
+        )
+    return merged
+
+
+async def merge_fallback_queues(
+    fallback: _InMemoryRedis,
+    target: RedisDataStore,
+) -> int:
+    changes = await fallback.export_list_changes(_AREA_QUEUE_PATTERN)
+    if not changes:
+        return 0
+    merged_areas = 0
+    for key, (cleared, items) in changes.items():
+        area = _area_from_queue_key(key)
+        if area is None:
+            continue
+        if await _merge_single_queue_key(fallback, target, key, cleared, items):
+            merged_areas += 1
+            logger.info(
+                "已将域 %s 的离线队列合并到 Redis (cleared=%s, items=%d)",
+                area,
+                cleared,
+                len(items),
+            )
+    return merged_areas
+
 _QUEUE_REMOVE_AT_LUA = """
 local key = KEYS[1]
 local idx = tonumber(ARGV[1])
@@ -99,7 +181,6 @@ async def atomic_queue_remove_at(redis_client: object, key: str, index: int) -> 
 
 
 async def atomic_queue_move_to_front(redis_client: object, key: str, index: int) -> bool:
-    """通过已知后端契约原子地把列表位置移到队首。"""
     if isinstance(redis_client, _InMemoryRedis):
         return await redis_client.queue_move_to_front(key, index)
     result = await cast(RedisScriptExecutor, redis_client).eval(
@@ -113,7 +194,6 @@ async def atomic_queue_move_to_front(redis_client: object, key: str, index: int)
 
 
 async def atomic_queue_pop_random(redis_client: object, key: str) -> object | None:
-    """通过已知后端契约原子随机弹出列表元素。"""
     if isinstance(redis_client, _InMemoryRedis):
         return await redis_client.queue_pop_random(key)
     return await cast(RedisScriptExecutor, redis_client).eval(
@@ -126,8 +206,6 @@ async def atomic_queue_pop_random(redis_client: object, key: str) -> object | No
 
 
 class QueueManager:
-    """基于 Redis 的播放队列管理器（Redis 不可用时自动回退到内存队列）。
-    支持域隔离：传入 area 后 Redis 键自动加域前缀。"""
 
     def __init__(self, area: str):
         normalized_area = str(area or "").strip()
@@ -141,8 +219,13 @@ class QueueManager:
         return self._area
 
     async def client(self) -> RedisDataStore:
-        """返回当前应使用的客户端，内存降级恢复后自动切回真实 Redis。"""
+        previous = self._redis
         client = await redis_client_store.get_redis_client()
+        if (
+            isinstance(previous, _InMemoryRedis)
+            and not isinstance(client, _InMemoryRedis)
+        ):
+            await merge_fallback_queue_for_area(previous, client, self._area)
         if client is not self._redis:
             self._redis = client
         return client
@@ -282,4 +365,6 @@ __all__ = [
     "atomic_queue_move_to_front",
     "atomic_queue_pop_random",
     "atomic_queue_remove_at",
+    "merge_fallback_queue_for_area",
+    "merge_fallback_queues",
 ]

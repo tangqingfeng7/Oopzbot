@@ -1,26 +1,24 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fnmatch
 import math
 import random
 import time
+from collections.abc import Mapping
 
 from infrastructure.redis.protocol import RedisPipeline
 
 
 class _InMemoryRedis:
-    """简易的内存版 Redis，用于 Redis 无法连接时的降级。
-
-    只实现当前项目用到的最小方法集合：
-    - 能给出无歧义对等语义的命令（``pipeline``、``scan``、多键 ``delete``、``blpop``）都提供；
-    - ``eval``（Lua 脚本）不伪装，原子队列操作走明确的内存契约分派。
-    """
 
     def __init__(self) -> None:
         self._kv: dict[str, object] = {}
         self._lists: dict[str, list[object]] = {}
         self._expires_at: dict[str, float] = {}
+        # 记录离线期间显式删除过的键（即使当时本地内存里原本为空），供恢复时同步清空远端。
+        self._deleted_keys: set[str] = set()
         self._condition = asyncio.Condition()
 
     async def ping(self) -> bool:
@@ -198,9 +196,45 @@ class _InMemoryRedis:
                 self._kv.pop(key, None)
                 self._lists.pop(key, None)
                 self._expires_at.pop(key, None)
+                self._deleted_keys.add(key)
                 if existed:
                     removed += 1
         return removed
+
+    async def export_list_changes(
+        self, pattern: str = "*"
+    ) -> dict[str, tuple[bool, list[object]]]:
+        async with self._condition:
+            keys = set(self._lists) | self._deleted_keys
+            changes: dict[str, tuple[bool, list[object]]] = {}
+            for key in sorted(keys):
+                if not fnmatch.fnmatchcase(key, pattern):
+                    continue
+                cleared = key in self._deleted_keys
+                items = list(self._lists.get(key, ()))
+                if cleared or items:
+                    changes[key] = (cleared, items)
+            return changes
+
+    async def consume_list_changes(
+        self, merged: Mapping[str, tuple[bool, list[object]]]
+    ) -> None:
+        async with self._condition:
+            for key, (cleared, items) in merged.items():
+                if cleared:
+                    self._deleted_keys.discard(key)
+                if items:
+                    lst = self._lists.get(key)
+                    if lst:
+                        count = len(items)
+                        if lst[:count] == items:
+                            del lst[:count]
+                        else:
+                            for item in items:
+                                with contextlib.suppress(ValueError):
+                                    lst.remove(item)
+                        if not lst:
+                            self._lists.pop(key, None)
 
     async def keys(self, pattern: str = "*") -> list[str]:
         async with self._condition:
