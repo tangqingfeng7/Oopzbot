@@ -294,17 +294,17 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(data["ok"])
         self.assertEqual(data["error"], "sender 未初始化")
 
-    def test_player_page_does_not_pin_stale_active_area(self) -> None:
+    def test_legacy_player_page_pins_current_active_area_once(self) -> None:
         r = _FakeRedis()
         r.seed("music:web_access_token", "token-1")
-        r.seed("music:web_active_area", "old-area")
+        r.seed("music:web_active_area", "active-area")
 
         with patch.object(self.runtime, "get_redis", AsyncMock(return_value=r)):
             response = self.client.get("/w/token-1")
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn('window.__OOPZ_AREA__=""', response.text)
-        self.assertNotIn("old-area", response.text)
+        # 不带 area 的旧链接在打开页面时解析并锁定当前活动域，避免 SSE 与控制请求错域
+        self.assertIn('window.__OOPZ_AREA__="active-area"', response.text)
 
     def test_player_page_can_pin_area_when_query_says_so(self) -> None:
         r = _FakeRedis()

@@ -332,12 +332,10 @@ class MusicHandler:
     async def _get_web_link(self, area: str = "", *, mark_active: bool = True) -> str:
         """获取 Web 播放器链接（按需生成随机访问令牌）。"""
         q = self._get_queue(area)
-        # QueueManager 的取客户端入口是 async client()，旧的 `redis` 属性已不存在；
-        # 用 getattr 兜底会恒得 None，令牌就退化成不带 Redis 的进程内版本。
         redis_client = await q.client()
         if mark_active:
             await self._mark_web_active_area(area, queue=q)
-        link = await _web_player_link(redis_client=redis_client)
+        link = await _web_player_link(redis_client=redis_client, area=q.area)
         if link:
             self._web_link_released_due_to_idle = False
         return link
@@ -372,8 +370,6 @@ class MusicHandler:
             idle_for = time.time() - self._playlist_idle_since
             if idle_for >= timeout:
                 try:
-                    # 队列空不等于没人用：用户可能正开着页面搜歌、翻喜欢列表。
-                    # 两个条件都满足才释放，否则会把活跃用户踢下线。
                     client = await q.client()
                     since_access = await seconds_since_access(redis_client=client)
                     if since_access < timeout:
@@ -557,9 +553,7 @@ class MusicHandler:
         """调用方须已持有 _voice_lock：退出 Bot 当前所在的语音频道。"""
         if not self._voice_channel_id:
             return
-
-        # 在任何外部停止/退出动作前先使旧推流快照失效，避免回调在
-        # leave 期间重新写回上一会话的状态。
+        
         self._playback_generation += 1
 
         # 先断开 Agora RTC 连接
@@ -584,11 +578,6 @@ class MusicHandler:
         return await p.search_many(keyword, limit=max(1, min(limit, 10)))
 
     async def search_best_candidate(self, keyword: str, platform: str = _PLATFORM_NETEASE) -> dict | None:
-        """快速搜索首条候选，用于 /bf 直播放歌的快速命中。
-
-        netease 平台优先在登录账号"我喜欢的音乐"里搜，命中就用喜欢列表的那一首；
-        没命中再退回到全网 cloudsearch。
-        """
         resolved_platform = platform or _PLATFORM_NETEASE
         p = self.platforms.get(resolved_platform)
         if not p:
@@ -998,15 +987,6 @@ class MusicHandler:
 
     @staticmethod
     def _match_liked_in(songs: list[dict], keyword: str) -> dict | None:
-        """在给定歌曲列表里按 keyword 找最匹配的一首。
-
-        匹配策略（按优先级降序）：
-          1. 歌名完全相等（大小写/空白不敏感）
-          2. 关键字是 "歌名" 的子串
-          3. 关键字是 "歌名 - 歌手" 的子串
-          4. 关键字按空格分词后全部命中 "歌名 + 歌手 + 专辑"
-        多个候选优先取歌名长度更短的（更精确）。
-        """
         if not keyword or not keyword.strip() or not songs:
             return None
         kw = keyword.strip().lower()
@@ -1043,13 +1023,6 @@ class MusicHandler:
         return None
 
     async def _lookup_liked_song(self, keyword: str) -> dict | None:
-        """在喜欢列表里找最匹配的一首；返回 None 表示未命中（外层走全网搜索）。
-
-        - 先在本地 cache 里搜
-        - 如果 miss，做一次"增量补漏"：拉最新 likelist 找出 cache 里没有的
-          新增 ID，只对增量拉详情，再搜一次。这能覆盖用户启动 bot 后才
-          点心的歌（cache 拍的是启动那一刻的快照）。
-        """
         if not keyword or not keyword.strip():
             return None
 
@@ -1542,8 +1515,6 @@ class MusicHandler:
         )
 
         if bool(WEB_PLAYER_CONFIG.get("send_link_enabled", True)):
-            # 提交阶段已经在播放锁内设置过 active area。封面处理可能耗时，
-            # 此时旧请求生成通知链接绝不能在新会话开始后把 active area 写回旧域。
             link = await self._get_web_link(
                 area=str(song_data.get("area") or ""),
                 mark_active=False,
@@ -1599,8 +1570,6 @@ class MusicHandler:
                 direct_play = True
             else:
                 queue_position = await q.add_to_queue(song_data)
-                # 入队歌曲提前下载进 voice cache；/next 命中后会直接落临时文件，
-                # 再由 agoraPlayAudio(file://...) 播放，省掉远程尝试和再次下载。
                 await self.playback.preload_next_song_if_any(queue=q)
                 self.notify_state_changed(area)
 

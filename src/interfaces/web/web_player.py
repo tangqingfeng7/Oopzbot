@@ -734,6 +734,8 @@ def create_player_router() -> APIRouter:
             )
         await set_token(token, redis_client=r, ttl_seconds=cfg.token_ttl_seconds())
         area = (request.query_params.get("area") or "").strip()
+        if not area:
+            area = await _resolve_area(r, "", required=False)
         area_json = (
             json.dumps(area)
             .replace("&", "\\u0026")

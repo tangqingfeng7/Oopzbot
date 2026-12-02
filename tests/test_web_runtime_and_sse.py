@@ -538,6 +538,65 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 await runtime.close()
                 await asyncio.wait_for(asyncio.gather(t_a1, t_a2, t_b1), timeout=3.0)
 
+    async def test_player_link_and_legacy_entry_pin_area_against_active_area_switch(self) -> None:
+        import re
+
+        from infrastructure.music import audio_playback
+
+        redis = await self._seed_player_redis("tok-pin", "area-A")
+        await redis.rpush(
+            area_key(KEY_QUEUE, "area-A"),
+            json.dumps({"song_id": "a1", "name": "A域歌曲", "platform": "netease"}, ensure_ascii=False),
+        )
+        await redis.rpush(
+            area_key(KEY_QUEUE, "area-B"),
+            json.dumps({"song_id": "b1", "name": "B域歌曲", "platform": "netease"}, ensure_ascii=False),
+        )
+
+        # 1. 新生成的播放器链接必须带上 area 参数
+        with patch.object(
+            audio_playback,
+            "_get_web_player_url",
+            AsyncMock(return_value="https://player.example"),
+        ):
+            md_link = await audio_playback._web_player_link(redis_client=redis, area="area-A")
+        self.assertIn("https://player.example/w/tok-pin?area=area-A", md_link)
+
+        runtime = WebRuntimeState(redis_override=redis)
+        self.addAsyncCleanup(runtime.close)
+        app = web_player.create_web_app(runtime)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            # 2. 旧链接（无 ?area=）在打开页面时应解析并锁定当时的活动域 area-A
+            legacy_page = await client.get("/w/tok-pin")
+            self.assertEqual(legacy_page.status_code, 200)
+            match = re.search(r'window\.__OOPZ_AREA__=("[^"]*")', legacy_page.text)
+            self.assertIsNotNone(match)
+            assert match is not None
+            pinned_from_legacy = json.loads(match.group(1))
+            self.assertEqual(pinned_from_legacy, "area-A")
+
+            # 3. 随后 Bot 切到 B 域；带 ?area=area-A 的新链接依然锁在 A 域
+            await redis.set("music:web_active_area", "area-B")
+            pinned_page = await client.get("/w/tok-pin?area=area-A")
+            self.assertEqual(pinned_page.status_code, 200)
+            self.assertIn('window.__OOPZ_AREA__="area-A"', pinned_page.text)
+
+            # 4. 页面按锁定域发清空请求，只能清空 A 域，绝不能误清 B 域
+            clear_resp = await client.post(
+                f"/api/control?area={pinned_from_legacy}",
+                json={"action": "clear"},
+                cookies={WEB_TOKEN_COOKIE: "tok-pin"},
+            )
+            self.assertEqual(clear_resp.status_code, 200)
+            self.assertTrue(clear_resp.json()["ok"])
+
+        self.assertEqual(await redis.llen(area_key(KEY_QUEUE, "area-A")), 0)
+        self.assertEqual(await redis.llen(area_key(KEY_QUEUE, "area-B")), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

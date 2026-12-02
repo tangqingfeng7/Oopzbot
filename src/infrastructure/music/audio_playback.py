@@ -10,7 +10,7 @@ import urllib.request
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlencode, urlparse, urlsplit
 
 from infrastructure.config.constants import HTTP_TIMEOUT_DOWNLOAD, HTTP_TIMEOUT_PROBE
 from infrastructure.config.logger import get_logger
@@ -375,8 +375,7 @@ def _detect_ip() -> str:
     return ""
 
 
-async def _web_player_link(redis_client=None) -> str:
-    """生成 Markdown 格式的 Web 播放器跳转链接。"""
+async def _web_player_link(redis_client=None, area: str = "") -> str:
     url = await _get_web_player_url()
     if not url:
         return ""
@@ -386,9 +385,11 @@ async def _web_player_link(redis_client=None) -> str:
         token_ttl = 86400
         logger.warning("WEB_PLAYER_CONFIG.token_ttl_seconds 非法，已回退为 86400 秒")
     token = await ensure_token(redis_client=redis_client, ttl_seconds=token_ttl)
+    area_id = str(area or "").strip()
+    query = f"?{urlencode({'area': area_id})}" if area_id else ""
     if token:
-        return f"[▶ 网页播放器]({url}/w/{token})"
-    return f"[▶ 网页播放器]({url})"
+        return f"[▶ 网页播放器]({url}/w/{token}{query})"
+    return f"[▶ 网页播放器]({url}{query})"
 
 
 __all__ = [
