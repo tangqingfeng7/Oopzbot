@@ -64,14 +64,28 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install -r requirements-dev.txt
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build frontend bundles
+        run: |
+          (cd ui && npm ci && npm run typecheck && npm run build)
+          for client_dir in plugins/*/client; do
+            [ -f "$client_dir/package.json" ] || continue
+            (cd "$client_dir" && npm ci && npm run typecheck && npm run build)
+          done
+
       - name: Prepare runtime config
         run: |
-          cp config.example.py config.py
-          cp private_key.example.py private_key.py
+          cp config/settings.example.yaml config/settings.yaml
           mkdir -p data logs
 
       - name: Syntax check
-        run: python -m compileall -q main.py src plugins tools
+        run: python -m compileall -q main.py deploy.py src plugins tools
 
       - name: Incremental Ruff and Pyright
         if: matrix.python-version == '3.10'

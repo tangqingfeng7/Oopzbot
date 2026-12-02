@@ -3,6 +3,8 @@
 /private_key.py
 /config/runtime.py
 /config/private_key.py
+/config/settings.yaml
+/config/private_key.pem
 # 配置原子替换在硬崩溃后可能留下含凭据的同目录 stage/rollback 文件。
 /.config.py.*.tmp
 /.config.py.*.bak
@@ -12,6 +14,10 @@
 /config/.runtime.py.*.bak
 /config/.private_key.py.*.tmp
 /config/.private_key.py.*.bak
+/config/.settings.yaml.*.tmp
+/config/.settings.yaml.*.bak
+/config/.private_key.pem.*.tmp
+/config/.private_key.pem.*.bak
 config/plugins/*.json
 !config/plugins/*.example.json
 !config/plugins/*.schema.json
@@ -47,6 +53,11 @@ node_modules/
 *.egg
 .learnings
 
+# === 前端编译产物（部署或打镜像时由各自源码编译）===
+ui/public/admin/bundle/
+ui/public/player/bundle/
+plugins/*/assets/app.js
+
 # === 测试（保留 tests 目录下的 .py 文件）===
 tests/**
 !tests/*.py
@@ -74,3 +85,8 @@ Thumbs.db
 .DS_Store
 delta-force-plugin-main
 docs_local/
+
+# === 本地私有插件（仅保留在本地，不上传）===
+plugins/*_local/
+config/plugins/*_local/
+tests/test_*_local.py

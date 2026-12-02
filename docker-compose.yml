@@ -89,7 +89,7 @@ services:
       BOT_REDIS_SOCKET_TIMEOUT: "${BOT_REDIS_SOCKET_TIMEOUT:-5.0}"
       BOT_REDIS_HEALTH_CHECK_INTERVAL: "${BOT_REDIS_HEALTH_CHECK_INTERVAL:-30}"
       BOT_OOPZ_PROXY: "${BOT_OOPZ_PROXY:-direct}"
-      # 不设默认值：未配置时保留 config.py，显式空 WS 地址则恢复自动配对。
+      # 不设默认值：未配置时保留 config/settings.yaml，显式空 WS 地址则恢复自动配对。
       BOT_OOPZ_BASE_URL:
       BOT_OOPZ_WS_URL:
       BOT_DISABLE_AUTO_START_NETEASE: "${BOT_DISABLE_AUTO_START_NETEASE:-0}"
@@ -100,8 +100,8 @@ services:
       - "8080"
     shm_size: "1gb"
     volumes:
-      # runtime.py/private_key.py 经镜像内符号链接暴露为 /app/*.py；目录级
-      # 挂载允许管理后台在同一文件系统内原子 os.replace，而单文件 bind 不行。
+      # 直接挂载整个 config/ 目录（含 settings.yaml、private_key.pem 与插件配置），
+      # 允许管理后台和凭据更新在同一文件系统内执行原子 os.replace。
       - ./config:/app/config
       - ./data:/app/data
       - ./logs:/app/logs

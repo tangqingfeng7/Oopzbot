@@ -1,4 +1,23 @@
-FROM python:3.11-slim
+FROM node:22-slim AS ui-builder
+
+WORKDIR /build/ui
+
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci
+
+COPY ui/tsconfig.json ui/vite.admin.config.ts ui/vite.player.config.ts ./
+COPY ui/src ./src
+RUN npm run typecheck && npm run build
+
+# 插件各自维护自己的 client/ 前端源码，这里按约定自动发现并编译
+COPY plugins /build/plugins
+RUN for client_dir in /build/plugins/*/client; do \
+        [ -f "$client_dir/package.json" ] || continue; \
+        (cd "$client_dir" && npm ci && npm run typecheck && npm run build) || exit 1; \
+        rm -rf "$client_dir/node_modules"; \
+    done
+
+FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -37,26 +56,29 @@ ENV HOME=/home/bot \
     XDG_RUNTIME_DIR=/home/bot/.runtime
 
 COPY main.py /app/main.py
-COPY config.example.py /app/config.example.py
-COPY private_key.example.py /app/private_key.example.py
 COPY README.md /app/README.md
 COPY src /app/src
-COPY plugins /app/plugins
 COPY tools /app/tools
 COPY docs /app/docs
 COPY config /app/config
 COPY ui/public /app/ui/public
 
-# 管理后台、Web 播放器与屏幕共享均使用仓库内已编译的前端产物，生产镜像不安装 Node.js。
-RUN test -s /app/ui/public/admin/bundle/admin-app.js \
-    && test -s /app/ui/public/player/bundle/player-app.js \
-    && test -s /app/plugins/screen_share/assets/index.html \
-    && test -s /app/plugins/screen_share/assets/style.css \
-    && test -s /app/plugins/screen_share/assets/app.js
+# 只拷贝构建阶段产出的前端文件与插件目录，最终镜像里不装 Node.js
+COPY --from=ui-builder /build/plugins /app/plugins
+COPY --from=ui-builder /build/ui/public/admin/bundle /app/ui/public/admin/bundle
+COPY --from=ui-builder /build/ui/public/player/bundle /app/ui/public/player/bundle
 
-RUN ln -s /app/config/runtime.py /app/config.py \
-    && ln -s /app/config/private_key.py /app/private_key.py \
-    && mkdir -p /app/data /app/logs
+RUN test -s /app/ui/public/admin/bundle/admin-app.js \
+    && test -s /app/ui/public/admin/bundle/admin-app.css \
+    && test -s /app/ui/public/player/bundle/player-app.js \
+    && test -s /app/ui/public/player/bundle/player-app.css \
+    && for client_dir in /app/plugins/*/client; do \
+        [ -f "$client_dir/package.json" ] || continue; \
+        plugin_dir="$(dirname "$client_dir")"; \
+        test -s "$plugin_dir/assets/app.js" || exit 1; \
+    done
+
+RUN mkdir -p /app/data /app/logs
 COPY data/game_icons.json /app/data/game_icons.json
 RUN chown -R bot:bot /app/data /app/logs
 

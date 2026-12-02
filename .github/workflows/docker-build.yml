@@ -51,12 +51,25 @@ jobs:
             -e PYTHONPATH=/app/src \
             --entrypoint python oopzbot:test - <<'PY'
           import os
+          import shutil
           from pathlib import Path
           from playwright.sync_api import sync_playwright
           from oopz_sdk.transport.voice_browser import _DEFAULT_BROWSER_ARGS
 
           assert os.getuid() == 1000, os.getuid()
           assert os.getgid() == 1000, os.getgid()
+          assert shutil.which("node") is None, "runtime image should not include node"
+          assert shutil.which("npm") is None, "runtime image should not include npm"
+          for asset in (
+              "/app/ui/public/admin/bundle/admin-app.js",
+              "/app/ui/public/admin/bundle/admin-app.css",
+              "/app/ui/public/player/bundle/player-app.js",
+              "/app/ui/public/player/bundle/player-app.css",
+          ):
+              assert Path(asset).is_file() and Path(asset).stat().st_size > 0, asset
+          for client_pkg in Path("/app/plugins").glob("*/client/package.json"):
+              built = client_pkg.parent.parent / "assets" / "app.js"
+              assert built.is_file() and built.stat().st_size > 0, built
           assert os.environ["PLAYWRIGHT_BROWSERS_PATH"] == "/ms-playwright"
           assert Path.home() == Path("/home/bot"), Path.home()
           for variable in (
@@ -111,8 +124,7 @@ jobs:
           bind_root="$(mktemp -d)"
           trap 'rm -rf "$bind_root"' EXIT
           mkdir -p "$bind_root/config" "$bind_root/data" "$bind_root/logs"
-          cp config.example.py "$bind_root/config/runtime.py"
-          cp private_key.example.py "$bind_root/config/private_key.py"
+          cp config/settings.example.yaml "$bind_root/config/settings.yaml"
 
           docker run --rm -i \
             -e PYTHONPATH=/app/src \
@@ -124,17 +136,16 @@ jobs:
             --entrypoint python oopzbot:host-id - <<'PY'
           import os
           from pathlib import Path
-          from web.web_player_config import persist_admin_uids
+          import yaml
+          from interfaces.web.web_player_config import persist_admin_uids
 
           assert os.getuid() == int(os.environ["EXPECTED_UID"])
           assert os.getgid() == int(os.environ["EXPECTED_GID"])
-          assert Path("/app/config.py").is_symlink()
-          assert Path("/app/private_key.py").is_symlink()
-          assert Path("/app/config.py").resolve() == Path("/app/config/runtime.py")
           persist_admin_uids(["docker-ci"])
-          assert "docker-ci" in Path("/app/config.py").read_text(encoding="utf-8")
-          assert not Path("/app/config/runtime.py.tmp").exists()
-          Path("/app/private_key.py").write_text("updated-key", encoding="utf-8")
+          saved = yaml.safe_load(Path("/app/config/settings.yaml").read_text(encoding="utf-8"))
+          assert "docker-ci" in saved["admin_uids"]
+          assert not list(Path("/app/config").glob(".settings.yaml.*.tmp"))
+          Path("/app/config/private_key.pem").write_text("updated-key", encoding="utf-8")
           Path("/app/config/.write-test").write_text("config", encoding="utf-8")
           Path("/app/data/.write-test").write_text("data", encoding="utf-8")
           Path("/app/logs/.write-test").write_text("logs", encoding="utf-8")
@@ -143,7 +154,7 @@ jobs:
           test "$(cat "$bind_root/config/.write-test")" = config
           test "$(cat "$bind_root/data/.write-test")" = data
           test "$(cat "$bind_root/logs/.write-test")" = logs
-          grep -q docker-ci "$bind_root/config/runtime.py"
-          test "$(cat "$bind_root/config/private_key.py")" = updated-key
+          grep -q docker-ci "$bind_root/config/settings.yaml"
+          test "$(cat "$bind_root/config/private_key.pem")" = updated-key
           test "$(stat -c %u "$bind_root/data/.write-test")" = "$host_uid"
           test "$(stat -c %g "$bind_root/data/.write-test")" = "$host_gid"
