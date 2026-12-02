@@ -1,3 +1,4 @@
+from .base import normalize_plugin_name
 from .plugin_config import (
     PluginConfig,
     PluginConfigField,
@@ -12,7 +13,6 @@ from .plugin_config import (
     validate_min,
     validate_range,
 )
-from .plugin_name import normalize_plugin_name
 from .plugin_operation import PluginOperationCode, PluginOperationResult
 
 __all__ = [

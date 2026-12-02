@@ -220,8 +220,18 @@ __all__ = [
     "AreaWebCommand",
     "GlobalAction",
     "GlobalWebCommand",
+    "PlaybackSessionSnapshot",
     "WebCommand",
     "WebCommandDecodeError",
     "decode_web_command",
     "encode_web_command",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class PlaybackSessionSnapshot:
+    """在同一把播放锁内捕获的域、频道和 generation。"""
+
+    area: AreaId | None
+    channel: str | None
+    generation: int

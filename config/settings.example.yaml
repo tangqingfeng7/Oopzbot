@@ -1,0 +1,191 @@
+# Oopz Bot 主配置模板
+# 复制为 config/settings.yaml 后按需修改；插件配置放在 config/plugins/<插件名>/config.json
+
+# Oopz 账号与连接
+oopz:
+  # 填手机号和密码即可，启动后会自动登录并续期
+  login_phone: ""
+  login_password: ""
+
+  # 可选：默认域 / 文字频道 ID（留空会自动探测）
+  default_area: ""
+  default_channel: ""
+  # 代理：留空跟系统，direct 为直连，或填 http://127.0.0.1:7890 / socks5://127.0.0.1:7891
+  proxy: ""
+
+  voice_chat: true              # 读取语音频道自带的文字聊天
+  use_announcement_style: false # 发消息默认是否用公告卡片样式（可在域配置单独覆盖）
+
+  # 以下三项由账号密码登录自动写入，手动抓包填凭据时才需修改
+  device_id: ""
+  person_uid: ""
+  jwt_token: ""
+
+  # 协议与语音底参数，一般保持默认
+  base_url: "https://gateway.oopz.cn"
+  ws_url: ""                    # WebSocket 地址，留空按 base_url 自动匹配
+  app_version: "69514"
+  channel: "Web"
+  platform: "windows"
+  web: true
+  agora_app_id: "358eebceadb94c2a9fd91ecd7b341602" # 留空或设 BOT_DISABLE_VOICE=1 关闭语音
+  agora_init_timeout: 1800      # 语音浏览器初始化超时（秒）
+
+# 全局管理员 UID 列表（频道里发 /setup 可看自己的 UID；留空时所有管理命令关闭）
+admin_uids: []
+
+# 网页播放器与管理后台
+web_player:
+  url: ""                       # 对外访问地址，如 https://bot.example.com（留空自动探测本机 IP）
+  host: "0.0.0.0"
+  port: 8080
+  send_link_enabled: true       # 点歌时在频道附带播放器链接
+  token_ttl_seconds: 86400      # 播放器免密链接有效期（秒），0 表示不过期
+  cookie_max_age_seconds: 86400
+  cookie_secure: false          # 仅 HTTPS 下发 Cookie（纯 HTTP 保持 false）
+  link_idle_release_seconds: 1800 # 队列空且无人访问多久后失效旧链接（秒），0 表示不自动释放
+
+  # 管理后台（开启前先设好 admin_password；外网部署建议改 admin_path 防扫描）
+  admin_enabled: false
+  admin_path: "/admin"
+  admin_password: ""
+  admin_session_ttl_seconds: 43200
+  admin_cookie_secure: false
+  admin_login_max_failures: 5   # 输错密码锁定阈值，0 表示不锁定
+  admin_login_lock_seconds: 300
+  trusted_proxy_cidrs:          # 信任的反向代理网段（识别真实 IP 和 HTTPS）
+    - "127.0.0.1/32"
+    - "::1/128"
+
+# 网易云音乐（默认点歌源）
+netease:
+  base_url: "http://localhost:3000"
+  cookie: ""                    # 含 MUSIC_U，听 VIP 歌和喜欢歌单用；也可在后台扫码填
+  auto_start_path: "NeteaseCloudMusicApi" # 自动拉起的本地 API 目录；Docker 或手动启动时留空
+  audio_quality: "standard"     # standard / higher / exhigh / lossless / hires
+  audio_download_timeout: 120
+  audio_download_retries: 2
+
+# QQ 音乐（可选，默认关闭）
+qq_music:
+  enabled: false
+  base_url: "http://localhost:3300"
+  cookie: ""
+
+# B 站音乐（可选，默认关闭）
+bilibili_music:
+  enabled: false
+  cookie: ""
+
+# 音乐播放通用设置
+music:
+  auto_play_enabled: true       # 队列播完后自动推荐相似歌续播
+  default_volume: 50            # 默认音量（0~100）
+
+# Redis（存播放队列和会话；连不上会自动降级为内存队列）
+redis:
+  host: "127.0.0.1"             # Docker 里会被 BOT_REDIS_HOST 锁定为 redis
+  port: 6379
+  password: ""
+  db: 0
+  decode_responses: true
+  socket_connect_timeout: 3.0
+  socket_timeout: 5.0
+  health_check_interval: 30
+
+# Bot 头像旁“正在玩 / 正在听”动态
+playing_state:
+  enabled: true
+  sync_music: true              # 放歌时自动同步当前歌名
+  default_display: ""           # 空闲动态：留空不展示 / GAME / MUSIC
+  default_text: ""              # 空闲自定义文案
+  default_game_id: 0            # GAME 模式图标编号（0 为默认）
+  default_music_app: "网易云音乐"
+
+# 自动撤回（撤回 Bot 回复与触发指令的消息）
+auto_recall:
+  enabled: false
+  delay: 30                     # 发出后多少秒撤回
+  max_pending: 1000
+
+# 新人进退域通知与自动发身份组
+area_join_notify:
+  enabled: false
+  event_source: "operate_logs"  # 优先读管理日志，无权限时自动切成员快照比对
+  message_template: "欢迎 {name} 加入域～\n请阅读频道规则，祝你玩得开心！"
+  message_template_leave: "{name} 已退出域" # 留空则不发退域提醒
+  poll_interval_seconds: 2
+  auto_assign_role_id: ""       # 进域自动分配的身份组 ID
+  auto_assign_role_name: ""     # 没填 ID 时按身份组名称匹配
+  member_fetch_max: 5000        # 快照比对人数上限
+
+# 普通用户命令冷却防刷屏
+command_cooldown:
+  enabled: false
+  default_seconds: 3
+  exempt_admins: true           # 管理员免冷却
+
+# 多域独立配置（也可直接在管理后台“域管理”里配置）
+# 键为域 ID，可覆盖 name / default_channel / welcome_message / leave_message /
+# auto_assign_role_id / admin_uids / plugins_enabled / plugins_disabled /
+# use_announcement_style / plugin_settings
+area_configs: {}
+
+# 手动补充 UID / 频道 / 域名称映射（运行时会自动记录到 data/names.json）
+name_map:
+  users: {}
+  channels: {}
+  areas: {}
+
+# ── 以下为进阶配置，一般保持默认即可 ──
+
+# OneBot v11 协议兼容层（对接 NoneBot / AstrBot 等外部框架时才开启）
+onebot_v11:
+  enabled: false
+  host: "127.0.0.1"
+  port: 6700
+  access_token: ""
+  secret: ""
+  db_path: "data/onebot_v11.sqlite3"
+  enable_http: true
+  enable_ws: true
+  enable_http_post: false
+  http_post_urls: []
+  http_post_timeout: 0.0
+  enable_ws_reverse: false
+  ws_reverse_url: ""
+  ws_reverse_api_url: ""
+  ws_reverse_event_url: ""
+  ws_reverse_reconnect_interval: 3.0
+  send_connect_event: true
+  enable_area_scoped_group_ban: false
+  enable_set_group_kick_as_area_kick: false
+  enable_set_group_leave_as_area_leave: false
+
+# 代理快捷别名（使用 Clash / Fake-IP 时按需调整）
+proxy_alias:
+  host: "127.0.0.1"
+  http_port: 7890
+  socks_port: 7891
+  fake_ip_ranges:
+    - "198.18.0.0/15"
+    - "fdfe:dcba:9876::/64"
+  trusted_doh_url: "https://cloudflare-dns.com/dns-query"
+
+# 默认请求头（模拟浏览器用，一般无需修改）
+default_headers:
+  Accept: "*/*"
+  Accept-Encoding: "gzip, deflate, br, zstd"
+  Accept-Language: "zh-CN,zh;q=0.9"
+  Cache-Control: "no-cache"
+  Content-Type: "application/json;charset=utf-8"
+  Origin: "https://web.oopz.cn"
+  Pragma: "no-cache"
+  Priority: "u=1, i"
+  Sec-Ch-Ua: '"Chromium";v="140", "Not=A?Brand";v="24", "Google Chrome";v="140"'
+  Sec-Ch-Ua-Mobile: "?0"
+  Sec-Ch-Ua-Platform: '"Windows"'
+  Sec-Fetch-Dest: "empty"
+  Sec-Fetch-Mode: "cors"
+  Sec-Fetch-Site: "same-site"
+  User-Agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"

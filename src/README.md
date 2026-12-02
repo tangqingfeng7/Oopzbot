@@ -1,14 +1,19 @@
 # src 目录说明
 
-`src` 里优先按职责放文件：
+`src` 按职责分成四个目录，外层调用内层，避免循环依赖：
 
-- `app/`：应用启动、生命周期、运行时服务和插件加载。
-- `bot/`：Bot 消息入口和命令处理入口。
-- `core/`：日志、数据库、队列、代理和域配置等基础设施。
-- `domain/`：纯业务规则、插件契约和数据结构。
-- `music/`：音乐搜索、播放控制、平台适配和语音推流。
-- `oopz/`：OOPZ WebSocket、HTTP API、消息发送、上传、登录和名称解析。
-- `services/`：聊天、定时任务、入退通知等独立服务。
-- `web/`：Web 播放器与 Admin 后台的 FastAPI 路由与服务（前端源码与编译产物位于根目录 `ui/`）。
+- `domain/`：纯业务规则、数据结构和插件接口定义（`community/`、`playback/`、`plugins/`、`routing/`）
+- `application/`：启动组装和主要业务流程（`bootstrap.py`、`runtime.py`、`lifecycle/`、`services/`）
+- `infrastructure/`：具体对接外部服务和底层工具：
+  - `config/`：配置读写、域配置、路径、日志和常用常量。
+  - `storage/`：SQLite 持久连接、表结构升级和 OneBot 数据迁移。
+  - `redis/`：Redis 客户端、连不上时切内存兜底、音乐队列和键名定义。
+  - `http/`：统一异步 HTTP 客户端、代理设置和远端拉取安全检查。
+  - `runtime/`：Bot 运行状态、缓存、消息分发和插件加载管理。
+  - `oopz/`：OOPZ 连接、发消息、名称缓存、在玩状态和语音推流浏览器。
+  - `music/`：网易云/QQ/B站音乐平台接口、语音推流、播放引擎和点歌调度。
+- `interfaces/`：对外入口：
+  - `bot/`：接收和处理频道里的消息和命令。
+  - `web/`：Web 播放器和后台管理的 FastAPI 接口与页面（前端代码在根目录 `ui/`）。
 
-新增插件源码放在仓库根目录的 `plugins/`，插件配置放在 `config/plugins/`。
+新增插件代码放在仓库根目录的 `plugins/`，插件配置模板和说明文件放在 `config/plugins/`。

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
@@ -29,6 +30,7 @@ __all__ = [
     "PluginConfigSpec",
     "PluginConfigValidationError",
     "PluginDescriptor",
+    "PluginHelpTopic",
     "PluginMetadata",
     "parse_bool",
     "parse_float",
@@ -39,6 +41,20 @@ __all__ = [
     "validate_min",
     "validate_range",
 ]
+
+
+@dataclass(frozen=True)
+class PluginHelpTopic:
+    """插件自声明的帮助主题，由帮助系统动态合并展示。"""
+
+    key: str
+    title: str
+    description: str
+    aliases: tuple[str, ...]
+    lines: tuple[str, ...]
+    menu_label: str = ""
+    menu_blurb: str = ""
+    admin_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,6 +140,22 @@ class BotModule(ABC):
         """返回插件私有模块列表，用于卸载时清理缓存。"""
         return ()
 
+    @property
+    def help_topics(self) -> tuple[PluginHelpTopic, ...]:
+        """返回插件扩展的帮助主题，加载时自动纳入帮助菜单。"""
+        return ()
+
+    async def on_message_observed(
+        self,
+        channel: str,
+        area: str,
+        user: str,
+        text: str,
+        handler: Any,
+    ) -> None:
+        """非阻断消息旁路观察钩子（如消息统计），不影响命令路由。"""
+        return None
+
     async def handle_mention(
         self,
         text: str,
@@ -161,6 +193,7 @@ class BotModule(ABC):
 
     async def on_load(self, handler: Any, config: PluginConfig | None = None) -> None:
         """插件加载完成后调用。"""
+        return None
 
     async def on_config_reload(self, handler: Any, config: PluginConfig) -> None:
         """配置热重载时调用。默认行为等同于 on_load，子类可覆盖以实现更精细的重载。"""
@@ -168,7 +201,18 @@ class BotModule(ABC):
 
     async def on_unload(self) -> None:
         """插件卸载前调用。"""
+        return None
 
     async def on_disable(self) -> None:
         """手动卸载前清理业务状态，失败时保留已加载的插件。"""
         return None
+
+
+PLUGIN_NAME_PATTERN = re.compile(r"[A-Za-z0-9_]+")
+
+
+def normalize_plugin_name(raw_name: str) -> str | None:
+    name = (raw_name or "").strip()
+    if not PLUGIN_NAME_PATTERN.fullmatch(name):
+        return None
+    return name

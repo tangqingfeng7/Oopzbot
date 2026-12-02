@@ -1,12 +1,12 @@
 """播放领域类型。"""
 
-from .session import PlaybackSessionSnapshot
 from .web_command import (
     AreaAction,
     AreaId,
     AreaWebCommand,
     GlobalAction,
     GlobalWebCommand,
+    PlaybackSessionSnapshot,
     WebCommand,
     WebCommandDecodeError,
     decode_web_command,

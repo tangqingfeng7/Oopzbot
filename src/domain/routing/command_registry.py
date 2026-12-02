@@ -121,3 +121,15 @@ def admin_only_help_topics() -> frozenset[str]:
             continue
         by_topic[spec.help_topic] = by_topic.get(spec.help_topic, False) or spec.admin
     return frozenset(topic for topic, has_admin in by_topic.items() if has_admin)
+
+
+ADMIN_ONLY_COMMANDS = admin_slash_commands()
+ADMIN_ONLY_MENTION_PREFIXES = admin_mention_prefixes()
+
+
+def is_public_mention_text(text: str) -> bool:
+    return not any(text.startswith(prefix) for prefix in ADMIN_ONLY_MENTION_PREFIXES)
+
+
+def is_public_slash_command(command: str) -> bool:
+    return command.lower() not in ADMIN_ONLY_COMMANDS

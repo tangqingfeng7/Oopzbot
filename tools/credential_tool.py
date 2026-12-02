@@ -622,8 +622,8 @@ def display_results(credentials):
 
 
 def save_config(credentials):
-    """将捕获的凭据写入 config.py 和 private_key.py"""
-    from oopz.credentials import save_credentials
+    """将捕获的凭据写入 config/settings.yaml 和 config/private_key.pem"""
+    from infrastructure.oopz.credentials import save_credentials
 
     saved = save_credentials(credentials, require_private_key=False)
     pem = credentials.get("private_key_pem")
@@ -668,7 +668,7 @@ def main():
         save_config(credentials)
     else:
         print("  是否保存到配置文件?")
-        print("  将更新: config.py (UID/设备ID/Token) + private_key.py (RSA 私钥)")
+        print("  将更新: config/settings.yaml (UID/设备ID/Token) + config/private_key.pem (RSA 私钥)")
         choice = input("\n  输入 y 确认保存，其他键跳过: ").strip().lower()
         if choice == "y":
             save_config(credentials)
