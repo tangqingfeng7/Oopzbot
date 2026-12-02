@@ -9,8 +9,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from web.web_player_config import trusted_proxy_cidrs
-from web.web_rate_limit import DEFAULT_LIMITER, RateLimiter, client_ip
+from interfaces.web.web_player_config import trusted_proxy_cidrs
+from interfaces.web.web_rate_limit import DEFAULT_LIMITER, RateLimiter, client_ip
 
 from .labels import presenter_label
 from .messages import recall_viewer_link, sent_message_reference
@@ -93,7 +93,7 @@ def _api_handler(handle, *, heartbeat=False, creates_share=False):
 def _secure_cookie(request: Request) -> bool:
     if request.url.scheme == "https":
         return True
-    from web.web_player_config import display_web_base_url
+    from interfaces.web.web_player_config import display_web_base_url
     return display_web_base_url().lower().startswith("https://")
 
 
@@ -169,10 +169,10 @@ async def presenter_ready(request: Request):
         session = result["session"]
         viewer_url = ""
         if result["first_ready"]:
-            from web.web_player import get_sender
-            from web.web_player_config import display_web_base_url
+            from interfaces.web.runtime import current_runtime
+            from interfaces.web.web_player_config import display_web_base_url
 
-            sender = get_sender()
+            sender = current_runtime().sender
             if sender is None:
                 await service.stop(session, reason="sender_unavailable")
                 raise ScreenShareError("Bot 消息服务尚未就绪", code="sender_unavailable", status_code=503)
@@ -254,8 +254,9 @@ async def presenter_renew(request: Request):
 async def announce_ended(session: dict) -> None:
     if session.get("status") != "active":
         return
-    from web.web_player import get_sender
-    sender = get_sender()
+    from interfaces.web.runtime import current_runtime
+
+    sender = current_runtime().sender
     if sender is None:
         return
     try:

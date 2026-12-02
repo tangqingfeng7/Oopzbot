@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from core.logger_config import get_logger
+from infrastructure.config.logger import get_logger
 from plugins._shared.background import IntervalWorker
 
 from .api import SteamPriceApiClient

@@ -4,8 +4,8 @@ import re
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from oopz.name_resolver import get_resolver
-from web.admin.shared._pages import render_admin_page
+from infrastructure.oopz.name_resolver import get_resolver
+from interfaces.web.admin.shared._pages import render_admin_page
 
 from .service import ScreenShareError, get_screen_share_service
 from .web import announce_ended
@@ -14,14 +14,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 _PAGE = {
-    "page_title": "屏幕共享",
+    "page_title": "屏幕共享 · Oopz",
     "page_id": "screen-share",
-    "brand_title": "屏幕共享",
-    "brand_copy": "集中查看活动共享、频道归属和临时观看链接。",
-    "topbar_actions": [{"action": "refresh-screen-shares", "label": "刷新共享"}],
-    "login_title": "登录屏幕共享管理",
-    "login_copy": "登录后查看当前活动共享与观看链接。",
-    "login_button": "进入屏幕共享",
 }
 
 

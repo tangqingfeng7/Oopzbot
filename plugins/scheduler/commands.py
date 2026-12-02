@@ -5,10 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from core.constants import Msg
-from core.database import ReminderDB, ScheduledMessageDB
+from infrastructure.config.constants import Msg
 
 from .service import ReminderService
+from .store import ReminderDB, ScheduledMessageDB
 
 REMIND_USAGE = "用法:\n/remind 30分钟后 提醒内容\n/remind list  查看我的提醒\n/remind del <ID>  删除提醒"
 SCHEDULE_USAGE = "用法: /schedule list | add | del | on | off"

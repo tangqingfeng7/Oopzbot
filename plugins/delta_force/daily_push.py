@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from core.logger_config import get_logger
+from infrastructure.config.logger import get_logger
 from plugins._shared.background import IntervalWorker
 
 from .formatters import format_daily_keyword_text

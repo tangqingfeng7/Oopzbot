@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 import aiosqlite
 
-from core.database import DB_PATH, cn_now
+from infrastructure.storage.database import cn_now, db_connection
 
 
 class SteamPriceStore:
@@ -15,18 +15,8 @@ class SteamPriceStore:
 
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
-        connection = await aiosqlite.connect(DB_PATH, timeout=5)
-        connection.row_factory = aiosqlite.Row
-        await connection.execute("PRAGMA journal_mode=WAL")
-        await connection.execute("PRAGMA busy_timeout=5000")
-        await connection.execute("PRAGMA synchronous=NORMAL")
-        try:
+        async with db_connection() as connection:
             yield connection
-        except BaseException:
-            await connection.rollback()
-            raise
-        finally:
-            await connection.close()
 
     async def setup(self) -> None:
         async with self._connect() as connection:

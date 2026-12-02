@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from core.constants import Msg
 from domain.plugins.base import (
     BotModule,
     PluginCommandCapabilities,
@@ -10,6 +9,7 @@ from domain.plugins.base import (
     PluginConfigSpec,
     PluginMetadata,
 )
+from infrastructure.config.constants import Msg
 from plugins._shared.command_mixin import PluginCommandMixin
 
 if TYPE_CHECKING:

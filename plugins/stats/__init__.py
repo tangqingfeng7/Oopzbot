@@ -4,13 +4,15 @@ from collections.abc import Callable
 
 from fastapi import APIRouter
 
-from core.database import MessageStatsDB, SongCache
 from domain.plugins.base import BotModule, PluginCommandCapabilities, PluginMetadata
-from oopz.name_resolver import get_resolver
+from domain.plugins.plugin_config import PluginConfigField, PluginConfigSpec, parse_bool
+from infrastructure.oopz.name_resolver import get_resolver
+from infrastructure.storage.database import SongCache, cn_today
+from interfaces.web.plugin_routes import AdminNavItem
 from plugins._shared.command_mixin import PluginCommandMixin
-from web.plugin_routes import AdminNavItem
 
 from . import admin
+from .store import MessageStatsDB, init_stats_tables
 
 # 「播放排行」「播放历史」会先被音乐的「播放<歌名>」接走，因此不作为 mention 别名。
 _COMMANDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -80,7 +82,9 @@ class StatsPlugin(PluginCommandMixin, BotModule):
     command_log_name = "Stats"
 
     def __init__(self):
+        self._enabled: bool = True
         self._unregister_web: Callable[[], None] | None = None
+        self._unregister_capability: Callable[[], None] | None = None
 
     @property
     def metadata(self) -> PluginMetadata:
@@ -94,8 +98,23 @@ class StatsPlugin(PluginCommandMixin, BotModule):
         )
 
     @property
+    def config_spec(self) -> PluginConfigSpec:
+        return PluginConfigSpec((
+            PluginConfigField(
+                "enabled",
+                default=True,
+                cast=parse_bool,
+                description="启用消息活跃统计（记录频道消息量与用户活跃排行）",
+            ),
+        ))
+
+    @property
     def private_modules(self) -> tuple[str, ...]:
-        return (f"{__name__}.admin",)
+        return (f"{__name__}.admin", f"{__name__}.store")
+
+    async def on_message_observed(self, channel, area, user, text, handler) -> None:
+        if self._enabled:
+            await MessageStatsDB.increment(cn_today(), channel, area, user)
 
     async def handle_mention(self, text, channel, area, user, handler) -> bool:
         command = _MENTIONS.get(text.strip())
@@ -116,16 +135,29 @@ class StatsPlugin(PluginCommandMixin, BotModule):
         await self._send(handler, text, channel, area)
 
     async def on_load(self, handler, config=None) -> None:
-        if self._unregister_web is not None:
-            return
-        router = APIRouter()
-        router.include_router(admin.router)
-        self._unregister_web = handler.register_web(
-            router,
-            admin_nav=AdminNavItem("activity", "/admin/activity", "活跃"),
-        )
+        self._enabled = bool((config or {}).get("enabled", True))
+        await init_stats_tables()
+        if self._unregister_capability is None:
+            self._unregister_capability = handler.register_capability(
+                "message_stats",
+                MessageStatsDB,
+            )
+        if self._unregister_web is None:
+            router = APIRouter()
+            router.include_router(admin.router)
+            self._unregister_web = handler.register_web(
+                router,
+                admin_nav=AdminNavItem("activity", "/admin/activity", "活跃"),
+            )
+
+    async def on_config_reload(self, handler, config) -> None:
+        self._enabled = bool((config or {}).get("enabled", True))
 
     async def on_unload(self) -> None:
         if self._unregister_web is not None:
             self._unregister_web()
             self._unregister_web = None
+        if self._unregister_capability is not None:
+            self._unregister_capability()
+            self._unregister_capability = None
+        await MessageStatsDB.stop(timeout=3.0)

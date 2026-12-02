@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol, cast
 
-from core.logger_config import get_logger
 from domain.plugins.base import PluginCommandCapabilities
+from infrastructure.config.logger import get_logger
 
 
 class _CommandCapabilitiesProvider(Protocol):

@@ -7,7 +7,7 @@ import re
 from collections.abc import Awaitable
 from typing import Any
 
-from core.logger_config import get_logger
+from infrastructure.config.logger import get_logger
 from plugins._shared.http_client import JsonHttpClient
 
 logger = get_logger("SteamPriceApi")

@@ -6,20 +6,21 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
-from core.area_config import get_area_registry
-from core.queue_manager import get_redis_client, is_degraded
-from core.redis_protocol import (
+from infrastructure.config.area_config import get_area_registry
+from infrastructure.redis.client import get_redis_client, is_degraded
+from infrastructure.redis.protocol import (
     RedisDataStore,
     RedisScriptExecutor,
     redis_int,
     redis_json_object,
     redis_optional_text,
 )
+from infrastructure.runtime.plugin_runtime.loader import load_plugin_config
 
 from .agora_token import build_rtc_token
 
@@ -166,29 +167,52 @@ def _session_key(session_id: str) -> str:
     return f"{_PREFIX}:session:{session_id}"
 
 
+DEFAULT_SCREEN_SHARE_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "agora_app_id": "",
+    "agora_app_certificate": "",
+    "presenter_link_ttl_seconds": 600,
+    "session_max_seconds": 14400,
+    "rtc_token_ttl_seconds": 3600,
+    "default_quality": "1080p",
+}
+_runtime_config: dict[str, Any] | None = None
+
+
+def apply_screen_share_config(config: Mapping[str, Any] | None) -> None:
+    """应用来自插件运行时的屏幕共享配置；传 None 时恢复按需从磁盘读取。"""
+    global _runtime_config
+    if config is None:
+        _runtime_config = None
+        return
+    merged = dict(DEFAULT_SCREEN_SHARE_CONFIG)
+    merged.update(dict(config))
+    _runtime_config = merged
+
+
 def _config() -> dict[str, Any]:
-    try:
-        # 使用配置后台持有的运行时字典，保存后无需重启即可生效。
-        from web.web_player_config import SCREEN_SHARE_CONFIG
-        raw = SCREEN_SHARE_CONFIG
-    except Exception:
-        try:
-            import config as runtime_config
-            raw = getattr(runtime_config, "SCREEN_SHARE_CONFIG", None)
-        except Exception:
-            raw = None
-    defaults = {
-        "enabled": False,
-        "agora_app_id": "",
-        "agora_app_certificate": "",
-        "presenter_link_ttl_seconds": 600,
-        "session_max_seconds": 14400,
-        "rtc_token_ttl_seconds": 3600,
-        "default_quality": "1080p",
-    }
-    if isinstance(raw, dict):
-        defaults.update(raw)
+    defaults = dict(DEFAULT_SCREEN_SHARE_CONFIG)
+    if _runtime_config is not None:
+        defaults.update(_runtime_config)
+        return defaults
+    loaded = load_plugin_config("screen_share")
+    if loaded:
+        defaults.update(loaded.to_dict())
     return defaults
+
+
+def _parse_role_ids(raw: object) -> set[int]:
+    if not isinstance(raw, (list, tuple, set)):
+        return set()
+    values: set[int] = set()
+    for item in raw:
+        try:
+            role_id = int(item)
+        except (TypeError, ValueError):
+            continue
+        if role_id > 0:
+            values.add(role_id)
+    return values
 
 
 class ScreenShareService:
@@ -199,6 +223,9 @@ class ScreenShareService:
         self._creation_idle = asyncio.Event()
         self._creation_idle.set()
         self.accepting = True
+
+    def apply_config(self, config: Mapping[str, Any] | None) -> None:
+        apply_screen_share_config(config)
 
     @asynccontextmanager
     async def creation(self) -> AsyncIterator[None]:
@@ -284,7 +311,9 @@ class ScreenShareService:
             if joined.area_id == str(area) and secrets.compare_digest(joined.owner, str(user)):
                 return True
 
-        allowed = set(get_area_registry().get(area).screen_share_role_ids)
+        area_cfg = get_area_registry().get(area)
+        raw_roles = area_cfg.get_plugin_setting("screen_share", "role_ids", ())
+        allowed = _parse_role_ids(raw_roles)
         if not allowed:
             return False
         try:
@@ -350,7 +379,7 @@ class ScreenShareService:
         if result_text != "OK":
             raise ScreenShareError("创建屏幕共享会话失败", status_code=500)
 
-        from web.web_player_config import display_web_base_url
+        from interfaces.web.web_player_config import display_web_base_url
         base = display_web_base_url().rstrip("/")
         return ShareLinks(
             session_id=session_id,
@@ -628,7 +657,7 @@ class ScreenShareService:
                     session_id,
                     ex=ttl,
                 )
-                from web.web_player_config import display_web_base_url
+                from interfaces.web.web_player_config import display_web_base_url
 
                 shares.append({
                     "id": str(session["id"]),

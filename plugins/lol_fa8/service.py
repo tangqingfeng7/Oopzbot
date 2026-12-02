@@ -12,9 +12,9 @@ from http.cookies import SimpleCookie
 
 from yarl import URL
 
-from core.async_http import ManagedHttpClient
-from core.constants import USER_AGENT, Msg
-from core.logger_config import get_logger
+from infrastructure.config.constants import USER_AGENT, Msg
+from infrastructure.config.logger import get_logger
+from infrastructure.http.async_client import ManagedHttpClient
 
 logger = get_logger("FA8")
 

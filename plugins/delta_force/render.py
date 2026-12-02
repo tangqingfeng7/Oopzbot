@@ -8,7 +8,7 @@ from pathlib import Path
 from string import Template
 from urllib.parse import urlsplit
 
-from core.logger_config import get_logger
+from infrastructure.config.logger import get_logger
 from plugins._shared.browser import HeadlessBrowser
 
 from .assets import TEMPLATES_DIR

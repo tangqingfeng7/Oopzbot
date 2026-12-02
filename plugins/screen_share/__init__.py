@@ -1,13 +1,26 @@
 """网页屏幕共享插件。"""
 
 from collections.abc import Callable
+from typing import Any
 
 from fastapi import APIRouter
 
-from domain.plugins.base import BotModule, PluginCommandCapabilities, PluginMetadata
+from domain.plugins.base import (
+    BotModule,
+    PluginCommandCapabilities,
+    PluginHelpTopic,
+    PluginMetadata,
+)
+from domain.plugins.plugin_config import (
+    PluginConfigField,
+    PluginConfigSpec,
+    parse_bool,
+    parse_int,
+    validate_range,
+)
+from interfaces.web.plugin_routes import AdminNavItem
 from plugins._shared.background import IntervalWorker
 from plugins._shared.command_mixin import PluginCommandMixin
-from web.plugin_routes import AdminNavItem
 
 from . import admin, web
 from .commands import ScreenShareCommandService
@@ -16,6 +29,21 @@ from .service import ScreenShareError, ScreenShareService, get_screen_share_serv
 _START = ("屏幕共享", "共享屏幕")
 _STOP = ("停止屏幕共享", "结束屏幕共享")
 _COMMANDS = _START + _STOP
+
+
+def _parse_trimmed_str(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def _parse_quality(value: Any) -> str:
+    return str(value or "1080p").strip().lower()
+
+
+def _validate_max_len(limit: int) -> Callable[[Any], bool]:
+    def _check(value: Any) -> bool:
+        return isinstance(value, str) and len(value) <= limit
+
+    return _check
 
 
 class ScreenShareWatchdog(IntervalWorker):
@@ -56,6 +84,84 @@ class ScreenSharePlugin(PluginCommandMixin, BotModule):
         return PluginCommandCapabilities(mention_prefixes=_COMMANDS)
 
     @property
+    def config_spec(self) -> PluginConfigSpec:
+        return PluginConfigSpec((
+            PluginConfigField(
+                "enabled",
+                default=False,
+                cast=parse_bool,
+                description="启用网页屏幕共享",
+            ),
+            PluginConfigField(
+                "agora_app_id",
+                default="",
+                cast=_parse_trimmed_str,
+                validator=_validate_max_len(32),
+                description="声网 App ID（32 位十六进制）",
+                constraint="32 位十六进制字符串",
+            ),
+            PluginConfigField(
+                "agora_app_certificate",
+                default="",
+                cast=_parse_trimmed_str,
+                validator=_validate_max_len(32),
+                description="声网 App Certificate（32 位十六进制）",
+                constraint="32 位十六进制字符串",
+            ),
+            PluginConfigField(
+                "presenter_link_ttl_seconds",
+                default=600,
+                cast=parse_int,
+                validator=validate_range(60, 3600),
+                description="发起链接有效期（秒）",
+                constraint="60 - 3600",
+            ),
+            PluginConfigField(
+                "session_max_seconds",
+                default=14400,
+                cast=parse_int,
+                validator=validate_range(300, 86400),
+                description="最长共享时长（秒）",
+                constraint="300 - 86400",
+            ),
+            PluginConfigField(
+                "rtc_token_ttl_seconds",
+                default=3600,
+                cast=parse_int,
+                validator=validate_range(300, 86400),
+                description="RTC Token 有效期（秒）",
+                constraint="300 - 86400",
+            ),
+            PluginConfigField(
+                "default_quality",
+                default="1080p",
+                cast=_parse_quality,
+                choices=("2k", "1080p", "720p"),
+                description="默认画质",
+                constraint="2k | 1080p | 720p",
+            ),
+        ))
+
+    @property
+    def help_topics(self) -> tuple[PluginHelpTopic, ...]:
+        return (
+            PluginHelpTopic(
+                key="screen_share",
+                title="屏幕共享",
+                description="通过临时网页链接发起和观看屏幕共享。",
+                aliases=("屏幕共享", "共享屏幕", "投屏"),
+                menu_label="共享",
+                menu_blurb="网页屏幕共享",
+                lines=(
+                    "@bot 屏幕共享  私信获取单次发起链接",
+                    "@bot 停止屏幕共享  停止当前频道共享",
+                    "发起权限由后台域配置中的身份组控制",
+                    "推流成功后 Bot 会在原频道发送观看链接",
+                ),
+            ),
+        )
+
+    @property
     def private_modules(self) -> tuple[str, ...]:
         return tuple(
             f"{__name__}.{name}"
@@ -76,6 +182,7 @@ class ScreenSharePlugin(PluginCommandMixin, BotModule):
             await commands.stop(channel, area, user)
 
     async def on_load(self, handler, config=None) -> None:
+        self._service.apply_config(config)
         if self._unregister_web is not None:
             return
         router = APIRouter()
@@ -87,6 +194,9 @@ class ScreenSharePlugin(PluginCommandMixin, BotModule):
         )
         self._watchdog._start_task()
 
+    async def on_config_reload(self, handler, config) -> None:
+        self._service.apply_config(config)
+
     async def on_disable(self) -> None:
         await self._service.disable(web.announce_ended)
 
@@ -95,3 +205,4 @@ class ScreenSharePlugin(PluginCommandMixin, BotModule):
             self._unregister_web()
             self._unregister_web = None
         await self._watchdog.stop()
+        self._service.apply_config(None)

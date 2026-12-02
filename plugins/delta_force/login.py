@@ -6,8 +6,8 @@ import contextlib
 import time
 from pathlib import Path
 
-from core.logger_config import get_logger
-from oopz.remote_fetch import RemoteFetchError, SafeRemoteFetcher
+from infrastructure.config.logger import get_logger
+from infrastructure.http.remote_fetch import RemoteFetchError, SafeRemoteFetcher
 
 logger = get_logger("DeltaForceLogin")
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import re
 
-from core.logger_config import get_logger
 from domain.plugins.base import (
     BotModule,
     PluginCommandCapabilities,
@@ -18,6 +17,7 @@ from domain.plugins.base import (
     validate_min,
     validate_range,
 )
+from infrastructure.config.logger import get_logger
 from plugins._shared.command_mixin import PluginCommandMixin
 
 from .api import DeltaForceApiClient, describe_common_failure

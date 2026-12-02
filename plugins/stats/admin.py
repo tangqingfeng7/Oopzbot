@@ -1,22 +1,17 @@
 from fastapi import APIRouter, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from core.database import MessageStatsDB
-from core.logger_config import get_logger
-from oopz.name_resolver import get_resolver
-from web.admin.shared._pages import render_admin_page
+from infrastructure.config.logger import get_logger
+from infrastructure.oopz.name_resolver import get_resolver
+from interfaces.web.admin.shared._pages import render_admin_page
+
+from .store import MessageStatsDB
 
 router = APIRouter()
 logger = get_logger("StatsAdmin")
 _PAGE = {
-    "page_title": "活跃统计",
+    "page_title": "活跃统计 · Oopz",
     "page_id": "activity",
-    "brand_title": "活跃统计",
-    "brand_copy": "频道消息趋势与用户活跃排行一览。",
-    "topbar_actions": [{"action": "refresh-activity", "label": "刷新统计"}],
-    "login_title": "登录活跃统计",
-    "login_copy": "登录后查看消息趋势与活跃排行。",
-    "login_button": "进入活跃统计",
 }
 
 

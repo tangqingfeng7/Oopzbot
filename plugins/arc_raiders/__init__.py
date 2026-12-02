@@ -11,8 +11,6 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
-from core.async_http import ManagedHttpClient
-from core.logger_config import get_logger
 from domain.plugins.base import (
     BotModule,
     PluginCommandCapabilities,
@@ -23,6 +21,8 @@ from domain.plugins.base import (
     parse_int,
     validate_min,
 )
+from infrastructure.config.logger import get_logger
+from infrastructure.http.async_client import ManagedHttpClient
 from plugins._shared.browser import HeadlessBrowser
 from plugins._shared.command_mixin import PluginCommandMixin
 
@@ -427,7 +427,7 @@ class ArcRaidersPlugin(PluginCommandMixin, BotModule):
             n3 = self._normalize(item_id)
 
             score = -1
-            if q == n1 or q == n2 or q == n3:
+            if q in (n1, n2, n3):
                 score = 100
             elif q and (q in n1 or q in n2):
                 score = 80

@@ -4,7 +4,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from oopz.name_resolver import get_resolver
+from infrastructure.oopz.name_resolver import get_resolver
 
 logger = logging.getLogger(__name__)
 

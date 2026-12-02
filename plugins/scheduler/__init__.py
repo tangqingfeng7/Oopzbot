@@ -11,12 +11,13 @@ from domain.plugins.plugin_config import (
     parse_int,
     validate_range,
 )
+from interfaces.web.plugin_routes import AdminNavItem
 from plugins._shared.command_mixin import PluginCommandMixin
-from web.plugin_routes import AdminNavItem
 
 from . import admin
 from .commands import REMIND_USAGE, SchedulerCommands
 from .service import ReminderService, ScheduledMessageService
+from .store import init_scheduler_tables
 
 _REMIND_LIST = ("我的提醒", "提醒列表")
 _SCHEDULE_LIST = ("定时消息列表", "定时消息")
@@ -81,7 +82,7 @@ class SchedulerPlugin(PluginCommandMixin, BotModule):
 
     @property
     def private_modules(self) -> tuple[str, ...]:
-        return tuple(f"{__name__}.{name}" for name in ("admin", "commands", "service", "templates"))
+        return tuple(f"{__name__}.{name}" for name in ("admin", "commands", "service", "store", "templates"))
 
     async def handle_mention(self, text, channel, area, user, handler) -> bool:
         stripped = text.strip()
@@ -129,6 +130,7 @@ class SchedulerPlugin(PluginCommandMixin, BotModule):
 
     async def on_load(self, handler, config=None) -> None:
         await self._stop_workers()
+        await init_scheduler_tables()
         config = config or {}
         self._scheduled = ScheduledMessageService(
             handler.sender,

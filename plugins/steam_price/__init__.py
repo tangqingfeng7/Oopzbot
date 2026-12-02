@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from core.logger_config import get_logger
 from domain.plugins.base import (
     BotModule,
     PluginCommandCapabilities,
@@ -13,6 +12,7 @@ from domain.plugins.base import (
     validate_min,
     validate_range,
 )
+from infrastructure.config.logger import get_logger
 from plugins._shared.command_mixin import PluginCommandMixin
 
 from .api import SteamPriceApiClient
@@ -133,9 +133,8 @@ def _format_game_detail(detail: dict) -> str:
             low_line += f"  [{lowest_date[:10]}]"
         lines.append(low_line)
 
-    if current is not None and h_price is not None and h_price > 0:
-        if current <= h_price:
-            lines.append("** 当前价格已达史低! **")
+    if current is not None and h_price is not None and h_price > 0 and current <= h_price:
+        lines.append("** 当前价格已达史低! **")
 
     link_parts = []
     if appid:

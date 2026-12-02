@@ -4,8 +4,6 @@ import sys
 import time
 from pathlib import Path
 
-from core.constants import Msg
-from core.logger_config import get_logger
 from domain.plugins.base import (
     BotModule,
     PluginCommandCapabilities,
@@ -13,6 +11,8 @@ from domain.plugins.base import (
     PluginConfigSpec,
     PluginMetadata,
 )
+from infrastructure.config.constants import Msg
+from infrastructure.config.logger import get_logger
 from plugins._shared.command_mixin import PluginCommandMixin
 
 logger = get_logger("LolFa8Plugin")

@@ -11,9 +11,9 @@ from typing import Any
 
 import aiohttp
 
-from core.async_http import ManagedHttpClient
-from core.constants import USER_AGENT
-from core.logger_config import get_logger
+from infrastructure.config.constants import USER_AGENT
+from infrastructure.config.logger import get_logger
+from infrastructure.http.async_client import ManagedHttpClient
 
 
 class JsonHttpClient:

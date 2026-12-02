@@ -10,14 +10,11 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from core.constants import build_mention
-from core.database import (
-    CN_TZ,
-    ReminderDB,
-    ScheduledMessageDB,
-    cn_now,
-)
+from infrastructure.config.constants import build_mention
+from infrastructure.storage.database import CN_TZ, cn_now
 from plugins._shared.background import IntervalWorker
+
+from .store import ReminderDB, ScheduledMessageDB
 
 # 相对时间（N分钟/小时/天后）的量级上限，避免超大数值让 timedelta 抛 OverflowError。
 # 取 ~400 天，远超 ReminderService 的 max_delay_hours，故超限值会落到

@@ -1,22 +1,16 @@
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from core.database import ReminderDB, ScheduledMessageDB
-from web.admin.shared import read_json_body
-from web.admin.shared._pages import render_admin_page
+from interfaces.web.admin.shared import read_json_body
+from interfaces.web.admin.shared._pages import render_admin_page
 
+from .store import ReminderDB, ScheduledMessageDB
 from .templates import get_scheduled_template, list_scheduled_templates
 
 router = APIRouter()
 _PAGE = {
-    "page_title": "定时任务",
+    "page_title": "定时任务 · Oopz",
     "page_id": "scheduler",
-    "brand_title": "定时任务",
-    "brand_copy": "管理定时消息与用户提醒。",
-    "topbar_actions": [{"action": "refresh-scheduler", "label": "刷新列表"}],
-    "login_title": "登录定时任务",
-    "login_copy": "登录后管理定时消息与查看提醒。",
-    "login_button": "进入定时任务",
 }
 
 

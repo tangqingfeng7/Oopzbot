@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-from core.logger_config import get_logger
+from infrastructure.config.logger import get_logger
 
 
 class IntervalWorker:

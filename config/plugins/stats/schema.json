@@ -1,0 +1,13 @@
+{
+  "plugin_name": "stats",
+  "fields": [
+    {
+      "name": "enabled",
+      "type": "boolean",
+      "required": false,
+      "description": "启用消息活跃统计（记录频道消息量与用户活跃排行）",
+      "default": true,
+      "example": true
+    }
+  ]
+}

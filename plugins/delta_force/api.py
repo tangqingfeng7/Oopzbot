@@ -5,8 +5,8 @@ from typing import Any
 
 import aiohttp
 
-from core.async_http import ManagedHttpClient
-from core.logger_config import get_logger
+from infrastructure.config.logger import get_logger
+from infrastructure.http.async_client import ManagedHttpClient
 
 logger = get_logger("DeltaForceApi")
 

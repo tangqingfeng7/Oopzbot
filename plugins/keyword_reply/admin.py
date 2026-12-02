@@ -3,20 +3,11 @@ from collections.abc import Callable
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from web.admin.shared._pages import render_admin_page
+from interfaces.web.admin.shared._pages import render_admin_page
 
 _PAGE = {
-    "page_title": "关键词回复",
+    "page_title": "关键词回复 · Oopz",
     "page_id": "keyword-reply",
-    "brand_title": "关键词回复",
-    "brand_copy": "普通聊天消息命中关键词时自动回复。",
-    "topbar_actions": [
-        {"action": "refresh-keywords", "label": "刷新"},
-        {"action": "save-keywords", "label": "保存并生效", "variant": "primary"},
-    ],
-    "login_title": "登录关键词回复",
-    "login_copy": "登录后编辑关键词自动回复。",
-    "login_button": "进入关键词回复",
 }
 
 

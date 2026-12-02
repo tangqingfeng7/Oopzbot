@@ -11,9 +11,9 @@ from string import Template
 
 import aiohttp
 
-from core.async_http import ManagedHttpClient
-from core.logger_config import get_logger
-from core.paths import PROJECT_ROOT_PATH
+from infrastructure.config.logger import get_logger
+from infrastructure.config.paths import PROJECT_ROOT_PATH
+from infrastructure.http.async_client import ManagedHttpClient
 from plugins._shared.browser import HeadlessBrowser
 
 from .service import CHAMPION_EN_TO_CN, _champion_cn, _format_date, _outcome, _won, now_cst

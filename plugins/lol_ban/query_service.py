@@ -1,8 +1,8 @@
 import asyncio
 
-from core.async_http import ManagedHttpClient
-from core.constants import Msg
-from core.logger_config import get_logger
+from infrastructure.config.constants import Msg
+from infrastructure.config.logger import get_logger
+from infrastructure.http.async_client import ManagedHttpClient
 
 logger = get_logger("LolQuery")
 

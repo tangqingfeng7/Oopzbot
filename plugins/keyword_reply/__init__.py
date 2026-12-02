@@ -5,7 +5,7 @@ from typing import Any
 
 from domain.plugins.base import BotModule, PluginMetadata
 from domain.plugins.plugin_config import PluginConfigField, PluginConfigSpec
-from web.plugin_routes import AdminNavItem
+from interfaces.web.plugin_routes import AdminNavItem
 
 from . import admin
 
