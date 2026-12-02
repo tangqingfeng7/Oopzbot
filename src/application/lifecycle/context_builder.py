@@ -5,6 +5,7 @@ from typing import Any
 
 from application.lifecycle.oopz_session import OopzSession
 from application.lifecycle.task_supervisor import TaskSupervisor
+from application.runtime import env_flag
 from application.services.area_invite_inbox import capture_private_area_invites
 from application.services.area_join_notifier import AreaJoinNotifier, start_area_join_notifier
 from infrastructure.config.logger import get_logger
@@ -96,11 +97,19 @@ class AppContextBuilder:
                 on_other_event=dispatch_other_event,
             )
             gateway = session.sender
-            voice = AudioPlayback(
-                gateway.bot.voice,
-                proxy_value=gateway._proxy_value,
-                supervisor=supervisor,
+            voice_enabled = (
+                not env_flag("BOT_DISABLE_VOICE")
+                and bool(str(getattr(gateway.bot.config, "agora_app_id", "") or "").strip())
             )
+            if voice_enabled:
+                voice: AudioPlayback | None = AudioPlayback(
+                    gateway.bot.voice,
+                    proxy_value=gateway._proxy_value,
+                    supervisor=supervisor,
+                )
+            else:
+                voice = None
+                logger.info("语音功能已禁用，跳过语音服务装配与浏览器预热")
             session.voice = voice
             handler = CommandHandler(
                 gateway,

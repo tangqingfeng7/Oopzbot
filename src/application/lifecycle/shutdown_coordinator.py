@@ -67,6 +67,7 @@ class ShutdownCoordinator:
             except Exception as exc:
                 logger.warning("停止 %s 时出现异常: %s", name, exc)
 
+        # 1. 先停掉所有外部入口，不再接收新请求和平台消息（此时保留 REST、语音与音乐服务）
         if background_services is not None:
             await attempt(
                 "外部入口",
@@ -74,14 +75,11 @@ class ShutdownCoordinator:
             )
 
         if context is not None:
-            await attempt("Oopz-SDK", context.client.stop())
+            stop_ingress = getattr(context.client, "stop_ingress", None)
+            if callable(stop_ingress):
+                await attempt("Oopz 消息入口", stop_ingress())
 
-        if background_services is not None:
-            await attempt(
-                "后台生产者",
-                background_services.stop_producers(timeout=remaining(5.0)),
-            )
-
+        # 2. 排空已经进入分发器的命令：在途点歌/回复仍可正常调用语音、音乐和 SDK
         dispatcher_stopped = True
         if context is not None and context.dispatcher is not None:
             try:
@@ -92,6 +90,13 @@ class ShutdownCoordinator:
                 dispatcher_stopped = False
                 logger.warning("停止消息分发器时出现异常: %s", exc)
 
+        # 3. 排空后再关闭音乐/语音、撤回、通知等后台服务和插件
+        if background_services is not None:
+            await attempt(
+                "后台生产者",
+                background_services.stop_producers(timeout=remaining(5.0)),
+            )
+
         if not dispatcher_stopped:
             logger.warning("消息分发器未完全停止，跳过插件卸载以避免并发清空注册表")
         elif background_services is not None:
@@ -99,6 +104,10 @@ class ShutdownCoordinator:
                 "插件",
                 background_services.stop_plugins(timeout=remaining(5.0)),
             )
+
+        # 4. 最后关闭 SDK 底层连接、缓存、数据库和托管任务
+        if context is not None:
+            await attempt("Oopz-SDK", context.client.stop())
 
         if context is not None:
             from infrastructure.oopz.name_resolver import get_resolver

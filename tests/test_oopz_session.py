@@ -159,3 +159,87 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
             await session.sender.send_message("hi", area="area", channel="text", auto_recall=False)
 
         self.assertEqual([call.kwargs["version"] for call in send.await_args_list], ["v2", "v1"])
+
+
+class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
+    async def test_bot_disable_voice_keeps_empty_app_id_and_skips_voice_warmup(self) -> None:
+        from application.lifecycle.background_services import BackgroundServiceRunner
+        from application.lifecycle.context_builder import AppContextBuilder
+        from application.lifecycle.task_supervisor import TaskSupervisor
+        from infrastructure.config import settings as settings_store
+
+        saved_locked = settings_store.get_env_locked_fields()
+        fake_oopz = {
+            "device_id": "dev-1",
+            "person_uid": "uid-1",
+            "jwt_token": "tok-1",
+            "login_phone": "",
+            "login_password": "",
+            "phone": "",
+            "password": "",
+            "agora_app_id": "358eebceadb94c2a9fd91ecd7b341602",
+        }
+        try:
+            with (
+                patch.dict(settings_store.OOPZ_CONFIG, fake_oopz, clear=True),
+                patch.dict("os.environ", {"BOT_DISABLE_VOICE": "1"}, clear=False),
+                patch.object(oopz_session, "_login_account", return_value=("", "")),
+                patch.object(oopz_session, "_load_private_key", return_value=None),
+                patch.object(oopz_session, "_persist_credentials", AsyncMock()),
+            ):
+                from application.runtime import apply_runtime_overrides
+
+                apply_runtime_overrides()
+                self.assertEqual(settings_store.OOPZ_CONFIG["agora_app_id"], "")
+
+                config, _proxy, _raw = await oopz_session.build_bot_config()
+                self.assertEqual(config.agora_app_id, "")
+
+                # 组装上下文时不应创建 AudioPlayback，后台服务也不会启动语音预热任务
+                fake_session = Mock()
+                fake_session.sender = Mock(
+                    _proxy_value=False,
+                    bot=Mock(
+                        config=config,
+                        voice=Mock(start=AsyncMock()),
+                        areas=Mock(populate_names=AsyncMock()),
+                    ),
+                )
+                fake_session.voice = None
+                fake_session.start = AsyncMock()
+                fake_session.stop = AsyncMock()
+
+                supervisor = TaskSupervisor()
+                fake_handler = Mock()
+                fake_handler.start = AsyncMock()
+                fake_handler.services = Mock(safety=Mock(recall_scheduler=Mock()))
+                fake_handler.infrastructure = Mock(
+                    music=Mock(start_auto_play_monitor=AsyncMock()),
+                    plugins=Mock(stop=AsyncMock()),
+                )
+
+                with (
+                    patch("application.lifecycle.context_builder.OopzSession.create", AsyncMock(return_value=fake_session)),
+                    patch("application.lifecycle.context_builder.CommandHandler", return_value=fake_handler),
+                    patch("application.lifecycle.context_builder.get_resolver", return_value=Mock(bind_gateway=AsyncMock(), set_area=Mock(), set_channel=Mock())),
+                    patch("application.lifecycle.context_builder.start_area_join_notifier", return_value=None),
+                ):
+                    ctx = await AppContextBuilder().build(supervisor)
+
+                try:
+                    self.assertIsNone(ctx.voice)
+                    self.assertIsNone(fake_session.voice)
+
+                    runner = BackgroundServiceRunner()
+                    await runner._start_music_services(ctx)
+                    self.assertEqual(
+                        [t.get_name() for t in supervisor.tasks if t.get_name() == "voice-browser-warmup"],
+                        [],
+                    )
+                    fake_session.sender.bot.voice.start.assert_not_awaited()
+                finally:
+                    assert ctx.dispatcher is not None
+                    await ctx.dispatcher.stop(timeout=1.0)
+                    await supervisor.close(timeout=1.0)
+        finally:
+            settings_store.set_env_locked_fields(saved_locked)

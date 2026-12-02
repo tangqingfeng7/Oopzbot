@@ -58,15 +58,18 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         background.stop_ingress.side_effect = recorder("ingress")
         background.stop_producers.side_effect = recorder("producers")
         background.stop_plugins.side_effect = recorder("plugins")
+        client.stop_ingress.side_effect = recorder("client_ingress")
         client.stop.side_effect = recorder("client")
         netease.stop.side_effect = recorder("netease")
         supervisor.close.side_effect = recorder("supervisor")
 
         async def stop_dispatcher(*, timeout: float) -> bool:
-            # 分发器排空期间，插件与下游依赖都必须还活着
+            # 分发器排空期间，音乐/语音服务、插件、SDK 和下游依赖都必须还活着
             self.assertLessEqual(timeout, ShutdownCoordinator.DISPATCHER_DRAIN_SECONDS)
-            netease.stop.assert_not_called()
+            background.stop_producers.assert_not_called()
             background.stop_plugins.assert_not_called()
+            client.stop.assert_not_called()
+            netease.stop.assert_not_called()
             events.append("dispatcher")
             return True
 
@@ -93,18 +96,21 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             events,
             [
                 "ingress",
-                "client",
-                "producers",
+                "client_ingress",
                 "dispatcher",
+                "producers",
                 "plugins",
+                "client",
                 "database",
                 "netease",
                 "supervisor",
             ],
         )
         background.stop_ingress.assert_awaited_once()
+        client.stop_ingress.assert_awaited_once()
         background.stop_producers.assert_awaited_once()
         background.stop_plugins.assert_awaited_once()
+        client.stop.assert_awaited_once()
         dispatcher.stop.assert_awaited_once()
         netease.stop.assert_awaited_once()
 
@@ -459,6 +465,73 @@ class AreaNotifierLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(stopped.is_set(), "stop 必须唤醒轮询任务而不是干等超时")
         self.assertIsNone(notifier._task, "停过之后不应残留任务引用")
+
+
+class WebPlayerSignalAndStartupLifecycleTest(unittest.IsolatedAsyncioTestCase):
+    async def test_web_service_does_not_steal_signals_and_stops_cleanly_with_active_sse(self) -> None:
+        import signal
+        import socket
+
+        from infrastructure.redis.keys import WEB_TOKEN_COOKIE
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
+        from interfaces.web.runtime import WebRuntimeState
+        from interfaces.web.web_player import WebPlayerService, create_web_app
+
+        redis = _InMemoryRedis()
+        await redis.set("music:web_access_token", "tok-live")
+        await redis.set("music:web_active_area", "area-live")
+        runtime = WebRuntimeState(redis_override=redis)
+        asgi_app = create_web_app(runtime)
+
+        sentinel_handler = lambda _sig, _frame: None  # noqa: E731
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, sentinel_handler)
+        service = WebPlayerService(host="127.0.0.1", port=0, asgi_app=asgi_app)
+        writer: asyncio.StreamWriter | None = None
+        try:
+            await service.start(startup_timeout=5.0)
+            # Uvicorn 启动后不能覆盖外层（BotApplication）装好的 SIGINT 处理器
+            self.assertIs(signal.getsignal(signal.SIGINT), sentinel_handler)
+            port = service.bound_port
+            self.assertIsNotNone(port)
+            assert port is not None
+
+            # 端口已被占用时再起一个服务，必须在 start() 阶段报错而不是假装成功
+            busy_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                busy_sock.bind(("127.0.0.1", 0))
+                busy_sock.listen(1)
+                busy_port = busy_sock.getsockname()[1]
+                conflict_service = WebPlayerService(
+                    host="127.0.0.1",
+                    port=busy_port,
+                    asgi_app=create_web_app(WebRuntimeState(redis_override=redis)),
+                )
+                with self.assertRaisesRegex(RuntimeError, "无法监听"):
+                    await conflict_service.start(startup_timeout=5.0)
+            finally:
+                busy_sock.close()
+
+            # 建立真实 TCP SSE 长连接并读到首帧后，直接调用 stop() 必须立即唤醒并退出
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(
+                (
+                    f"GET /api/stream HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\n"
+                    f"Cookie: {WEB_TOKEN_COOKIE}=tok-live\r\n"
+                    f"\r\n"
+                ).encode("ascii")
+            )
+            await writer.drain()
+            chunk = await asyncio.wait_for(reader.read(4096), timeout=3.0)
+            self.assertIn(b"text/event-stream", chunk)
+
+            await asyncio.wait_for(service.stop(timeout=3.0), timeout=4.0)
+        finally:
+            if writer is not None:
+                writer.close()
+            await service.stop(timeout=2.0)
+            signal.signal(signal.SIGINT, prev_sigint)
 
 
 if __name__ == "__main__":

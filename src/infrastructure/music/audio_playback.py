@@ -66,6 +66,12 @@ class AudioPlayback:
     async def warmup(self) -> None:
         if self._closed:
             return
+        from application.runtime import env_flag
+
+        raw_app_id = getattr(getattr(self.service, "_config", None), "agora_app_id", None)
+        if env_flag("BOT_DISABLE_VOICE") or (isinstance(raw_app_id, str) and not raw_app_id.strip()):
+            self._warmup_done.set()
+            return
         self._warmup_started = True
         started = time.monotonic()
         try:

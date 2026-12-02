@@ -175,6 +175,18 @@ def _startup_login_needed(config: OopzConfig) -> bool:
 
 
 
+def _resolve_agora_app_id() -> str:
+    """解析 Agora App ID；环境变量禁用语音或显式留空时不再填回默认值。"""
+    from application.runtime import env_flag
+
+    if env_flag("BOT_DISABLE_VOICE"):
+        return ""
+    raw = OOPZ_CONFIG.get("agora_app_id")
+    if raw is None:
+        return "358eebceadb94c2a9fd91ecd7b341602"
+    return str(raw).strip()
+
+
 async def build_bot_config(
     credentials: OopzLoginCredentials | None = None,
 ) -> tuple[OopzConfig, ProxySettings, object]:
@@ -195,7 +207,7 @@ async def build_bot_config(
         platform=str(OOPZ_CONFIG.get("platform") or "windows"),
         web=bool(OOPZ_CONFIG.get("web", True)),
         use_announcement_style=bool(OOPZ_CONFIG.get("use_announcement_style", False)),
-        agora_app_id=str(OOPZ_CONFIG.get("agora_app_id") or "358eebceadb94c2a9fd91ecd7b341602"),
+        agora_app_id=_resolve_agora_app_id(),
         agora_init_timeout=int(OOPZ_CONFIG.get("agora_init_timeout") or 1800),
         voice_browser_executable_path=str(
             os.environ.get("BOT_CHROMIUM_EXECUTABLE_PATH")
@@ -281,6 +293,7 @@ class OopzSession:
         self._voice_chat_history: dict[str, _VoiceChatHistory] = {}
         self._voice_chat_active: set[str] = set()
         self._voice_chat_since: tuple[int, str] = (time.time_ns() // 1000, "")
+        self._accepting_ingress = True
         self._task_supervisor: Any = None
         self._rebuild_lock = asyncio.Lock()
 
@@ -308,6 +321,8 @@ class OopzSession:
         return gateway
 
     async def _handle_sdk_message(self, message: Message, _ctx) -> None:
+        if not self._accepting_ingress:
+            return
         if self._on_chat_message is not None:
             history = self._voice_chat_history.get(message.channel)
             if history is not None and not history.accept(message):
@@ -367,6 +382,8 @@ class OopzSession:
             await asyncio.sleep(_VOICE_CHAT_POLL_SECONDS)
 
     async def _handle_sdk_private_message(self, message: Message, _ctx) -> None:
+        if not self._accepting_ingress:
+            return
         if self._on_private_message is not None:
             await self._on_private_message(message.model_dump(by_alias=True, exclude_none=True))
 
@@ -379,6 +396,8 @@ class OopzSession:
             playing_state.on_session_ready()
 
     async def _handle_sdk_raw(self, _ctx, event) -> None:
+        if not self._accepting_ingress:
+            return
         raw = dict(getattr(event, "raw", {}) or {})
         if self._on_raw_event is not None:
             await self._on_raw_event(raw)
@@ -452,6 +471,7 @@ class OopzSession:
             return
         if supervisor is not None:
             self._task_supervisor = supervisor
+        self._accepting_ingress = True
         self._ready.clear()
         if self._task_supervisor is None:
             task = asyncio.create_task(self.bot.start(), name="oopz-sdk")
@@ -476,23 +496,51 @@ class OopzSession:
         assert self._run_task is not None
         await self._run_task
 
-    async def stop(self) -> None:
-        sender = getattr(self, "sender", None)
-        playing_state = getattr(sender, "playing_state", None)
-        if playing_state is not None:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(playing_state.close(), timeout=2.0)
+    async def stop_ingress(self, timeout: float = 2.0) -> None:
+        """停止接收新消息（WS 与语音频道轮询），同时保留 REST 与语音服务供在途命令排空。"""
+        self._accepting_ingress = False
         poll, self._voice_chat_task = self._voice_chat_task, None
         if poll is not None:
             poll.cancel()
             await asyncio.gather(poll, return_exceptions=True)
         task = self._run_task
         self._run_task = None
+        ws = getattr(self.bot, "ws", None)
+        ws_was_running = bool(getattr(ws, "_is_running", False))
+        ws_stop: Any = getattr(ws, "stop", None)
+        try:
+            if callable(ws_stop):
+                res = ws_stop()
+                if asyncio.iscoroutine(res) or isinstance(res, asyncio.Future):
+                    await res
+        finally:
+            if task is not None and not task.done():
+                wait_budget = max(0.0, timeout) if ws_was_running else 0.0
+                if wait_budget > 0:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), timeout=wait_budget)
+                    except asyncio.TimeoutError:
+                        task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await task
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception:
+                        logger.debug("Oopz-SDK 入口任务退出时出现异常", exc_info=True)
+                else:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+            self._ready.clear()
+
+    async def stop(self) -> None:
+        await self.stop_ingress()
+        sender = getattr(self, "sender", None)
+        playing_state = getattr(sender, "playing_state", None)
+        if playing_state is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(playing_state.close(), timeout=2.0)
         try:
             await self.bot.stop()
         finally:
-            if task is not None and not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
             self._ready.clear()
