@@ -1,42 +1,35 @@
 # Oopz-SDK OneBot v11 适配
 
-项目使用 `oopz-sdk` 自带的 OneBot v11 adapter/server，负责协议转换与连接服务。`app/lifecycle/oopz_session.py` 直接构造 SDK 配置，`core/onebot_migration.py` 负责旧数据库升级。
+项目使用 `oopz-sdk` 自带的 OneBot v11 adapter/server，负责协议转换与连接服务。`src/application/lifecycle/oopz_session.py` 直接构造 SDK 配置，`src/infrastructure/storage/onebot_migration.py` 负责旧数据库升级。
 
 默认是关闭的。启用后，Bot 仍然照常连接 Oopz；同时把收到的 Oopz 消息转换成 OneBot v11 事件，给 NoneBot、AstrBot、Hoshino 等支持 OneBot v11 的程序使用。
 
 ## 启用方式
 
-在 `config.py` 里加入或修改：
+在 `config/settings.yaml` 的 `onebot_v11` 段里修改：
 
-```python
-ONEBOT_V11_CONFIG = {
-    "enabled": True,
-    "host": "127.0.0.1",
-    "port": 6700,
-    "access_token": "",
-    "secret": "",
-    "db_path": "data/onebot_v11.sqlite3",
-
-    "enable_http": True,
-    "enable_ws": True,
-
-    "enable_http_post": False,
-    "http_post_urls": [],
-    "http_post_timeout": 0.0,
-
-    "enable_ws_reverse": False,
-    "ws_reverse_url": "",
-    "ws_reverse_api_url": "",
-    "ws_reverse_event_url": "",
-    "ws_reverse_reconnect_interval": 3.0,
-    "send_connect_event": True,
-
-
-
-    "enable_area_scoped_group_ban": False,
-    "enable_set_group_kick_as_area_kick": False,
-    "enable_set_group_leave_as_area_leave": False,
-}
+```yaml
+onebot_v11:
+  enabled: true
+  host: "127.0.0.1"
+  port: 6700
+  access_token: ""
+  secret: ""
+  db_path: "data/onebot_v11.sqlite3"
+  enable_http: true
+  enable_ws: true
+  enable_http_post: false
+  http_post_urls: []
+  http_post_timeout: 0.0
+  enable_ws_reverse: false
+  ws_reverse_url: ""
+  ws_reverse_api_url: ""
+  ws_reverse_event_url: ""
+  ws_reverse_reconnect_interval: 3.0
+  send_connect_event: true
+  enable_area_scoped_group_ban: false
+  enable_set_group_kick_as_area_kick: false
+  enable_set_group_leave_as_area_leave: false
 ```
 
 然后启动主程序：
@@ -96,31 +89,33 @@ ws://127.0.0.1:6700/
 
 ### HTTP POST 上报
 
-开启：
+在 `config/settings.yaml` 的 `onebot_v11` 中开启：
 
-```python
-ONEBOT_V11_CONFIG["enable_http_post"] = True
-ONEBOT_V11_CONFIG["http_post_urls"] = [
-    "http://127.0.0.1:8081/onebot",
-]
+```yaml
+onebot_v11:
+  enable_http_post: true
+  http_post_urls:
+    - "http://127.0.0.1:8081/onebot"
 ```
 
 配置了 `secret` 时，上报请求会带 `X-Signature: sha1=...`。
 
 ### 反向 WebSocket
 
-开启：
+在 `config/settings.yaml` 的 `onebot_v11` 中开启：
 
-```python
-ONEBOT_V11_CONFIG["enable_ws_reverse"] = True
-ONEBOT_V11_CONFIG["ws_reverse_url"] = "ws://127.0.0.1:8081/onebot/v11/ws"
+```yaml
+onebot_v11:
+  enable_ws_reverse: true
+  ws_reverse_url: "ws://127.0.0.1:8081/onebot/v11/ws"
 ```
 
 如果对端区分 API 和 Event 连接，可以分别配置：
 
-```python
-ONEBOT_V11_CONFIG["ws_reverse_api_url"] = "ws://127.0.0.1:8081/api"
-ONEBOT_V11_CONFIG["ws_reverse_event_url"] = "ws://127.0.0.1:8081/event"
+```yaml
+onebot_v11:
+  ws_reverse_api_url: "ws://127.0.0.1:8081/api"
+  ws_reverse_event_url: "ws://127.0.0.1:8081/event"
 ```
 
 ## 鉴权
@@ -316,7 +311,7 @@ Oopz 好友请求会转成 OneBot v11 `request.friend`：
 
 先确认：
 
-- `ONEBOT_V11_CONFIG["enabled"] = True`
+- `onebot_v11.enabled` 为 `true`
 - 外部程序连接的是 `ws://127.0.0.1:6700/event` 或 `ws://127.0.0.1:6700/`
 - Bot 本身已经成功连接 Oopz
 - 如果设置了 `access_token`，外部程序也带了同一个 token
@@ -334,10 +329,11 @@ Oopz 好友请求会转成 OneBot v11 `request.friend`：
 
 ### 端口被占用
 
-修改：
+在 `config/settings.yaml` 中修改：
 
-```python
-ONEBOT_V11_CONFIG["port"] = 6701
+```yaml
+onebot_v11:
+  port: 6701
 ```
 
 然后重启 `python main.py`。
@@ -346,8 +342,9 @@ ONEBOT_V11_CONFIG["port"] = 6701
 
 默认只监听 `127.0.0.1`，只能本机访问。需要外部机器访问时，可以改成：
 
-```python
-ONEBOT_V11_CONFIG["host"] = "0.0.0.0"
+```yaml
+onebot_v11:
+  host: "0.0.0.0"
 ```
 
 同时建议设置 `access_token`，并通过防火墙或反向代理限制来源。

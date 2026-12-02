@@ -116,7 +116,7 @@ Oopz 凭据会拦住启动。
 
 - Python 3.10+
 - Redis（可选：连不上会自动退到内存队列，但屏幕共享会停用）
-- Node.js 18+（非 Docker 部署时仅用于网易云音乐 API；管理后台、Web 播放器与屏幕共享均使用仓库内已编译产物，仅修改前端源码时需要构建）
+- Node.js 18+（直接本机跑时需要，用来编 `ui/` 前端页面和跑网易云音乐 API；用 Docker 的话打镜像时会自动编好，跑起来的容器里不会装 Node.js）
 - Chrome / Edge 或 Playwright Chromium（语音频道播放会用到）
 
 ### 复制配置文件
@@ -124,18 +124,16 @@ Oopz 凭据会拦住启动。
 Windows PowerShell：
 
 ```powershell
-Copy-Item config.example.py config.py
-Copy-Item private_key.example.py private_key.py
+Copy-Item config/settings.example.yaml config/settings.yaml
 ```
 
 Linux / macOS：
 
 ```bash
-cp config.example.py config.py
-cp private_key.example.py private_key.py
+cp config/settings.example.yaml config/settings.yaml
 ```
 
-先把配置文件准备好，后面再写入 Oopz 凭据。
+先准备好 `config/settings.yaml`，后面再填 Oopz 凭据（RSA 私钥会自动写到 `config/private_key.pem`；如果以前用的是老版 `config.py` / `private_key.py`，首次启动会自动迁过来，不用重填）。
 
 ### 获取 Oopz 凭据
 
@@ -143,12 +141,12 @@ cp private_key.example.py private_key.py
 
 **主要方式：管理后台账号密码登录**
 
-可以直接在 `config.py` 的 `OOPZ_CONFIG` 里填写 `login_phone` 和 `login_password`。Bot 启动时会先用这两项刷新 Oopz 凭据，再继续连接 Oopz。
+可以直接在 `config/settings.yaml` 的 `oopz` 段里填写 `login_phone` 和 `login_password`。Bot 启动时会先用这两项刷新 Oopz 凭据，再继续连接 Oopz。
 
-也可以先把 Bot 跑起来，再在后台里补齐 Oopz 凭据。打开管理后台的配置页，在“OOPZ 与网易云”里填写 Oopz 账号和密码，点击“登录并获取”。后台会先调用 Oopz 登录接口直接获取凭据；如果接口登录遇到网络或响应异常，会自动回退到浏览器登录方式。成功后会自动保存：
+也可以先把 Bot 跑起来，再在后台里补齐 Oopz 凭据。打开管理后台的配置页，在“音乐与平台 → OOPZ 与代理”里填写 Oopz 账号和密码，点击“登录并获取”。后台会先调用 Oopz 登录接口直接获取凭据；如果接口登录遇到网络或响应异常，会自动回退到浏览器登录方式。成功后会自动保存：
 
-- `config.py`：写入 `app_version`、`device_id`、`person_uid`、`jwt_token`
-- `private_key.py`：写入 RSA 私钥
+- `config/settings.yaml`：写入 `oopz.app_version`、`device_id`、`person_uid`、`jwt_token`
+- `config/private_key.pem`：写入 RSA 私钥（PEM 格式）
 
 这个方式对应 SDK 的 `oopz_sdk.auth.password_login` 和管理端的 `/admin/api/oopz/login`，返回给页面的 Token 和私钥只展示脱敏状态。
 
@@ -166,7 +164,7 @@ python tools/credential_tool.py
 python tools/credential_tool.py --save
 ```
 
-这个方式会从网页请求和 WebSocket 认证里提取 `person_uid`、`device_id`、`jwt_token`，并导出 RSA 私钥。详细说明见 [凭据获取工具](docs/credential-tool.md)。
+这个方式会从网页请求和 WebSocket 认证里提取 `person_uid`、`device_id`、`jwt_token`，并导出 RSA 私钥到 `config/private_key.pem`。详细说明见 [凭据获取工具](docs/credential-tool.md)。
 
 平台接口和 OneBot v11 由安装版 `oopz-sdk` 提供，随 `requirements.txt` 安装。
 
@@ -177,6 +175,10 @@ python tools/credential_tool.py --save
 ```powershell
 pip install -r requirements.txt
 python -m playwright install chromium
+
+# 编译管理后台与 Web 播放器前端
+npm --prefix ui ci
+npm --prefix ui run build
 
 git clone https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git NeteaseCloudMusicApi
 Set-Location NeteaseCloudMusicApi
@@ -199,6 +201,10 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 python -m playwright install --with-deps chromium
+
+# 编译管理后台与 Web 播放器前端
+npm --prefix ui ci
+npm --prefix ui run build
 
 git clone https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git NeteaseCloudMusicApi
 (cd NeteaseCloudMusicApi && npm install && node app.js &)
@@ -223,12 +229,13 @@ CLASH_SUBSCRIPTION_URL="https://example.com/clash.yaml" CLASH_AUTO_START=1 ./dep
 
 ### 网易云音乐 API
 
-非 Docker 部署需要准备网易云音乐 API。默认地址是 `http://localhost:3000`，首次使用需要登录网易云音乐，并把 Cookie 填到 `config.py`。
+非 Docker 部署需要准备网易云音乐 API。默认地址是 `http://localhost:3000`，首次使用需要登录网易云音乐，并把 Cookie 填到 `config/settings.yaml` 的 `netease.cookie`（或在管理后台直接扫码登录）。
 
-如果想让 Bot 启动时自动启动网易云音乐 API，在 `config.py` 里配置：
+如果想让 Bot 启动时自动启动网易云音乐 API，在 `config/settings.yaml` 里配置：
 
-```python
-NETEASE_CLOUD["auto_start_path"] = "NeteaseCloudMusicApi"
+```yaml
+netease:
+  auto_start_path: "NeteaseCloudMusicApi"
 ```
 
 启动后可用这个地址检查 Bot 是否正常：
@@ -239,15 +246,11 @@ http://localhost:8080/health
 
 默认情况下，Web 播放器和管理后台也由 `8080` 端口提供。
 
-如果要接 OneBot v11 生态，在 `config.py` 中启用 `ONEBOT_V11_CONFIG["enabled"] = True` 后重启，默认监听 `127.0.0.1:6700`。详见 [SDK 内置 OneBot v11 适配](docs/onebot-v11.md)。
+如果要接 OneBot v11 生态，在 `config/settings.yaml` 中启用 `onebot_v11.enabled: true` 后重启，默认监听 `127.0.0.1:6700`。详见 [SDK 内置 OneBot v11 适配](docs/onebot-v11.md)。
 
 ## Docker 部署
 
-Docker 会一起启动 Bot、Redis、网易云音乐 API 和 Nginx。首次启动不能直接
-执行 `docker compose up`：需要先准备 `.env`、`config/runtime.py`、
-`config/private_key.py`、可写的数据/日志目录，以及
-`nginx/ssl/cert.pem` / `nginx/ssl/key.pem`。正式证书和仅供本机测试的
-自签名证书命令见 [快速开始](docs/quickstart.md#5-docker-部署)；准备完成后执行：
+Docker 会一起启动 Bot、Redis、网易云音乐 API 和 Nginx。打镜像时会自动把前端页面编好，最后跑起来的 Bot 容器里不带 Node.js。首次启动前先准备好 `.env`、`config/settings.yaml`、可写的数据/日志目录，以及 `nginx/ssl/cert.pem` / `nginx/ssl/key.pem`。正式证书和本机测试用的自签名证书命令见 [快速开始](docs/quickstart.md#5-docker-部署)；准备好后执行：
 
 ```shell
 docker compose up -d --build
@@ -292,7 +295,7 @@ python tools/create_plugin_scaffold.py demo_plugin
 
 ## 注意事项
 
-- 不要提交真实的 `config.py`、`private_key.py`、Cookie、JWT、API Key。
+- 不要提交真实的 `config/settings.yaml`、`config/private_key.pem`、Cookie、JWT、API Key。
 - Token 过期时，程序可能可以启动，但 Bot 无法正常连接 Oopz，需要重新获取凭据。
 - 公开访问 Web 播放器或管理后台时，建议使用 HTTPS。
 - Redis、网易云音乐 API、Oopz 凭据都正常时，Bot 才能完整工作。

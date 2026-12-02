@@ -5,24 +5,22 @@
 Linux / macOS：
 
 ```shell
-cp config.example.py config.py
-cp private_key.example.py private_key.py
+cp config/settings.example.yaml config/settings.yaml
 ```
 
 Windows PowerShell：
 
 ```powershell
-Copy-Item config.example.py config.py
-Copy-Item private_key.example.py private_key.py
+Copy-Item config/settings.example.yaml config/settings.yaml
 ```
 
-用一键部署脚本（`./deploy.sh` 或 `deploy.bat`）的话这一步会自动完成。
+用一键部署脚本（`./deploy.sh` 或 `deploy.bat`）的话这一步会自动完成。若从旧版本升级且目录中存在历史 `config.py` / `private_key.py`（或 Docker 旧版 `config/runtime.py` / `config/private_key.py`），首次启动会自动无损迁移为 `config/settings.yaml` 与 `config/private_key.pem`。
 
 > 主要登录方式是管理后台账号密码登录；命令行 [凭据获取工具](credential-tool.md) 只作为后台登录不可用时的备用方案。
 
-## config.py 配置项
+## config/settings.yaml 配置项
 
-### Oopz 平台配置 (`OOPZ_CONFIG`)
+### Oopz 平台配置 (`oopz`)
 
 | 配置项 | 说明 |
 |--------|------|
@@ -33,28 +31,29 @@ Copy-Item private_key.example.py private_key.py
 | `jwt_token` | JWT Token |
 | `default_area` | 默认区域 ID |
 | `default_channel` | 默认频道 ID |
-| `voice_chat` | 是否接收所有已加入域的语音频道文字消息并响应命令，默认 `True`；服务端不推送语音频道消息，因此每 3 秒拉取有人在的语音频道，有人在的频道由进出频道事件维护；运行中新加入的域需重启后生效 |
+| `voice_chat` | 是否接收所有已加入域的语音频道文字消息并响应命令，默认 `true`；服务端不推送语音频道消息，因此每 3 秒拉取有人在的语音频道，有人在的频道由进出频道事件维护；运行中新加入的域需重启后生效 |
 | `base_url` | 网关 API 地址（默认 `https://gateway.oopz.cn`） |
 | `ws_url` | 留空时按 `base_url` 配对官方 WebSocket 线路；显式地址优先 |
 | `use_announcement_style` | Bot 发送消息默认是否使用公告样式（`styleTags: ["IMPORTANT"]`）。可在 admin 后台 → 域配置 → 公告样式 给单个域覆盖 |
-| `proxy` | 代理配置：留空走系统代理；`False` / `"direct"` 表示直连 |
+| `proxy` | 代理配置：留空走系统代理；`false` / `"direct"` 表示直连 |
 | `agora_app_id` | Oopz 语音频道使用的 Agora App ID |
 | `agora_init_timeout` | 语音浏览器初始化等待秒数 |
 
-`login_phone`、`login_password` 是主要登录配置。程序启动时如果这两项有值，会先用账号密码直接登录并刷新 `person_uid`、`device_id`、`jwt_token` 和 `private_key.py`。
+`login_phone`、`login_password` 是主要登录配置。程序启动时如果这两项有值，会先用账号密码直接登录并刷新 `person_uid`、`device_id`、`jwt_token` 和 `config/private_key.pem`。
 
-管理后台的“OOPZ 账号密码登录”使用同一套入口：页面里填了账号密码就用页面输入；页面留空时会改用 `config.py` 里的账号密码。后台通过 SDK 调用 Oopz 登录接口，失败时显示实际原因。需要人工完成网页验证时，运行 `tools/credential_tool.py` 获取并保存凭据；工具使用 SDK 判断 JWT 是否过期。
+管理后台的“OOPZ 账号密码登录”使用同一套入口：页面里填了账号密码就用页面输入；页面留空时会改用 `config/settings.yaml` 里的账号密码。后台通过 SDK 调用 Oopz 登录接口，失败时显示实际原因。需要人工完成网页验证时，运行 `tools/credential_tool.py` 获取并保存凭据；工具使用 SDK 判断 JWT 是否过期。
 
 凭据工具与应用共用保存逻辑。只捕获到部分字段时，未取得的字段和私钥保持原值；同时取得配置凭据和私钥时成对原子写入，失败整体回滚。工具仍会保存 `data/credentials.txt`，便于人工查看捕获结果。
 
 ### 官方备用线路
 
 主网关返回 HTTP 567 时，可以选择官方备用线路，避免 HTTP 已切换而事件连接仍使用主线路。
-在 `config.py` 中设置：
+在 `config/settings.yaml` 中设置：
 
-```python
-OOPZ_CONFIG["base_url"] = "https://gateway1.oopz.cn"
-OOPZ_CONFIG["ws_url"] = ""  # 自动配对到 wss://ws1.oopz.cn。
+```yaml
+oopz:
+  base_url: "https://gateway1.oopz.cn"
+  ws_url: ""
 ```
 
 使用 Docker Compose 时，可在项目根目录的 `.env` 中配置两项并重建容器：
@@ -67,9 +66,9 @@ BOT_OOPZ_WS_URL=wss://ws1.oopz.cn
 修改后执行 `docker compose up -d --force-recreate bot`。
 若使用单独的 `docker.env` 文件，则执行
 `docker compose --env-file docker.env up -d --force-recreate bot`。
-未设置的线路变量不会传入容器，继续使用 `config.py` 中的配置。
+未设置的线路变量不会传入容器，继续使用 `config/settings.yaml` 中的配置。
 
-环境变量优先于 `config.py`；`BOT_OOPZ_WS_URL=` 空值可清除旧配置中的固定地址，恢复自动配对。
+环境变量优先于 `config/settings.yaml`；`BOT_OOPZ_WS_URL=` 空值可清除旧配置中的固定地址，恢复自动配对。
 配对仅在启动时创建 SDK 配置时执行。已知配对为 `gateway/ws`、`gateway1/ws1`、
 `gateway2/ws2`、`gateway-web1/ws-web1`，均使用 `.oopz.cn` 官方域名与 HTTPS/WSS。
 未知 HTTP 网关不会被猜测成新的 WebSocket 域名，未指定事件地址时仍使用主线路。
@@ -78,9 +77,9 @@ BOT_OOPZ_WS_URL=wss://ws1.oopz.cn
 备用线路不保证在所有网络下可用；WebSocket 认证成功也不代表 HTTP 凭据有效，
 HTTP 返回 401/428 时仍应检查凭据或在后台重新登录。
 
-### 本地代理别名端口 (`PROXY_ALIAS_CONFIG`)
+### 本地代理别名端口 (`proxy_alias`)
 
-`OOPZ_CONFIG["proxy"]` 填 `"clash"` / `"mihomo"` 等别名时，使用此处的本机端口；改了 Clash/mihomo 监听端口只需在这里调整。
+`oopz.proxy` 填 `"clash"` / `"mihomo"` 等别名时，使用此处的本机端口；改了 Clash/mihomo 监听端口只需在这里调整。
 
 | 配置项 | 说明 |
 |--------|------|
@@ -88,7 +87,7 @@ HTTP 返回 401/428 时仍应检查凭据或在后台重新登录。
 | `http_port` | HTTP 代理端口（clash/mihomo，默认 `7890`） |
 | `socks_port` | SOCKS 代理端口（默认 `7891`） |
 
-### Redis 配置 (`REDIS_CONFIG`)
+### Redis 配置 (`redis`)
 
 | 配置项 | 说明 |
 |--------|------|
@@ -100,7 +99,7 @@ HTTP 返回 401/428 时仍应检查凭据或在后台重新登录。
 | `socket_timeout` | 网络读写超时秒数（默认 `5.0`） |
 | `health_check_interval` | 连接健康检查间隔秒数（默认 `30`） |
 
-### 网易云音乐 (`NETEASE_CLOUD`)
+### 网易云音乐 (`netease`)
 
 | 配置项 | 说明 |
 |--------|------|
@@ -113,28 +112,28 @@ HTTP 返回 401/428 时仍应检查凭据或在后台重新登录。
 
 推流播放时会自动预加载队首下一首，减少切歌间隙与卡顿；弱网下可适当调大 `audio_download_timeout`、`audio_download_retries`，或使用 `audio_quality: "standard"`。
 
-### QQ 音乐 (`QQ_MUSIC_CONFIG`)
+### QQ 音乐 (`qq_music`)
 
 需自行部署 QQMusicApi 服务。
 
 | 配置项 | 说明 |
 |--------|------|
-| `enabled` | 是否启用（默认 `False`） |
+| `enabled` | 是否启用（默认 `false`） |
 | `base_url` | QQ 音乐 API 服务地址（默认 `http://localhost:3300`） |
 | `cookie` | 登录后的 Cookie（可选） |
 
-### B 站音乐 (`BILIBILI_MUSIC_CONFIG`)
+### B 站音乐 (`bilibili_music`)
 
 | 配置项 | 说明 |
 |--------|------|
-| `enabled` | 是否启用（默认 `False`） |
+| `enabled` | 是否启用（默认 `false`） |
 | `cookie` | B 站 Cookie（可选，获取更高音质需要） |
 
-### 音乐播放 (`MUSIC_CONFIG`)
+### 音乐播放 (`music`)
 
 | 配置项 | 说明 |
 |--------|------|
-| `auto_play_enabled` | 队列播完后是否自动随机播放喜欢列表（默认 `True`） |
+| `auto_play_enabled` | 队列播完后是否自动随机播放喜欢列表（默认 `true`） |
 | `default_volume` | 默认音量 0-100（默认 `50`） |
 
 ### LOL 封号查询插件 (`config/plugins/lol_ban/config.json`)
@@ -214,11 +213,11 @@ HTTP 返回 401/428 时仍应检查凭据或在后台重新登录。
 
 ### 统计与每日一句插件
 
-`stats` 插件提供活跃排行、频道统计、点歌排行、最近播放和后台“活跃”页面，`daily_speech` 插件提供每日一句，两者均无配置项。消息计数本身仍由核心按 `MESSAGE_STATS_CONFIG` 记录。
+`stats` 插件提供活跃排行、频道统计、点歌排行、最近播放和后台“活跃”页面，消息记录开关由插件自身配置 `config/plugins/stats/config.json` 管理；`daily_speech` 插件提供每日一句，无配置项。
 
 升级后首次发现的插件会默认加载；手动卸载过的插件会保持卸载，记录在 `data/plugin_runtime_state.json` 的 `known_plugins` 中。
 
-### Web 播放器 (`WEB_PLAYER_CONFIG`)
+### Web 播放器 (`web_player`)
 
 | 配置项 | 说明 |
 |--------|------|
@@ -227,38 +226,38 @@ HTTP 返回 401/428 时仍应检查凭据或在后台重新登录。
 | `url` | 对外访问地址，留空则自动检测公网 IP；使用 Nginx 反代时填写 `https://你的域名` |
 | `token_ttl_seconds` | Web 随机访问令牌有效期（秒），`0` 表示不过期（不建议） |
 | `cookie_max_age_seconds` | 浏览器 cookie 有效期（秒）；留空时默认跟 `token_ttl_seconds` 一致 |
-| `cookie_secure` | 是否仅在 HTTPS 下发送 cookie（使用 Nginx + SSL 时设为 `True`） |
-| `send_link_enabled` | 是否在点歌通知中发送 Web 播放器链接（默认 `True`） |
+| `cookie_secure` | 是否仅在 HTTPS 下发送 cookie（使用 Nginx + SSL 时设为 `true`） |
+| `send_link_enabled` | 是否在点歌通知中发送 Web 播放器链接（默认 `true`） |
 | `link_idle_release_seconds` | 播放列表空闲超时后释放随机链接（秒，`0` 表示不释放） |
 | `admin_path` | 管理后台访问路径前缀（默认 `/admin`）；改为随机路径（如 `/ops-9f3k2m`）后，原 `/admin` 与后台前端产物均返回 `404`，不依赖 Nginx 即可隐藏后台入口 |
 | `trusted_proxy_cidrs` | 允许提供 `X-Forwarded-For` / `X-Real-IP` 的 TCP 对端网段；默认仅回环 |
 
-> **注意**：长期配置只认 `config.py`。管理后台 `/admin` -> 配置页面保存时会写回 `config.py`，并同步更新当前进程，不需要重启。
+> **注意**：长期配置只认 `config/settings.yaml`。管理后台 `/admin` -> 配置页面保存时会原子写回 `config/settings.yaml`，并同步更新当前进程，不需要重启。
 > `trust_proxy_header` 不再兼容；检测到该旧项时启动会失败，并提示迁移到 `trusted_proxy_cidrs`。
 
-### 网页屏幕共享 (`SCREEN_SHARE_CONFIG`)
+### 网页屏幕共享插件 (`config/plugins/screen_share/config.json`)
 
-启用配置后，在插件管理中加载 `screen_share`，或执行 `/loadplugin screen_share`。
+在插件管理中配置并加载 `screen_share`，或执行 `/loadplugin screen_share`。
 
 | 配置项 | 说明 |
 |--------|------|
-| `enabled` | 是否启用网页屏幕共享（默认 `False`） |
+| `enabled` | 是否启用网页屏幕共享（默认 `false`） |
 | `agora_app_id` | 自有声网项目的 32 位 App ID，不复用 Oopz 语音配置 |
-| `agora_app_certificate` | 声网 App Certificate；后台按 write-only 敏感字段处理 |
+| `agora_app_certificate` | 声网 App Certificate；后台按敏感字段处理 |
 | `presenter_link_ttl_seconds` | 私信发起链接的有效期（默认 `600` 秒） |
 | `session_max_seconds` | 单次共享最长时长（默认 `14400` 秒） |
 | `rtc_token_ttl_seconds` | RTC Token 有效期；网页会在过期前自动续期 |
 | `default_quality` | `2k` 最高画质、`1080p` 清晰优先或 `720p` 流畅优先 |
 
-此功能由 `screen_share` 插件提供，必须使用真实 Redis；Redis 降级为内存队列时会拒绝创建共享。对外 `WEB_PLAYER_CONFIG["url"]` 必须是 HTTPS 地址（本机开发可用 localhost）。声网控制台还必须开启“连麦鉴权”，才能在服务端强制观看者只读。运行参数位于“配置 → 音乐与平台 → 网页屏幕共享”，域级角色权限位于“域管理 → 域配置”。同一文字频道支持多人同时共享，每个用户同时最多一个会话；独立的“屏幕共享”后台页可观看、复制链接或结束指定会话。
+此功能由 `screen_share` 插件提供，必须使用真实 Redis；Redis 降级为内存队列时会拒绝创建共享。对外 `web_player.url` 必须是 HTTPS 地址（本机开发可用 localhost）。声网控制台还必须开启“连麦鉴权”，才能在服务端强制观看者只读。运行参数位于「插件 → screen_share → 配置」，域级角色权限位于「域管理 → 域配置」（存储在 `area_configs.<area_id>.plugin_settings.screen_share.role_ids`）。同一文字频道支持多人同时共享，每个用户同时最多一个会话；独立的“屏幕共享”后台页可观看、复制链接或结束指定会话。
 
-### SDK 内置 OneBot v11 服务 (`ONEBOT_V11_CONFIG`)
+### SDK 内置 OneBot v11 服务 (`onebot_v11`)
 
 SDK 内置 OneBot v11 服务默认关闭。启用后，当前 Oopz Bot 会继续照常运行，同时额外提供 OneBot v11 HTTP / WebSocket 接口，适合接 NoneBot、AstrBot、Hoshino 等外部程序。
 
 | 配置项 | 说明 |
 |--------|------|
-| `enabled` | 是否启用（默认 `False`） |
+| `enabled` | 是否启用（默认 `false`） |
 | `host` | 监听地址（默认 `127.0.0.1`） |
 | `port` | 监听端口（默认 `6700`） |
 | `access_token` | OneBot 鉴权 token，留空则不鉴权 |
@@ -281,21 +280,21 @@ SDK 内置 OneBot v11 服务默认关闭。启用后，当前 Oopz Bot 会继续
 
 详细使用方式见 [SDK 内置 OneBot v11 适配](onebot-v11.md)。
 
-### 自动撤回 (`AUTO_RECALL_CONFIG`)
+### 自动撤回 (`auto_recall`)
 
 | 配置项 | 说明 |
 |--------|------|
-| `enabled` | 是否启用自动撤回（默认 `False`） |
+| `enabled` | 是否启用自动撤回（默认 `false`） |
 | `delay` | 自动撤回延迟秒数（默认 `30`） |
 | `max_pending` | 最多等待撤回的消息数，防止刷屏占用内存（默认 `1000`） |
 
-### 域成员加入/退出通知 (`AREA_JOIN_NOTIFY`)
+### 域成员加入/退出通知 (`area_join_notify`)
 
 用户加入或退出当前域时，Bot 在公屏发送欢迎/再见消息，并同步生成 OneBot v11 的群成员增减事件。默认通过域管理日志接口轮询加入/退出记录；管理日志无权限或连续鉴权失败时会自动改用成员列表快照对比，也可以显式配置为 `member_snapshot`。
 
 | 配置项 | 说明 |
 |--------|------|
-| `enabled` | 是否启用（默认 `False`） |
+| `enabled` | 是否启用（默认 `false`） |
 | `event_source` | 成员事件来源，默认 `operate_logs`。可选：`operate_logs`=轮询域管理日志；`member_snapshot`=轮询成员列表并对比快照 |
 | `message_template` | 加入时消息模板，占位符：`{name}`、`{uid}`（默认 `"欢迎 {name} 加入域～"`） |
 | `message_template_leave` | 全局退出消息模板，支持 `{name}`、`{uid}` 或固定文本（默认 `"{name} 已退出域"`）；留空关闭继承此模板的域的退出提示，OneBot 成员事件仍推送 |
@@ -306,23 +305,21 @@ SDK 内置 OneBot v11 服务默认关闭。启用后，当前 Oopz Bot 会继续
 
 域级 `leave_message` 非空时优先使用该域模板，留空则继承全局 `message_template_leave`。退域昵称优先使用已有名称缓存，缓存缺失时再查询用户资料。首次快照只建立当前成员基线，不补发启动前的退域通知；两次快照之间离开又重新加入也无法通过快照识别。
 
-需配置 `default_area`、`default_channel`（或由 Bot 自动取第一个已加入域及第一个文字频道）。通知消息与 Bot 其他消息一致，默认是普通气泡；把 `use_announcement_style` 设为 `True`
+需配置 `default_area`、`default_channel`（或由 Bot 自动取第一个已加入域及第一个文字频道）。通知消息与 Bot 其他消息一致，默认是普通气泡；把 `use_announcement_style` 设为 `true`
 才会用公告样式（Bot 不是高级管理员时服务端会拒绝发公告）。
 
-### 消息统计 (`MESSAGE_STATS_CONFIG`)
+### 消息统计 (`config/plugins/stats/config.json`)
 
-| 配置项 | 说明 |
-|--------|------|
-| `enabled` | 是否启用消息统计（`stats` 插件的活跃排行、频道统计依赖此项，默认 `True`） |
+消息记录与活跃排行已收敛到 `stats` 插件，可在插件配置中开关（默认启用）。
 
-### Bot 当前动态 (`PLAYING_STATE_CONFIG`)
+### Bot 当前动态 (`playing_state`)
 
 管理员可在「配置 → 机器人 → 当前动态」设置，也可使用 [管理命令](commands.md#管理-1) 在线修改。
 
 | 配置项 | 默认值 | 作用 |
 |--------|--------|------|
-| `enabled` | `True` | 动态总开关。关闭后向 Oopz 清空动态 |
-| `sync_music` | `True` | 语音实际开始播放时显示当前歌曲，暂停或停播后恢复空闲默认动态 |
+| `enabled` | `true` | 动态总开关。关闭后向 Oopz 清空动态 |
+| `sync_music` | `true` | 语音实际开始播放时显示当前歌曲，暂停或停播后恢复空闲默认动态 |
 | `default_display` | `""` | 空闲动态类型。空串隐藏，`GAME` 显示「正在玩」，`MUSIC` 显示「正在听」 |
 | `default_text` | `""` | 最长 64 字。GAME 使用自定义文案，留空时隐藏；MUSIC 使用歌名，留空时仅显示音乐软件 |
 | `default_game_id` | `0` | GAME 图标编号，范围 0～999999。0 按文案匹配预设，其他编号可搭配自定义文案 |
@@ -330,15 +327,15 @@ SDK 内置 OneBot v11 服务默认关闭。启用后，当前 Oopz Bot 会继续
 
 播放中使用 `/status` 手动设置文案或清空动态，会覆盖当前歌曲的自动展示。暂停后恢复同一首歌仍保留手动设置；下一首实际开始播放时恢复联动。后台与命令回执会分别标明待同步的目标和 Oopz 最近确认的动态。清空请求失败时，连接恢复后会补发。
 
-### 命令冷却 (`COMMAND_COOLDOWN_CONFIG`)
+### 命令冷却 (`command_cooldown`)
 
 | 配置项 | 说明 |
 |--------|------|
-| `enabled` | 是否启用命令冷却（默认 `False`） |
+| `enabled` | 是否启用命令冷却（默认 `false`） |
 | `default_seconds` | 默认命令冷却时间（秒）（默认 `3`） |
-| `exempt_admins` | 管理员是否免冷却（默认 `True`） |
+| `exempt_admins` | 管理员是否免冷却（默认 `true`） |
 
-### 多域配置 (`AREA_CONFIGS`)
+### 多域配置 (`area_configs`)
 
 为每个域配置独立参数，不配或留空则所有域共享全局配置。键为域 ID，值为该域的个性化配置：
 
@@ -348,21 +345,21 @@ SDK 内置 OneBot v11 服务默认关闭。启用后，当前 Oopz Bot 会继续
 | `default_channel` | 该域默认发送频道 ID |
 | `welcome_message` / `leave_message` | 加入/退出消息模板，占位符 `{name}`、`{uid}` |
 | `auto_assign_role_id` / `auto_assign_role_name` | 新人自动分配的身份组 ID / 名称 |
-| `admin_uids` | 该域独立管理员，空则继承全局 `ADMIN_UIDS` |
+| `admin_uids` | 该域独立管理员，空则继承全局 `admin_uids` |
 | `plugins_enabled` / `plugins_disabled` | 该域启用 / 禁用的插件名列表（`plugins_enabled` 为空=全部启用） |
-| `screen_share_role_ids` | 允许发起和管理屏幕共享的域身份组 `roleID` 列表；角色改名不受影响 |
+| `plugin_settings` | 插件域级自定义配置字典（如 `plugin_settings.screen_share.role_ids`） |
 
-### 权限控制 (`ADMIN_UIDS`)
+### 权限控制 (`admin_uids`)
 
-管理员 UID 列表。列表为空时不限制权限，所有用户均可执行管理命令。
+管理员 UID 列表。列表为空时默认安全关闭（fail-closed），所有管理命令不可用；在频道发送 `/setup` 可查看配置指引。
 
-### 名称映射 (`NAME_MAP`)
+### 名称映射 (`name_map`)
 
 手动配置 ID → 显示名称的映射，包含 `users`、`channels`、`areas` 三个子字典。Bot 运行时会自动发现新 ID 并记录到 `data/names.json`。
 
 ### Agora 语音频道 (`agora_app_id`)
 
-`OOPZ_CONFIG["agora_app_id"]` 为 Oopz 平台使用的 Agora App ID，用于语音频道推流。通过无头浏览器运行 Agora Web SDK。
+`oopz.agora_app_id` 为 Oopz 平台使用的 Agora App ID，用于语音频道推流。通过无头浏览器运行 Agora Web SDK，内置崩溃检测与自动重进恢复。
 
 #### 浏览器后端
 
@@ -385,21 +382,18 @@ SDK 内置 OneBot v11 服务默认关闭。启用后，当前 Oopz Bot 会继续
   3. Edge 驱动可从此处下载并加入 PATH：[Edge WebDriver](https://developer.microsoft.com/en-us/microsoft-edge/tools/webdriver/)。
 
 - **不启用语音推流**  
-  在 `OOPZ_CONFIG` 中不填 `agora_app_id`（或留空），则不会初始化浏览器，音乐点歌仍可用，仅无法在语音频道内播放。
+  在 `oopz` 中不填 `agora_app_id`（或留空），则不会初始化浏览器，音乐点歌仍可用，仅无法在语音频道内播放。
 
 ## 环境变量覆盖
 
-Docker 环境下可通过环境变量覆盖部分配置，无需修改 `config.py`。
+Docker 环境下可通过环境变量覆盖部分配置，无需修改 `config/settings.yaml`。
 Compose 默认只把 `docker-compose.yml` 中明确声明的变量传给 Bot；下表标为
 “否”的变量用于直接运行进程或自行启动容器，若需在现有 Compose 中使用，
 还需将它显式加入 `services.bot.environment`。Compose 内部 Web 监听固定为
 `0.0.0.0:8080`，以匹配健康检查与 Nginx 上游；直接运行时仍可使用
 `BOT_WEB_HOST` / `BOT_WEB_PORT`。
 
-Compose 的宿主配置文件位于 `config/runtime.py` 与
-`config/private_key.py`；镜像内通过符号链接仍以 `/app/config.py` 和
-`/app/private_key.py` 导入。目录级绑定挂载让管理后台能够在同一文件系统内
-原子保存配置，也避免把敏感文件打进镜像。
+Compose 直接将宿主机 `./config` 绑定挂载到容器内 `/app/config`，程序直接原子读写 `/app/config/settings.yaml` 与 `/app/config/private_key.pem`，也避免把敏感文件打进镜像。
 
 | 环境变量 | 作用与优先级 | Compose 默认传入 |
 |----------|----------|:----------------:|
@@ -407,10 +401,10 @@ Compose 的宿主配置文件位于 `config/runtime.py` 与
 | `BOT_REDIS_CONNECT_TIMEOUT` / `BOT_REDIS_SOCKET_TIMEOUT` / `BOT_REDIS_HEALTH_CHECK_INTERVAL` | Redis 网络超时与健康检查 | 是 |
 | `BOT_NETEASE_BASE_URL` | 网易云 API 地址 | 是 |
 | `BOT_WEB_HOST` / `BOT_WEB_PORT` | Web 播放器监听；Compose 中固定为 `0.0.0.0:8080` | 固定注入 |
-| `BOT_WEB_ADMIN_PATH` | 覆盖 `WEB_PLAYER_CONFIG["admin_path"]` 自定义管理后台路径前缀（如 `/ops-9f3k2m`） | 是 |
+| `BOT_WEB_ADMIN_PATH` | 覆盖 `web_player.admin_path` 自定义管理后台路径前缀（如 `/ops-9f3k2m`） | 是 |
 | `BOT_WEB_TRUSTED_PROXY_CIDRS` | 逗号分隔的可信反向代理 CIDR；Compose 根据两个 Nginx IP 生成 | 固定注入 |
 | `BOT_OOPZ_PROXY` | Oopz 代理地址 | 是 |
-| `OOPZ_PHONE` / `OOPZ_PASSWORD` | 启动及 HTTP/WS 认证失效时自动刷新 Oopz 凭据；两项分别优先于 `OOPZ_CONFIG.login_phone` / `login_password`，其次才是兼容字段 `phone` / `password` | 否 |
+| `OOPZ_PHONE` / `OOPZ_PASSWORD` | 启动及 HTTP/WS 认证失效时自动刷新 Oopz 凭据；两项分别优先于 `oopz.login_phone` / `login_password` | 否 |
 | `BOT_CHROMIUM_EXECUTABLE_PATH` / `CHROME_BIN` | 指定语音 Playwright 后端使用的 Chromium 路径，前者优先；未设置时使用 Playwright 默认浏览器 | 否 |
 | `CHROME_PATH` | 仅用于 Windows 语音推流的 Selenium Chrome 回退；在 webdriver-manager 和 Selenium Manager 的默认 Chrome 尝试均失败后才使用 | 否 |
 | `OOPZ_DEBUG_WS_EVENTS` | `1` / `true` / `yes` / `on`（不区分大小写）时记录收到的原始 WebSocket 事件 body；在模块导入时读取，修改后需重启 | 否 |
@@ -427,6 +421,6 @@ Compose 的宿主配置文件位于 `config/runtime.py` 与
 
 插件配置位于 `config/plugins/` 目录。现在每个插件一个子目录，例如 `config/plugins/delta_force/config.json`、`config/plugins/delta_force/example.json`、`config/plugins/delta_force/schema.json`。复制 `example.json` 为 `config.json` 后修改即可。
 
-## private_key.py
+## config/private_key.pem
 
 RSA 私钥（PEM 格式）用于 Oopz API 请求签名。推荐通过管理后台登录自动写入；手动填写时支持 PKCS#1（`-----BEGIN RSA PRIVATE KEY-----`）和 PKCS#8（`-----BEGIN PRIVATE KEY-----`）两种格式。

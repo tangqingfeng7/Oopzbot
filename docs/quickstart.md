@@ -19,13 +19,16 @@ chmod +x deploy.sh
 
 - Python 3.10+
 - Redis 服务器（可选：连不上会自动退到内存队列，但屏幕共享会因权限状态不可靠而停用）
-- Node.js 18+（仅用于运行网易云音乐 API；管理后台、Web 播放器与屏幕共享均使用仓库内已编译产物，仅修改前端源码时需要构建）
+- Node.js 18+（直接本机跑时需要，用来编 `ui/` 前端页面和跑网易云音乐 API；用 Docker 的话打镜像时会自动编好，跑起来的容器里不带 Node.js）
 - **语音频道推流**：Playwright + Chromium，或 Selenium + Chrome/Edge（见下方说明）
 
-## 1. 安装 Python 依赖
+## 1. 安装依赖并构建前端
 
 ```shell
 pip install -r requirements.txt
+npm --prefix ui ci && npm --prefix ui run build
+# 如需启用屏幕共享插件，再单独编插件自带的前端：
+npm --prefix plugins/screen_share/client ci && npm --prefix plugins/screen_share/client run build
 ```
 
 **语音频道推流（Agora）二选一即可：**
@@ -41,19 +44,19 @@ cd NeteaseCloudMusicApi
 npm install
 ```
 
-默认运行在 `http://localhost:3000`。首次使用需访问该地址扫码登录，将 Cookie 填入 `config.py` 的 `NETEASE_CLOUD.cookie`。
+默认运行在 `http://localhost:3000`。首次使用需访问该地址扫码登录，将 Cookie 填入 `config/settings.yaml` 的 `netease.cookie`。
 
 ## 3. 配置
 
-账号密码登录是主要登录方式。推荐先在 `config.py` 的 `OOPZ_CONFIG` 里填写 `login_phone` 和 `login_password`，Bot 启动时会自动刷新 Oopz 凭据，并写入 `device_id`、`person_uid`、`jwt_token` 和 `private_key.py`。
+账号密码登录是主要登录方式。推荐先从 `config/settings.example.yaml` 复制生成 `config/settings.yaml`，在 `oopz` 段里填写 `login_phone` 和 `login_password`，Bot 启动时会自动刷新 Oopz 凭据，并写入 `config/settings.yaml` 与 `config/private_key.pem`（如果之前使用旧版 `config.py` / `private_key.py`，首次启动会自动完成无损迁移）。
 
-也可以先启动 Bot，再进管理后台的配置页，在“OOPZ 与网易云”里填写 Oopz 账号和密码并点击“登录并获取”。后台会优先调用 Oopz 登录接口直接获取凭据，失败时再回退到浏览器登录方式，并自动写入 `config.py` 和 `private_key.py`。
+也可以先启动 Bot，再进管理后台的配置页，在“OOPZ 与网易云”里填写 Oopz 账号和密码并点击“登录并获取”。后台会优先调用 Oopz 登录接口直接获取凭据，失败时再回退到浏览器登录方式，并自动写入 `config/settings.yaml` 和 `config/private_key.pem`。
 
 如果后台登录不可用，也可以使用命令行凭据工具从网页端抓取，详见 [凭据获取工具](credential-tool.md)。
 
 也可以手动配置，详见 [配置说明](configuration.md)。
 
-若需主程序启动时自动启动网易云 API，在 `config.py` 的 `NETEASE_CLOUD` 中设置 `auto_start_path`（如 `"NeteaseCloudMusicApi"`）。
+若需主程序启动时自动启动网易云 API，在 `config/settings.yaml` 的 `netease` 段中设置 `auto_start_path`（如 `"NeteaseCloudMusicApi"`）。
 
 LOL 功能使用插件配置文件：
 
@@ -73,7 +76,7 @@ python main.py
 
 启动后 Bot 自动通过 WebSocket 连接 Oopz 平台。
 
-如果需要给 NoneBot、AstrBot、Hoshino 等外部程序提供 OneBot v11 接口，可在 `config.py` 中启用 `ONEBOT_V11_CONFIG["enabled"] = True`，默认地址为 `http://127.0.0.1:6700`。详见 [SDK 内置 OneBot v11 适配](onebot-v11.md)。
+如果需要给 NoneBot、AstrBot、Hoshino 等外部程序提供 OneBot v11 接口，可在 `config/settings.yaml` 中启用 `onebot_v11.enabled: true`，默认地址为 `http://127.0.0.1:6700`。详见 [SDK 内置 OneBot v11 适配](onebot-v11.md)。
 
 ### 需要走代理时
 
@@ -104,8 +107,7 @@ CLASH_SUBSCRIPTION_URL="https://example.com/clash.yaml" CLASH_AUTO_START=1 ./dep
 ```shell
 cp docker.env.example .env
 mkdir -p config data logs
-cp config.example.py config/runtime.py
-cp private_key.example.py config/private_key.py
+cp config/settings.example.yaml config/settings.yaml
 mkdir -p nginx/ssl
 # 生产环境请把正式完整证书链和私钥分别放到以下两个路径。
 # 若文件尚不存在，下面会生成仅供本机测试的自签名证书；浏览器会提示不受信任。
@@ -115,9 +117,9 @@ if [ ! -s nginx/ssl/cert.pem ] || [ ! -s nginx/ssl/key.pem ]; then
     -keyout nginx/ssl/key.pem -out nginx/ssl/cert.pem
 fi
 chmod 600 nginx/ssl/key.pem
-chmod u+rw config/runtime.py config/private_key.py
+chmod u+rw config/settings.yaml
 chmod u+rwx config data logs
-# 编辑 config/runtime.py 填写必要配置
+# 编辑 config/settings.yaml 填写必要配置（RSA 私钥会在登录后自动写入 config/private_key.pem）
 docker compose up -d --build
 ```
 
@@ -134,15 +136,11 @@ bind mount（绑定挂载）。如果 `id -u` 或 `id -g` 不是 `1000`，请把
 root 身份创建不可写的 `logs/` 绑定目录。如果这些目录已被旧部署创建为
 root 所有，请执行 `sudo chown -R 1000:1000 config data logs`；如果 `.env`
 选择了其他非 root `BOT_UID` / `BOT_GID`，相应替换两个数字。
-Docker 部署把 `config/runtime.py` 与 `config/private_key.py` 分别链接为容器内
-的 `/app/config.py`、`/app/private_key.py`。账号密码刷新和管理后台会安全
-写回它们，因此 Compose 有意以可写目录方式挂载；请继续按敏感文件管理，
-不要提交到 Git。已有 Docker 部署可先把根目录的 `config.py` 和
-`private_key.py` 复制到这两个新路径再升级。
+Docker 部署直接将宿主机 `./config` 挂载到容器内 `/app/config`，程序直接读写 `/app/config/settings.yaml` 和 `/app/config/private_key.pem`。账号密码刷新和管理后台会以原子方式安全写回它们，因此 Compose 有意以可写目录方式挂载；请继续按敏感文件管理，不要提交到 Git。已有 Docker 部署若仍留有旧版 `config/runtime.py` 和 `config/private_key.py`，容器首次启动时会自动迁移。
 
 镜像已在共享的 `PLAYWRIGHT_BROWSERS_PATH` 中安装 Chromium 和 Chromium
 Headless Shell，容器内的非 root Bot 可直接使用语音频道推流，无需再手工
-执行 `playwright install`。管理后台、Web 播放器（`ui/public/`）与屏幕共享的编译产物也会随镜像复制，Docker 构建会校验其完整性，镜像内不安装 Node.js。
+执行 `playwright install`。打镜像时会先用 Node 阶段自动检查并编好管理后台、Web 播放器和屏幕共享的前端文件，最后只把编好的结果拷进 Python 运行镜像，运行容器里不带 Node.js。
 
 | 服务 | 端口 | 说明 |
 |------|------|------|
@@ -168,7 +166,7 @@ Headless Shell，容器内的非 root Bot 可直接使用语音频道推流，�
 
 1. 在面板中创建**反向代理**站点，域名填写你的域名，代理地址填 `127.0.0.1:8080`
 2. 在站点设置中启用 HTTPS，上传或申请 SSL 证书
-3. 在 `config.py`（或管理后台 `/admin` -> 配置）中将 `WEB_PLAYER_CONFIG["url"]` 设为 `https://你的域名`，`cookie_secure` 和 `admin_cookie_secure` 设为 `True`
+3. 在 `config/settings.yaml`（或管理后台 `/admin` -> 配置）中将 `web_player.url` 设为 `https://你的域名`，`cookie_secure` 和 `admin_cookie_secure` 设为 `true`
 
 ### 方式二：手动安装 Nginx
 

@@ -17,9 +17,9 @@ Web 播放器是一个独立的歌词与播放控制页面，与 Bot 播放状�
 
 ---
 
-## 歌词同步
+## 歌词与实时状态同步
 
-- **本地插值**：进度与歌词高亮按约 120ms 间隔用本地时间插值，避免仅靠 1 秒轮询导致的卡顿与不同步；页面切到后台时自动暂停轮询，切回后立即同步。
+- **SSE 实时推送 + 本地插值**：前端优先通过 `EventSource('/api/stream')` 订阅播放状态、队列与音量变更，断线时指数退避重连并自动降级为 3 秒轮询；歌词高亮按约 120ms 间隔用本地时间插值，页面切到后台时自动暂缓并在切回后立即同步。
 - **点击跳转与手动偏移**：点击任意歌词行可直接跳转到对应时间点；点击右上角「同步」可设置歌词整体提前/延后（`-1s`、`-0.5s`、`+0.5s`、`+1s`、重置），偏移写入 `localStorage`（键 `lyricOffset`），刷新后保留。
 
 ---
@@ -41,7 +41,7 @@ Web 播放器是一个独立的歌词与播放控制页面，与 Bot 播放状�
 
 ## 配置
 
-在 `config.py` 的 `WEB_PLAYER_CONFIG` 中设置：
+在 `config/settings.yaml` 的 `web_player` 段中设置：
 
 | 配置项 | 说明 |
 |--------|------|
@@ -50,16 +50,16 @@ Web 播放器是一个独立的歌词与播放控制页面，与 Bot 播放状�
 | `url` | 对外展示的访问地址，留空则自动检测；使用 Nginx 反代时填写对外域名，如 `https://your-domain.com` |
 | `token_ttl_seconds` | Web 随机访问令牌有效期（秒），`0` 表示不过期（不建议） |
 | `cookie_max_age_seconds` | 浏览器 cookie 有效期（秒）；未配置时默认与 `token_ttl_seconds` 一致 |
-| `cookie_secure` | 仅在 HTTPS 下发送 cookie（使用 Nginx + SSL 时设为 `True`） |
-| `send_link_enabled` | 是否在点歌通知中发送播放器链接（默认 `True`） |
+| `cookie_secure` | 仅在 HTTPS 下发送 cookie（使用 Nginx + SSL 时设为 `true`） |
+| `send_link_enabled` | 是否在点歌通知中发送播放器链接（默认 `true`） |
 | `link_idle_release_seconds` | 播放列表空闲超时后释放随机访问链接（秒，`0` 表示不释放） |
 | `admin_enabled` | 是否启用管理后台（访问 `/admin`） |
 | `admin_password` | 管理后台登录密码 |
 | `admin_session_ttl_seconds` | 后台会话有效期（秒） |
-| `admin_cookie_secure` | 后台 cookie 是否仅 HTTPS 发送（使用 Nginx + SSL 时设为 `True`） |
+| `admin_cookie_secure` | 后台 cookie 是否仅 HTTPS 发送（使用 Nginx + SSL 时设为 `true`） |
 | `trusted_proxy_cidrs` | 允许提供转发头的 TCP 代理网段；默认仅信任 IPv4/IPv6 回环 |
 
-> **注意**：长期配置只认 `config.py`。管理后台(`/admin` -> 配置)保存时会写回 `config.py`，并同步更新当前进程，不需要重启。
+> **注意**：长期配置只认 `config/settings.yaml`。管理后台(`/admin` -> 配置)保存时会原子写回 `config/settings.yaml`，并同步更新当前进程，不需要重启。
 > 旧项 `trust_proxy_header` 已移除；配置中仍存在时程序会拒绝启动并给出迁移提示。
 
 ---
@@ -76,10 +76,11 @@ HTTP (80) 自动 301 重定向到 HTTPS。Compose 会固定 Nginx 网络地址�
 | 路径 | 处理方式 |
 |------|----------|
 | `/` | 转发到 Bot Web 播放器与屏幕共享页面 (`bot:8080`) |
+| `= /api/stream` | 播放器 SSE 实时流，显式关闭 `proxy_buffering` / `proxy_cache` 并延长读超时 |
 | `/admin`、`/admin/*`、`/admin-assets/bundle/*` | 公网播放器入口默认返回 `404`，避免通过播放器链接发现后台 |
 | `/admin/api/overview/stream` | 在独立的管理后台子域名（见 Nginx 配置中的注释模板）内禁用缓冲以保证 SSE 实时推送 |
 
-> 网易云音乐 API (`netease-api:3000`) 仅供 Bot 在内部网络访问，不通过 Nginx 暴露到公网。管理后台默认不从公网播放器域名暴露，建议通过 SSH 隧道（裸机 `ssh -L 18080:127.0.0.1:8080 user@server`，Compose 可给 `bot` 增加 `127.0.0.1:18080:8080`）或启用配置中的独立隐藏子域名访问。若不使用 Nginx（如单端口直出或云平台单入口），可在 `WEB_PLAYER_CONFIG["admin_path"]`（或环境变量 `BOT_WEB_ADMIN_PATH`）设置自定义随机路径前缀（如 `/ops-9f3k2m`），应用层会自动拦截原 `/admin` 并返回 `404`。管理后台会话 Cookie 作用域会自动限定为当前 `admin_path`。
+> 网易云音乐 API (`netease-api:3000`) 仅供 Bot 在内部网络访问，不通过 Nginx 暴露到公网。管理后台默认不从公网播放器域名暴露，建议通过 SSH 隧道（裸机 `ssh -L 18080:127.0.0.1:8080 user@server`，Compose 可给 `bot` 增加 `127.0.0.1:18080:8080`）或启用配置中的独立隐藏子域名访问。若不使用 Nginx（如单端口直出或云平台单入口），可在 `web_player.admin_path`（或环境变量 `BOT_WEB_ADMIN_PATH`）设置自定义随机路径前缀（如 `/ops-9f3k2m`），应用层会自动拦截原 `/admin` 并返回 `404`。管理后台会话 Cookie 作用域会自动限定为当前 `admin_path`。
 
 ### SSL 证书
 
@@ -92,11 +93,11 @@ nginx/ssl/key.pem    # 私钥
 
 ### 启用 HTTPS 后的配置变更
 
-在 `config.py` 或管理后台中设置：
+在 `config/settings.yaml` 或管理后台中设置：
 
-- `WEB_PLAYER_CONFIG["url"]` = `https://your-domain.com`
-- `WEB_PLAYER_CONFIG["cookie_secure"]` = `True`
-- `WEB_PLAYER_CONFIG["admin_cookie_secure"]` = `True`
+- `web_player.url` = `"https://your-domain.com"`
+- `web_player.cookie_secure` = `true`
+- `web_player.admin_cookie_secure` = `true`
 
 ---
 
@@ -104,12 +105,13 @@ nginx/ssl/key.pem    # 私钥
 
 以下为 Web 播放器服务提供的接口，根路径为 `http://<host>:<port>`。
 
-播放器 API 由 `src/web/web_player.py` 提供；Admin 后台 API 由 `src/web/web_player_admin.py`（`APIRouter`）提供；配置管理由 `src/web/web_player_config.py` 集中处理。
+播放器接口在 `src/interfaces/web/web_player.py`，共享对象和状态推送在 `src/interfaces/web/runtime.py`，后台接口在 `src/interfaces/web/admin/`，配置读写和热更新在 `src/interfaces/web/web_player_config.py`。
 
-### 播放状态
+### 播放状态与实时流
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
+| GET | `/api/stream` | SSE 实时状态流（`text/event-stream`），推送 `event: state` 与 `event: unauthorized` |
 | GET | `/api/status` | 当前播放状态：`playing`、`paused`、歌曲信息、`progress`（秒）、`duration`、`volume` 等 |
 
 无播放时返回 `{"playing": false}`。
@@ -188,13 +190,14 @@ nginx/ssl/key.pem    # 私钥
 |------|------|------|
 | POST | `/admin/api/login` | 登录。Body: `{"password":"..."}` |
 | POST | `/admin/api/logout` | 退出登录 |
-| GET | `/admin/api/me` | 当前登录状态 |
+| GET | `/admin/api/me` | 当前登录状态（含 `admin_base` 与 `plugin_nav`） |
+| GET | `/admin/api/nav` | 当前已加载插件的管理后台导航项（JSON） |
 | GET | `/admin/api/overview` | 运行概览（Redis、队列、播放状态、统计摘要） |
 | GET | `/admin/api/statistics?days=7&top_page=1&top_page_size=10` | 统计详情（近 N 天、Top 歌曲〔基于 play_history 聚合〕、最近歌曲） |
 | GET | `/admin/api/logs?tail=200&level=important` | 读取日志尾部；`level` 支持 `important`（默认，过滤 DEBUG 与底层库噪声）、`warn`（仅警告与错误）、`all`（全部原始日志） |
 | GET | `/admin/api/config` | 获取后台可编辑配置快照 |
-| POST | `/admin/api/config` | 写入 `config.py` 并立即更新当前进程。Body: `{"updates": {...}, "persist": true}` |
-| POST | `/admin/api/config/reset` | 从 `config.py` 重新加载配置并立即生效 |
+| POST | `/admin/api/config` | 原子写入 `config/settings.yaml` 并立即更新当前进程。Body: `{"updates": {...}, "persist": true}` |
+| POST | `/admin/api/config/reset` | 从 `config/settings.yaml` 重新加载配置并立即生效 |
 | POST | `/admin/api/control` | 播放控制（同 `/api/control`） |
 | POST | `/admin/api/queue/clear` | 清空播放队列 |
 | GET | `/admin/api/queue?page=1&page_size=10` | 获取分页队列详情（含索引） |
@@ -286,7 +289,7 @@ nginx/ssl/key.pem    # 私钥
 
 > 成员管理相关接口（`/admin/api/areas`、`/admin/api/members/*`、`/admin/api/send-message`、`/admin/api/send-announcement` 等）见 [命令文档 - 管理后台 API](commands.md#管理后台-api)。
 
-`/admin/api/config` 当前支持分组：`web_player`、`screen_share`、`auto_recall`、`area_join_notify`、`oopz`、`netease`、`redis`、`music`、`command_cooldown`、`qq_music`、`bilibili_music`、`message_stats`。管理后台会按已加载插件动态联动导航与配置项（例如未加载 `screen_share` 插件时，配置页与域管理会自动隐藏屏幕共享相关项且保存时不覆盖原有配置）；关键词回复、定时任务的配置改由对应插件的 `config/plugins/<插件名>/config.json` 管理。
+`/admin/api/config` 当前支持核心配置分组：`web_player`、`auto_recall`、`area_join_notify`、`playing_state`、`oopz`、`netease`、`redis`、`music`、`command_cooldown`、`qq_music`、`bilibili_music`。管理后台会通过 `/admin/api/nav` 按已加载插件动态联动导航与域管理项；屏幕共享、统计、关键词回复与定时任务的配置均由对应插件的 `config/plugins/<插件名>/config.json` 独立管理。
 
 ---
 
@@ -294,27 +297,28 @@ nginx/ssl/key.pem    # 私钥
 
 | 路径 | 职责 |
 |------|------|
-| `src/web/web_player.py` | FastAPI 主应用实例、播放器 API 路由（`/api/*`）、静态产物挂载（`/admin-assets`、`/player-assets`） |
-| `src/web/web_player_admin.py` | Admin 路由入口：聚合 `web.admin` 包路由为 `admin_router`，对 `web_player` 与旧调用方保持稳定 facade |
-| `src/web/admin/` | Admin 后台路由包：`pages`（页面）/`auth`（登录）/`config`（配置+第三方登录）/`music`（播放、统计、系统）/`plugins`（插件管理）/`members`（成员、频道、域配置、域邀请、Bot 管理员、消息）/`shared`（共享工具） |
-| `plugins/screen_share/` | 屏幕共享插件，动态注册页面、后台管理 API 和导航，包含 TypeScript 源码和编译产物 |
-| `src/web/web_player_config.py` | 配置常量引用、分组定义、基线值、config.py 写回与热更新 |
-| `ui/src/admin/` | 管理后台 React + TypeScript + Framer Motion SPA 源码 |
-| `ui/src/player/` | Web 播放器 React + TypeScript + Framer Motion SPA 源码 |
-| `ui/public/` | 前端入口 HTML 与 Vite 编译产物（运行与 Docker 镜像直接使用，不依赖 Node.js） |
+| `src/interfaces/web/runtime.py` | 集中管理 Web 用到的共享对象（音乐模块、插件、Redis）和播放器实时推送 |
+| `src/interfaces/web/web_player.py` | 创建 FastAPI 应用、登录校验、播放器接口、`/api/stream` 实时推送和静态文件挂载 |
+| `src/interfaces/web/web_player_admin.py` | 后台路由的兼容入口，对外导出 `admin_router` |
+| `src/interfaces/web/admin/` | 后台各功能接口：`pages` / `auth` / `config` / `music` / `plugins` / `members` / `articles` / `shared` |
+| `src/interfaces/web/web_player_config.py` | 配置校验、`config/settings.yaml` 原子写回和热更新 |
+| `plugins/screen_share/` | 屏幕共享插件，自带 `client/` 前端源码与 `assets/` 网页文件，动态注册页面、后台接口和导航 |
+| `ui/src/admin/` | 管理后台 React 19 + TypeScript 源码（按功能拆成多个页面和子组件） |
+| `ui/src/player/` | Web 播放器 React 19 + TypeScript 源码（带 SSE 实时同步） |
+| `ui/public/` | 前端入口 HTML 和编译输出目录（`bundle/` 编译产物已忽略，不提交 Git） |
 
-修改前端源码后，在 `ui/` 目录重新构建产物：
+本地开发或直接源码运行时，在 `ui/` 目录打包管理后台和 Web 播放器：
 
 ```bash
 cd ui
-npm install
+npm ci
 npm run typecheck
 npm run build
 ```
 
-也可按需单独构建管理后台或 Web 播放器：`npm run build:admin` / `npm run build:player`。
+也可以按需单独打包：`npm run build:admin` 或 `npm run build:player`。如果要启用或修改屏幕共享插件前端，在 `plugins/screen_share/client/` 目录单独执行 `npm ci && npm run build`。用 Docker 部署的话打镜像时会自动把主程序和插件的前端都编好，最终运行镜像里不装 Node.js。
 
 ## 相关文档
 
-- [系统架构](architecture.md) — Web 播放器与 Redis、music 模块的协作及 Redis 键、Web 命令格式
-- [配置说明](configuration.md) — `WEB_PLAYER_CONFIG` 等配置项
+- [系统架构](architecture.md) — 播放器实时推送、播放控制和 Redis 键约定
+- [配置说明](configuration.md) — `web_player` 等配置项
