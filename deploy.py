@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -29,17 +30,21 @@ NETEASE_DEFAULT_DIR = "NeteaseCloudMusicApi"
 REDIS_HOST, REDIS_PORT = "127.0.0.1", 6379
 UI_DIR = ROOT / "ui"
 UI_PUBLIC_DIR = UI_DIR / "public"
-UI_REQUIRED_ASSETS = (
-    "player.html",
-    "admin/admin-shell-template.html",
+UI_COMPILED_ASSETS = (
     "admin/bundle/admin-app.js",
     "admin/bundle/admin-app.css",
     "player/bundle/player-app.js",
     "player/bundle/player-app.css",
 )
+UI_REQUIRED_ASSETS = (
+    "player.html",
+    "admin/admin-shell-template.html",
+    *UI_COMPILED_ASSETS,
+)
 SCREEN_SHARE_CLIENT_DIR = ROOT / "plugins" / "screen_share" / "client"
 SCREEN_SHARE_ASSET_DIR = ROOT / "plugins" / "screen_share" / "assets"
-SCREEN_SHARE_REQUIRED_ASSETS = ("index.html", "style.css", "app.js")
+SCREEN_SHARE_COMPILED_ASSETS = ("app.js",)
+SCREEN_SHARE_REQUIRED_ASSETS = ("index.html", "style.css", *SCREEN_SHARE_COMPILED_ASSETS)
 
 _STEP = 0
 
@@ -193,33 +198,89 @@ def install_browser(python: Path) -> None:
 # --------------------------------------------------------------------------
 
 
+_FRONTEND_IGNORED_DIRS = frozenset({"node_modules", "dist", "public", ".git", ".vite"})
+
+
+def _latest_mtime(paths: list[Path]) -> float:
+    """递归计算源码文件里最新的修改时间，跳过 node_modules 等无关目录。"""
+    latest = 0.0
+    for entry in paths:
+        if entry.is_file():
+            with contextlib.suppress(OSError):
+                latest = max(latest, entry.stat().st_mtime)
+        elif entry.is_dir():
+            for root_dir, dirnames, filenames in os.walk(entry):
+                dirnames[:] = [d for d in dirnames if d not in _FRONTEND_IGNORED_DIRS]
+                root_path = Path(root_dir)
+                for filename in filenames:
+                    with contextlib.suppress(OSError):
+                        latest = max(latest, (root_path / filename).stat().st_mtime)
+    return latest
+
+
+def _assets_missing(base_dir: Path, required: tuple[str, ...]) -> list[str]:
+    return [
+        rel
+        for rel in required
+        if not (base_dir / rel).is_file() or (base_dir / rel).stat().st_size <= 0
+    ]
+
+
+def _compiled_assets_stale(
+    output_dir: Path,
+    compiled_outputs: tuple[str, ...],
+    source_paths: list[Path],
+) -> bool:
+    """判断源码是否比现有编译产物更新（无源码目录时按未过期处理）。"""
+    latest_src = _latest_mtime(source_paths)
+    if latest_src <= 0:
+        return False
+    try:
+        earliest_out = min((output_dir / rel).stat().st_mtime for rel in compiled_outputs)
+    except OSError:
+        return True
+    return latest_src > earliest_out
+
+
+def ui_assets_stale() -> bool:
+    """检查 ui/ 源码是否比已编译的前端产物更新。"""
+    if _assets_missing(UI_PUBLIC_DIR, UI_REQUIRED_ASSETS):
+        return False
+    source_paths = [
+        UI_DIR / "src",
+        UI_DIR / "package.json",
+        UI_DIR / "package-lock.json",
+        UI_DIR / "tsconfig.json",
+        UI_DIR / "vite.admin.config.ts",
+        UI_DIR / "vite.player.config.ts",
+    ]
+    return _compiled_assets_stale(UI_PUBLIC_DIR, UI_COMPILED_ASSETS, source_paths)
+
+
 def ui_assets_ready() -> bool:
-    """检查管理后台与 Web 播放器静态产物是否已构建就绪。"""
-    return all(
-        (UI_PUBLIC_DIR / rel).is_file()
-        and (UI_PUBLIC_DIR / rel).stat().st_size > 0
-        for rel in UI_REQUIRED_ASSETS
-    )
+    """检查管理后台与 Web 播放器静态产物是否已构建就绪且不落后于源码。"""
+    return not _assets_missing(UI_PUBLIC_DIR, UI_REQUIRED_ASSETS) and not ui_assets_stale()
 
 
 def setup_ui_assets(install: bool) -> None:
-    """校验管理后台与 Web 播放器静态产物；缺失时通过 ui/ 源码统一构建。"""
+    """校验管理后台与 Web 播放器静态产物；缺失或源码已更新时通过 ui/ 源码重新构建。"""
     if ui_assets_ready():
         say("Web 前端资源已就绪（无需 Node.js）")
         return
-    missing = [
-        rel
-        for rel in UI_REQUIRED_ASSETS
-        if not (UI_PUBLIC_DIR / rel).is_file()
-        or (UI_PUBLIC_DIR / rel).stat().st_size <= 0
-    ]
-    warn(f"Web 前端资源不完整：{'、'.join(missing)}")
+    missing = _assets_missing(UI_PUBLIC_DIR, UI_REQUIRED_ASSETS)
+    if missing:
+        warn(f"Web 前端资源不完整：{'、'.join(missing)}")
+    else:
+        warn("检测到 ui/ 前端源码比已编译产物更新，需要重新构建前端资源")
     if not install:
-        warn("已跳过安装，Web 播放器或管理后台可能无法正常展示")
+        warn("已跳过安装，Web 播放器或管理后台可能无法正常展示或仍停留在旧版本")
         return
     npm = "npm.cmd" if IS_WINDOWS else "npm"
     if not UI_DIR.is_dir() or not shutil.which(npm):
-        warn("缺少已编译的前端产物，且当前找不到 npm，无法自动构建（可安装 Node.js 或使用 Docker 部署）")
+        if missing:
+            warn("缺少已编译的前端产物，且当前找不到 npm，无法自动构建（可安装 Node.js 或使用 Docker 部署）")
+        else:
+            warn("当前找不到 npm，无法自动重建前端资源，页面可能会继续使用旧版本（可安装 Node.js 或使用 Docker 部署）")
         return
     say("从 ui/ 源码构建管理后台与 Web 播放器前端文件")
     install_cmd = [npm, "ci"] if (UI_DIR / "package-lock.json").is_file() else [npm, "install"]
@@ -237,33 +298,45 @@ def setup_ui_assets(install: bool) -> None:
     warn("Web 前端构建失败，Bot 其他功能仍可继续部署")
 
 
+def screen_share_assets_stale() -> bool:
+    """检查屏幕共享插件 client/ 源码是否比已编译的 app.js 更新。"""
+    if _assets_missing(SCREEN_SHARE_ASSET_DIR, SCREEN_SHARE_REQUIRED_ASSETS):
+        return False
+    source_paths = [SCREEN_SHARE_CLIENT_DIR] if SCREEN_SHARE_CLIENT_DIR.is_dir() else []
+    return _compiled_assets_stale(
+        SCREEN_SHARE_ASSET_DIR,
+        SCREEN_SHARE_COMPILED_ASSETS,
+        source_paths,
+    )
+
+
 def screen_share_assets_ready() -> bool:
-    """检查屏幕共享插件自带的网页文件是否已就绪。"""
-    return all(
-        (SCREEN_SHARE_ASSET_DIR / name).is_file()
-        and (SCREEN_SHARE_ASSET_DIR / name).stat().st_size > 0
-        for name in SCREEN_SHARE_REQUIRED_ASSETS
+    """检查屏幕共享插件自带的网页文件是否已就绪且不落后于源码。"""
+    return (
+        not _assets_missing(SCREEN_SHARE_ASSET_DIR, SCREEN_SHARE_REQUIRED_ASSETS)
+        and not screen_share_assets_stale()
     )
 
 
 def setup_screen_share_assets(install: bool) -> None:
-    """校验屏幕共享插件网页文件；缺失时从插件自己的 client/ 目录编译。"""
+    """校验屏幕共享插件网页文件；缺失或源码更新时从插件自己的 client/ 目录编译。"""
     if screen_share_assets_ready():
         say("屏幕共享网页资源已就绪（无需 Node.js）")
         return
-    missing = [
-        name
-        for name in SCREEN_SHARE_REQUIRED_ASSETS
-        if not (SCREEN_SHARE_ASSET_DIR / name).is_file()
-        or (SCREEN_SHARE_ASSET_DIR / name).stat().st_size <= 0
-    ]
-    warn(f"屏幕共享网页资源不完整：{'、'.join(missing)}")
+    missing = _assets_missing(SCREEN_SHARE_ASSET_DIR, SCREEN_SHARE_REQUIRED_ASSETS)
+    if missing:
+        warn(f"屏幕共享网页资源不完整：{'、'.join(missing)}")
+    else:
+        warn("检测到屏幕共享插件前端源码已更新，需要重新构建网页文件")
     if not install:
-        warn("已跳过安装，屏幕共享暂不可用")
+        warn("已跳过安装，屏幕共享可能不可用或仍停留在旧版本")
         return
     npm = "npm.cmd" if IS_WINDOWS else "npm"
     if not SCREEN_SHARE_CLIENT_DIR.is_dir() or not shutil.which(npm):
-        warn("缺少屏幕共享编译产物，且当前找不到 npm，无法自动构建")
+        if missing:
+            warn("缺少屏幕共享编译产物，且当前找不到 npm，无法自动构建")
+        else:
+            warn("当前找不到 npm，无法自动重建屏幕共享网页，可能会继续使用旧版本")
         return
     say("从屏幕共享插件内置的 client/ 源码构建网页文件")
     install_cmd = (

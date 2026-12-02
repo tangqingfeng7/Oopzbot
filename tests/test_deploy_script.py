@@ -576,6 +576,119 @@ class UiAssetsTest(unittest.TestCase):
                 ],
             )
 
+    def test_setup_ui_assets_rebuilds_when_source_is_newer_than_bundle(self) -> None:
+        import os
+        import tempfile
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ui_dir = Path(tmp) / "ui"
+            public_dir = ui_dir / "public"
+            src_dir = ui_dir / "src" / "admin"
+            src_dir.mkdir(parents=True)
+            (ui_dir / "package-lock.json").write_text("{}", encoding="utf-8")
+            src_file = src_dir / "App.tsx"
+            src_file.write_text("export const v = 2;", encoding="utf-8")
+
+            old_time = time.time() - 120
+            for rel in deploy.UI_REQUIRED_ASSETS:
+                target = public_dir / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("old-bundle", encoding="utf-8")
+                os.utime(target, (old_time, old_time))
+
+            new_time = time.time() + 10
+            os.utime(src_file, (new_time, new_time))
+
+            def fake_run_ok(cmd: list[str], **kwargs: Any) -> bool:
+                if cmd[-1] == "build":
+                    rebuilt_time = new_time + 10
+                    for rel in deploy.UI_COMPILED_ASSETS:
+                        target = public_dir / rel
+                        target.write_text("new-bundle", encoding="utf-8")
+                        os.utime(target, (rebuilt_time, rebuilt_time))
+                return True
+
+            with (
+                patch.object(deploy, "IS_WINDOWS", False),
+                patch.object(deploy, "UI_DIR", ui_dir),
+                patch.object(deploy, "UI_PUBLIC_DIR", public_dir),
+                patch.object(deploy.shutil, "which", return_value="/usr/bin/npm"),
+                patch.object(deploy, "run_ok", side_effect=fake_run_ok) as run_ok,
+            ):
+                self.assertTrue(deploy.ui_assets_stale())
+                self.assertFalse(deploy.ui_assets_ready())
+                deploy.setup_ui_assets(install=True)
+                self.assertFalse(deploy.ui_assets_stale())
+                self.assertTrue(deploy.ui_assets_ready())
+
+            self.assertEqual(
+                [c.args[0] for c in run_ok.call_args_list],
+                [["npm", "ci"], ["npm", "run", "typecheck"], ["npm", "run", "build"]],
+            )
+
+    def test_setup_screen_share_assets_rebuilds_when_client_source_is_newer(self) -> None:
+        import os
+        import tempfile
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            asset_dir = base / "assets"
+            client_dir = base / "client"
+            (client_dir / "src").mkdir(parents=True)
+            asset_dir.mkdir(parents=True)
+            (client_dir / "package-lock.json").write_text("{}", encoding="utf-8")
+            src_file = client_dir / "src" / "main.ts"
+            src_file.write_text("export const x = 2;", encoding="utf-8")
+
+            old_time = time.time() - 120
+            for name in deploy.SCREEN_SHARE_REQUIRED_ASSETS:
+                p = asset_dir / name
+                p.write_text("old", encoding="utf-8")
+                os.utime(p, (old_time, old_time))
+
+            new_time = time.time() + 10
+            os.utime(src_file, (new_time, new_time))
+
+            def fake_run_ok(cmd: list[str], **kwargs: Any) -> bool:
+                if cmd[-1] == "build":
+                    rebuilt_time = new_time + 10
+                    out = asset_dir / "app.js"
+                    out.write_text("new", encoding="utf-8")
+                    os.utime(out, (rebuilt_time, rebuilt_time))
+                return True
+
+            with (
+                patch.object(deploy, "IS_WINDOWS", False),
+                patch.object(deploy, "SCREEN_SHARE_ASSET_DIR", asset_dir),
+                patch.object(deploy, "SCREEN_SHARE_CLIENT_DIR", client_dir),
+                patch.object(deploy.shutil, "which", return_value="/usr/bin/npm"),
+                patch.object(deploy, "run_ok", side_effect=fake_run_ok) as run_ok,
+            ):
+                self.assertTrue(deploy.screen_share_assets_stale())
+                self.assertFalse(deploy.screen_share_assets_ready())
+                deploy.setup_screen_share_assets(install=True)
+                self.assertFalse(deploy.screen_share_assets_stale())
+                self.assertTrue(deploy.screen_share_assets_ready())
+
+            self.assertEqual(
+                [c.args[0] for c in run_ok.call_args_list],
+                [["npm", "ci"], ["npm", "run", "typecheck"], ["npm", "run", "build"]],
+            )
+
+    def test_sealos_dockerfile_matches_multistage_ui_and_json_config_if_present(self) -> None:
+        sealos_df = REPO_ROOT / ".sealos" / "Dockerfile.bot"
+        if not sealos_df.is_file():
+            self.skipTest(".sealos/Dockerfile.bot not present in workspace")
+        content = sealos_df.read_text(encoding="utf-8")
+        self.assertNotIn("config.example.py", content)
+        self.assertNotIn("private_key.example.py", content)
+        self.assertIn("AS ui-builder", content)
+        self.assertIn("COPY --from=ui-builder", content)
+        self.assertIn("/build/plugins/*/client", content)
+        self.assertIn("settings.example.yaml", content)
+
 
 if __name__ == "__main__":
     unittest.main()
