@@ -76,9 +76,9 @@ _VALID_PLAY_MODES = {
     PLAY_MODE_STOP,
 }
 
-_SSE_POLL_FALLBACK_SECONDS = 1.0
 _SSE_KEEPALIVE_SECONDS = 15.0
 _SSE_TOKEN_RECHECK_SECONDS = 30.0
+_SSE_EXTERNAL_SYNC_SECONDS = 5.0
 
 
 def _normalize_volume(value: object, fallback: int | None = None) -> int:
@@ -341,15 +341,29 @@ def create_player_router() -> APIRouter:
 
         client_token = request.cookies.get(WEB_TOKEN_COOKIE, "")
 
+        async def _load_snapshot(target_area: str) -> tuple[tuple[Any, str], str]:
+            redis_conn = await runtime.get_redis()
+            status_payload, status_sig = await _build_status_payload(
+                redis_conn,
+                target_area,
+            )
+            queue_payload = await _build_queue_payload(redis_conn, target_area)
+            queue_sig = compact_json(queue_payload)
+            body = compact_json({
+                "status": status_payload,
+                "queue": queue_payload,
+            })
+            return (status_sig, queue_sig), body
+
         async def _event_stream():
             last_signature: tuple[Any, str] | None = None
             last_push_at = time.monotonic()
             last_token_check_at = last_push_at
-            with runtime.subscribe_playback() as changed:
+            needs_refresh = True
+            with runtime.subscribe_playback(resolved_area) as changed:
                 while not runtime.closing:
                     if await request.is_disconnected():
                         break
-                    changed.clear()
                     now = time.monotonic()
                     if now - last_token_check_at >= _SSE_TOKEN_RECHECK_SECONDS:
                         last_token_check_at = now
@@ -362,36 +376,56 @@ def create_player_router() -> APIRouter:
                             await touch_access(redis_client=redis_conn)
                         except Exception:
                             logger.debug("/api/stream 校验令牌失败", exc_info=True)
+
+                    if needs_refresh:
+                        changed.clear()
+                        try:
+                            max_age = (
+                                _SSE_EXTERNAL_SYNC_SECONDS
+                                if runtime.music is None
+                                else None
+                            )
+                            snapshot = await runtime.get_playback_snapshot(
+                                resolved_area,
+                                _load_snapshot,
+                                max_age=max_age,
+                            )
+                            if snapshot.signature != last_signature:
+                                yield f"event: state\ndata: {snapshot.body}\n\n"
+                                last_signature = snapshot.signature
+                                last_push_at = now
+                            elif now - last_push_at >= _SSE_KEEPALIVE_SECONDS:
+                                yield ": keepalive\n\n"
+                                last_push_at = now
+                        except Exception as exc:
+                            logger.debug("/api/stream 推送快照异常: %s", exc)
+                            if now - last_push_at >= _SSE_KEEPALIVE_SECONDS:
+                                yield ": keepalive\n\n"
+                                last_push_at = now
+                    elif now - last_push_at >= _SSE_KEEPALIVE_SECONDS:
+                        yield ": keepalive\n\n"
+                        last_push_at = now
+
+                    if runtime.closing:
+                        break
+
+                    # 保活心跳与队列重读彻底分开：进程内 Bot 模式空闲时只发保活不重读 Redis。
+                    elapsed_push = time.monotonic() - last_push_at
+                    elapsed_token = time.monotonic() - last_token_check_at
+                    wait_timeout = min(
+                        max(0.05, _SSE_KEEPALIVE_SECONDS - elapsed_push),
+                        max(0.05, _SSE_TOKEN_RECHECK_SECONDS - elapsed_token),
+                    )
+                    if runtime.music is None:
+                        wait_timeout = min(wait_timeout, _SSE_EXTERNAL_SYNC_SECONDS)
+
                     try:
-                        redis_conn = await runtime.get_redis()
-                        status_payload, status_sig = await _build_status_payload(
-                            redis_conn,
-                            resolved_area,
-                        )
-                        queue_payload = await _build_queue_payload(redis_conn, resolved_area)
-                        queue_sig = compact_json(queue_payload)
-                        signature = (status_sig, queue_sig)
-                        if signature != last_signature:
-                            body = compact_json({
-                                "status": status_payload,
-                                "queue": queue_payload,
-                            })
-                            yield f"event: state\ndata: {body}\n\n"
-                            last_signature = signature
-                            last_push_at = now
-                        elif now - last_push_at >= _SSE_KEEPALIVE_SECONDS:
-                            yield ": keepalive\n\n"
-                            last_push_at = now
-                    except Exception as exc:
-                        logger.debug("/api/stream 推送快照异常: %s", exc)
-                        if now - last_push_at >= _SSE_KEEPALIVE_SECONDS:
-                            yield ": keepalive\n\n"
-                            last_push_at = now
-                    with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(
-                            changed.wait(),
-                            timeout=_SSE_POLL_FALLBACK_SECONDS,
-                        )
+                        await asyncio.wait_for(changed.wait(), timeout=wait_timeout)
+                        woken_by_event = True
+                    except asyncio.TimeoutError:
+                        woken_by_event = False
+
+                    needs_refresh = woken_by_event or (runtime.music is None)
 
         return StreamingResponse(
             _event_stream(),
@@ -873,6 +907,7 @@ def create_web_app(runtime: WebRuntimeState | None = None) -> FastAPI:
     app_runtime = runtime if runtime is not None else WebRuntimeState()
     application = FastAPI(title="Oopz Music Player", docs_url=None, redoc_url=None)
     application.state.runtime = app_runtime
+    app_runtime.bind_app(application)
 
     os.makedirs(os.path.join(_PLAYER_ASSETS_DIR, "bundle"), exist_ok=True)
     if os.path.isdir(_ADMIN_ASSETS_DIR):
@@ -923,6 +958,34 @@ def run_server(host: str | None = None, port: int | None = None) -> None:
     )
 
 
+_REAL_UVICORN_SERVER = uvicorn.Server
+
+
+class _ManagedUvicornServer(uvicorn.Server):
+    """由 BotApplication 统一接管信号，并在端口真正监听成功后发出就绪事件。"""
+
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.started_event = asyncio.Event()
+
+    @contextlib.contextmanager
+    def capture_signals(self):
+        yield
+
+    def install_signal_handlers(self) -> None:
+        return None
+
+    async def startup(self, sockets=None) -> None:
+        try:
+            await super().startup(sockets=sockets)
+        except SystemExit as exc:
+            raise RuntimeError(
+                f"Web 播放器启动失败，无法监听 {self.config.host}:{self.config.port} (exit={exc.code})"
+            ) from exc
+        if self.started:
+            self.started_event.set()
+
+
 class WebPlayerService:
     """与 Bot 共用事件循环的可停止 Uvicorn 服务。"""
 
@@ -936,10 +999,22 @@ class WebPlayerService:
         self.host = host or cfg.web_host()
         self.port = port or cfg.web_port()
         self._app = asgi_app or app
-        self._server: uvicorn.Server | None = None
+        self._server: Any = None
         self._task: asyncio.Task[None] | None = None
 
-    async def start(self) -> None:
+    @property
+    def bound_port(self) -> int | None:
+        """返回实际监听端口（支持 port=0 动态分配场景）。"""
+        server = self._server
+        if server is None:
+            return None
+        for srv in getattr(server, "servers", None) or ():
+            for sock in getattr(srv, "sockets", None) or ():
+                with contextlib.suppress(OSError, IndexError, TypeError):
+                    return int(sock.getsockname()[1])
+        return None
+
+    async def start(self, startup_timeout: float = 15.0) -> None:
         if self._task is not None and not self._task.done():
             return
         runtime = getattr(self._app.state, "runtime", None)
@@ -952,14 +1027,61 @@ class WebPlayerService:
             log_level="warning",
             proxy_headers=False,
         )
-        self._server = uvicorn.Server(config)
-        self._task = asyncio.create_task(
-            self._server.serve(),
+        server: Any = (
+            _ManagedUvicornServer(config)
+            if uvicorn.Server is _REAL_UVICORN_SERVER
+            else uvicorn.Server(config)
+        )
+        self._server = server
+        task = asyncio.create_task(
+            server.serve(),
             name="web-player-uvicorn",
         )
-        await asyncio.sleep(0)
-        if self._task.done():
-            await self._task
+        self._task = task
+        started_event = getattr(server, "started_event", None)
+        if not isinstance(started_event, asyncio.Event):
+            await asyncio.sleep(0)
+            if task.done():
+                await task
+            return
+
+        started_waiter = asyncio.create_task(
+            started_event.wait(),
+            name="web-player-startup-waiter",
+        )
+        try:
+            done, _pending = await asyncio.wait(
+                {started_waiter, task},
+                timeout=max(0.1, startup_timeout),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                raise TimeoutError(
+                    f"Web 播放器在 {startup_timeout:.1f}s 内未完成监听 ({self.host}:{self.port})"
+                )
+            if task in done:
+                try:
+                    await task
+                except SystemExit as exc:
+                    raise RuntimeError(
+                        f"Web 播放器启动失败，无法监听 {self.host}:{self.port} (exit={exc.code})"
+                    ) from exc
+                if not started_event.is_set():
+                    raise RuntimeError(
+                        f"Web 播放器启动提前退出，未能监听 {self.host}:{self.port}"
+                    )
+        except BaseException:
+            if not started_waiter.done():
+                started_waiter.cancel()
+            with contextlib.suppress(BaseException):
+                await started_waiter
+            await self.stop(timeout=2.0)
+            raise
+        finally:
+            if not started_waiter.done():
+                started_waiter.cancel()
+            with contextlib.suppress(BaseException):
+                await started_waiter
 
     async def stop(self, timeout: float = 5.0) -> None:
         server = self._server

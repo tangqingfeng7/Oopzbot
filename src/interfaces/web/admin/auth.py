@@ -83,23 +83,23 @@ async def admin_logout(request: Request):
 
 
 @router.get("/admin/api/me")
-def admin_me():
+def admin_me(request: Request):
     admin_base = cfg.admin_path()
     return JSONResponse({
         "ok": True,
         "role": "admin",
         "admin_base": admin_base,
-        "plugin_nav": admin_navigation_for_base(admin_base),
+        "plugin_nav": admin_navigation_for_base(admin_base, app=request.app),
     })
 
 
 @router.get("/admin/api/nav")
-def admin_nav():
+def admin_nav(request: Request):
     admin_base = cfg.admin_path()
     return JSONResponse({
         "ok": True,
         "admin_base": admin_base,
-        "plugin_nav": admin_navigation_for_base(admin_base),
+        "plugin_nav": admin_navigation_for_base(admin_base, app=request.app),
     })
 
 

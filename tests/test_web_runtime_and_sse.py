@@ -6,8 +6,10 @@ import asyncio
 import json
 import sys
 import unittest
+from collections.abc import MutableMapping
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 try:
@@ -263,11 +265,11 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         events_queue: asyncio.Queue[dict] = asyncio.Queue()
         disconnected = asyncio.Event()
 
-        async def asgi_receive() -> dict:
+        async def asgi_receive() -> MutableMapping[str, Any]:
             await disconnected.wait()
             return {"type": "http.disconnect"}
 
-        async def asgi_send(message: dict) -> None:
+        async def asgi_send(message: MutableMapping[str, Any]) -> None:
             nonlocal status_code
             msg_type = message.get("type")
             if msg_type == "http.response.start":
@@ -363,6 +365,178 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("proxy_buffering off;", block)
                 self.assertIn("proxy_cache off;", block)
                 self.assertIn("proxy_read_timeout", block)
+
+    async def test_plugin_routes_and_navigation_are_isolated_per_app_instance(self) -> None:
+        from fastapi import APIRouter
+        from fastapi.responses import PlainTextResponse
+
+        from infrastructure.runtime.bot_runtime import PluginHost
+
+        rt_a = WebRuntimeState(redis_override=_InMemoryRedis())
+        rt_b = WebRuntimeState(redis_override=_InMemoryRedis())
+        self.addAsyncCleanup(rt_a.close)
+        self.addAsyncCleanup(rt_b.close)
+        app_a = web_player.create_web_app(rt_a)
+        app_b = web_player.create_web_app(rt_b)
+
+        host_a = PluginHost(SimpleNamespace(sender=None, music=None, plugins=None), lambda: None)  # type: ignore[arg-type]
+        rt_a.bind(plugin_host=host_a)
+
+        ext_router = APIRouter()
+
+        @ext_router.get("/admin/custom-ext")
+        def custom_ext_page():
+            return PlainTextResponse("custom-ext-ok")
+
+        unregister = host_a.register_web(
+            ext_router,
+            admin_nav=AdminNavItem(key="custom-ext", href="/admin/custom-ext", label="自定义扩展"),
+        )
+        self.addCleanup(unregister)
+
+        with (
+            patch.object(web_player.cfg, "admin_enabled", return_value=True),
+            patch.object(web_player.cfg, "admin_path", return_value="/admin"),
+            patch.object(web_player, "is_admin_authorized", AsyncMock(return_value=True)),
+        ):
+            async with (
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app_a), base_url="http://test") as ca,
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app_b), base_url="http://test") as cb,
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=web_player.app), base_url="http://test") as c_default,
+            ):
+                self.assertEqual((await ca.get("/admin/custom-ext")).status_code, 200)
+                self.assertEqual((await ca.get("/admin/custom-ext")).text, "custom-ext-ok")
+                nav_a = (await ca.get("/admin/api/nav")).json()["plugin_nav"]
+                self.assertTrue(any(item["key"] == "custom-ext" for item in nav_a))
+                self.assertIn("/admin/custom-ext", (await ca.get("/admin")).text)
+
+                # 其他工厂实例与默认实例既看不到菜单，访问页面也返回 404
+                self.assertEqual((await cb.get("/admin/custom-ext")).status_code, 404)
+                nav_b = (await cb.get("/admin/api/nav")).json()["plugin_nav"]
+                self.assertFalse(any(item["key"] == "custom-ext" for item in nav_b))
+                self.assertNotIn("/admin/custom-ext", (await cb.get("/admin")).text)
+
+                self.assertEqual((await c_default.get("/admin/custom-ext")).status_code, 404)
+                nav_default = (await c_default.get("/admin/api/nav")).json()["plugin_nav"]
+                self.assertFalse(any(item["key"] == "custom-ext" for item in nav_default))
+
+        # 主前端对未内置组件的插件导航直接跳转其注册 href，而不是退回总览
+        app_tsx = (REPO_ROOT / "ui" / "src" / "admin" / "App.tsx").read_text(encoding="utf-8")
+        self.assertIn("BUILTIN_PAGE_KEYS", app_tsx)
+        self.assertIn("window.location.assign(target.href)", app_tsx)
+
+    async def test_sse_notifies_per_area_reuses_snapshot_and_separates_keepalive_from_redis(self) -> None:
+        redis = await self._seed_player_redis("tok-multi", "area-A")
+        lrange_calls: dict[str, int] = {}
+        orig_lrange = redis.lrange
+
+        async def counted_lrange(key: str, start: int, end: int):
+            lrange_calls[key] = lrange_calls.get(key, 0) + 1
+            return await orig_lrange(key, start, end)
+
+        redis.lrange = counted_lrange  # type: ignore[method-assign]
+
+        music = _FakeMusicStub()
+        runtime = WebRuntimeState(redis_override=redis)
+        runtime.bind(music=music)
+        self.addAsyncCleanup(runtime.close)
+        app = web_player.create_web_app(runtime)
+
+        # 验证订阅按域隔离：通知 area-B 不会唤醒 area-A，全局通知才全唤醒
+        with runtime.subscribe_playback("area-A") as ev_a, runtime.subscribe_playback("area-B") as ev_b:
+            runtime.notify_playback_changed("area-B")
+            self.assertFalse(ev_a.is_set())
+            self.assertTrue(ev_b.is_set())
+            ev_b.clear()
+            runtime.notify_playback_changed("")
+            self.assertTrue(ev_a.is_set())
+            self.assertTrue(ev_b.is_set())
+
+        def _open_stream(area: str):
+            events: asyncio.Queue[dict] = asyncio.Queue()
+            keepalives = asyncio.Event()
+            disconnected = asyncio.Event()
+
+            async def asgi_receive() -> MutableMapping[str, Any]:
+                await disconnected.wait()
+                return {"type": "http.disconnect"}
+
+            async def asgi_send(message: MutableMapping[str, Any]) -> None:
+                if message.get("type") == "http.response.body":
+                    body = message.get("body", b"").decode("utf-8", errors="replace")
+                    if ": keepalive" in body:
+                        keepalives.set()
+                    for line in body.splitlines():
+                        if line.startswith("data: "):
+                            await events.put(json.loads(line[len("data: ") :]))
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": "/api/stream",
+                "raw_path": b"/api/stream",
+                "query_string": f"area={area}".encode("ascii"),
+                "headers": [(b"cookie", f"{WEB_TOKEN_COOKIE}=tok-multi".encode("ascii"))],
+                "client": ("127.0.0.1", 50000),
+                "server": ("test", 80),
+            }
+            task = asyncio.create_task(app(scope, asgi_receive, asgi_send))
+            return task, events, keepalives, disconnected
+
+        key_a = area_key(KEY_QUEUE, "area-A")
+        key_b = area_key(KEY_QUEUE, "area-B")
+
+        with patch.object(web_player, "_SSE_KEEPALIVE_SECONDS", 0.08):
+            t_a1, q_a1, ka_a1, disc_a1 = _open_stream("area-A")
+            t_a2, q_a2, ka_a2, disc_a2 = _open_stream("area-A")
+            t_b1, q_b1, _ka_b1, disc_b1 = _open_stream("area-B")
+            try:
+                await asyncio.wait_for(q_a1.get(), timeout=3.0)
+                await asyncio.wait_for(q_a2.get(), timeout=3.0)
+                await asyncio.wait_for(q_b1.get(), timeout=3.0)
+                # area-A 两个并发连接共享首帧快照，只读一次队列
+                self.assertEqual(lrange_calls.get(key_a, 0), 1)
+                self.assertEqual(lrange_calls.get(key_b, 0), 1)
+
+                # 空闲状态下等待多次保活心跳，不能再重读 Redis 队列
+                await asyncio.wait_for(ka_a1.wait(), timeout=2.0)
+                await asyncio.wait_for(ka_a2.wait(), timeout=2.0)
+                await asyncio.sleep(0.12)
+                self.assertEqual(lrange_calls.get(key_a, 0), 1)
+                self.assertEqual(lrange_calls.get(key_b, 0), 1)
+
+                # area-B 变化只唤醒 area-B，不触发 area-A 重读
+                await redis.set(
+                    area_key(KEY_CURRENT, "area-B"),
+                    json.dumps({"song_id": "b1", "name": "B域歌曲", "platform": "netease"}, ensure_ascii=False),
+                )
+                music.emit_change("area-B")
+                b_next = await asyncio.wait_for(q_b1.get(), timeout=3.0)
+                self.assertEqual(b_next["status"]["name"], "B域歌曲")
+                await asyncio.sleep(0.05)
+                self.assertEqual(lrange_calls.get(key_a, 0), 1)
+                self.assertEqual(lrange_calls.get(key_b, 0), 2)
+
+                # area-A 变化同时推送给两个订阅者，但共享一份快照只增加 1 次 Redis 队列读取
+                await redis.set(
+                    area_key(KEY_CURRENT, "area-A"),
+                    json.dumps({"song_id": "a1", "name": "A域新歌", "platform": "netease"}, ensure_ascii=False),
+                )
+                music.emit_change("area-A")
+                a1_next = await asyncio.wait_for(q_a1.get(), timeout=3.0)
+                a2_next = await asyncio.wait_for(q_a2.get(), timeout=3.0)
+                self.assertEqual(a1_next["status"]["name"], "A域新歌")
+                self.assertEqual(a2_next["status"]["name"], "A域新歌")
+                self.assertEqual(lrange_calls.get(key_a, 0), 2)
+            finally:
+                disc_a1.set()
+                disc_a2.set()
+                disc_b1.set()
+                await runtime.close()
+                await asyncio.wait_for(asyncio.gather(t_a1, t_a2, t_b1), timeout=3.0)
 
 
 if __name__ == "__main__":

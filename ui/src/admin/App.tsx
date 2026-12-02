@@ -34,6 +34,22 @@ import {
   ScreenSharePage,
 } from "./pages/PluginPages";
 
+const BUILTIN_PAGE_KEYS = new Set([
+  "dashboard",
+  "music",
+  "config",
+  "stats",
+  "members",
+  "areas",
+  "articles",
+  "plugins",
+  "system",
+  "keyword-reply",
+  "scheduler",
+  "screen-share",
+  "activity",
+]);
+
 const pageVariants = {
   enter: (dir: number) => ({
     opacity: 0,
@@ -130,6 +146,11 @@ export function App() {
     (nextKey: string, push = true) => {
       const target = navItems.find((n) => n.key === nextKey);
       if (!target) return;
+      // 主前端没有内置组件的插件页面，直接跳到插件注册的独立地址
+      if (!BUILTIN_PAGE_KEYS.has(target.key)) {
+        window.location.assign(target.href);
+        return;
+      }
       const oldIdx = navItems.findIndex((n) => n.key === activeKey);
       const newIdx = navItems.findIndex((n) => n.key === nextKey);
       setDirection(newIdx >= oldIdx ? 1 : -1);
@@ -224,7 +245,20 @@ export function App() {
       case "scheduler": return <SchedulerPage />;
       case "screen-share": return <ScreenSharePage />;
       case "activity": return <ActivityPage />;
-      default: return <OverviewPage />;
+      default: {
+        const externalPlugin = navItems.find((n) => n.key === activeKey && n.isPlugin);
+        if (externalPlugin) {
+          return (
+            <div className="ed-empty" style={{ margin: "auto", display: "grid", gap: 12, justifyItems: "center" }}>
+              <div>「{externalPlugin.label}」页面由插件独立提供</div>
+              <EdButton variant="primary" onClick={() => window.location.assign(externalPlugin.href)}>
+                打开插件页面
+              </EdButton>
+            </div>
+          );
+        }
+        return <OverviewPage />;
+      }
     }
   };
 

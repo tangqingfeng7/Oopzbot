@@ -1138,6 +1138,7 @@ class MusicHandler:
         mode = await self.get_play_mode(queue=q)
         if natural_end and mode == PLAY_MODE_STOP and current_song is not None:
             await q.clear_queue()
+            self.notify_state_changed(getattr(q, "area", ""))
             return None, PLAY_MODE_STOP
         if natural_end and mode == PLAY_MODE_SINGLE and current_song:
             return copy.deepcopy(current_song), PLAY_MODE_SINGLE
@@ -1169,7 +1170,9 @@ class MusicHandler:
         try:
             ps = {"start_time": self._play_start_time, "duration": self._play_duration}
             ps.update(overrides)
-            await (queue or self.queue).set_play_state(ps)
+            target_queue = queue or self.queue
+            await target_queue.set_play_state(ps)
+            self.notify_state_changed(getattr(target_queue, "area", ""))
         except Exception as e:
             logger.debug(f"更新 play_state 失败: {e}")
 
@@ -1589,6 +1592,7 @@ class MusicHandler:
                 session = self._advance_playback_generation_locked()
                 await self.playback.start_playing(song_data.get("duration_ms", 0), area=area)
                 await q.set_current(song_data)
+                self.notify_state_changed(area)
 
                 self.playback.start_stream_task(song_data, session)
                 await self.playback.preload_next_song_if_any(queue=q)

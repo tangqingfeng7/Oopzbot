@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
@@ -34,11 +34,22 @@ _GROUP_TO_PLATFORM = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class PlaybackSnapshot:
+    """按域复用的播放状态快照（已序列化，避免同域多连接重复读 Redis 与序列化）。"""
+
+    version: tuple[int, int]
+    signature: tuple[Any, str]
+    body: str
+    built_at: float
+
+
 @dataclass
 class WebRuntimeState:
     """挂在 FastAPI ``app.state.runtime`` 上的显式运行时状态容器。"""
 
     started_at: float = field(default_factory=time.time)
+    app: Any = field(default=None, repr=False)
     sender: SenderGateway | None = None
     oopz_client: Any = None
     music: Any = None
@@ -55,12 +66,26 @@ class WebRuntimeState:
         default_factory=lambda: ((), []),
         repr=False,
     )
-    _playback_waiters: dict[asyncio.Event, asyncio.AbstractEventLoop] = field(
+    _playback_waiters: dict[str, dict[asyncio.Event, asyncio.AbstractEventLoop]] = field(
+        default_factory=dict,
+        repr=False,
+    )
+    _global_playback_version: int = field(default=0, repr=False)
+    _area_playback_versions: dict[str, int] = field(default_factory=dict, repr=False)
+    _snapshot_cache: dict[str, PlaybackSnapshot] = field(default_factory=dict, repr=False)
+    _snapshot_locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = field(
         default_factory=dict,
         repr=False,
     )
     _waiters_lock: Lock = field(default_factory=Lock, repr=False)
     _closing: bool = field(default=False, repr=False)
+
+    def bind_app(self, app: Any) -> None:
+        """将当前运行时绑定到指定 FastAPI 应用实例，并同步给已绑定的 PluginHost。"""
+        self.app = app
+        binder = getattr(self.plugin_host, "bind_web_app", None)
+        if callable(binder):
+            binder(app)
 
     def bind(
         self,
@@ -91,6 +116,10 @@ class WebRuntimeState:
             self.plugins = plugins
         if plugin_host is not _UNSET:
             self.plugin_host = plugin_host
+            if self.app is not None:
+                binder = getattr(plugin_host, "bind_web_app", None)
+                if callable(binder):
+                    binder(self.app)
 
     # ------------------------------------------------------------------
     # Redis
@@ -309,24 +338,99 @@ class WebRuntimeState:
         ).add_song(body=body, area=area)
 
     # ------------------------------------------------------------------
-    # 播放状态变更事件中心（供 Web 播放器 /api/stream SSE 实时推送）
+    # 播放状态变更事件中心（供 Web 播放器 /api/stream SSE 按域实时推送与快照复用）
     # ------------------------------------------------------------------
 
+    def playback_version(self, area: str = "") -> tuple[int, int]:
+        area_key = str(area or "").strip()
+        with self._waiters_lock:
+            return (
+                self._global_playback_version,
+                self._area_playback_versions.get(area_key, 0),
+            )
+
+    def _snapshot_lock_for(self, area_key: str) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        entry = self._snapshot_locks.get(area_key)
+        if entry is None or entry[0] is not loop:
+            lock = asyncio.Lock()
+            self._snapshot_locks[area_key] = (loop, lock)
+            return lock
+        return entry[1]
+
+    async def get_playback_snapshot(
+        self,
+        area: str,
+        loader: Callable[[str], Awaitable[tuple[tuple[Any, str], str]]],
+        *,
+        max_age: float | None = None,
+    ) -> PlaybackSnapshot:
+        """按域复用最新一次已序列化的播放快照；并发唤醒时只读一次 Redis。"""
+        area_key = str(area or "").strip()
+
+        def _is_fresh(cached: PlaybackSnapshot | None, version: tuple[int, int]) -> bool:
+            if cached is None or cached.version != version:
+                return False
+            return max_age is None or (time.monotonic() - cached.built_at) < max_age
+
+        version = self.playback_version(area_key)
+        cached = self._snapshot_cache.get(area_key)
+        if _is_fresh(cached, version):
+            assert cached is not None
+            return cached
+
+        async with self._snapshot_lock_for(area_key):
+            version = self.playback_version(area_key)
+            cached = self._snapshot_cache.get(area_key)
+            if _is_fresh(cached, version):
+                assert cached is not None
+                return cached
+            signature, body = await loader(area_key)
+            snapshot = PlaybackSnapshot(
+                version=version,
+                signature=signature,
+                body=body,
+                built_at=time.monotonic(),
+            )
+            self._snapshot_cache[area_key] = snapshot
+            return snapshot
+
     @contextmanager
-    def subscribe_playback(self) -> Iterator[asyncio.Event]:
+    def subscribe_playback(self, area: str = "") -> Iterator[asyncio.Event]:
+        area_key = str(area or "").strip()
         event = asyncio.Event()
         loop = asyncio.get_running_loop()
         with self._waiters_lock:
-            self._playback_waiters[event] = loop
+            bucket = self._playback_waiters.setdefault(area_key, {})
+            bucket[event] = loop
         try:
             yield event
         finally:
             with self._waiters_lock:
-                self._playback_waiters.pop(event, None)
+                bucket = self._playback_waiters.get(area_key)
+                if bucket is not None:
+                    bucket.pop(event, None)
+                    if not bucket:
+                        self._playback_waiters.pop(area_key, None)
 
-    def notify_playback_changed(self, _area: str = "") -> None:
+    def notify_playback_changed(self, area: str = "") -> None:
+        area_key = str(area or "").strip()
+        waiters: list[tuple[asyncio.Event, asyncio.AbstractEventLoop]] = []
         with self._waiters_lock:
-            waiters = list(self._playback_waiters.items())
+            if area_key:
+                self._area_playback_versions[area_key] = (
+                    self._area_playback_versions.get(area_key, 0) + 1
+                )
+                self._snapshot_cache.pop(area_key, None)
+                for key in (area_key, ""):
+                    bucket = self._playback_waiters.get(key)
+                    if bucket:
+                        waiters.extend(bucket.items())
+            else:
+                self._global_playback_version += 1
+                self._snapshot_cache.clear()
+                for bucket in self._playback_waiters.values():
+                    waiters.extend(bucket.items())
         if not waiters:
             return
         try:
@@ -411,6 +515,7 @@ async def is_admin_authorized(
 
 
 __all__ = [
+    "PlaybackSnapshot",
     "WebRuntimeDep",
     "WebRuntimeState",
     "bind_request_runtime",
