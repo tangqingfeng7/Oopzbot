@@ -67,6 +67,13 @@ class AreaConfig:
     # None = 跟随全局 OOPZ_CONFIG.use_announcement_style；True/False = 域级强制
     use_announcement_style: bool | None = None
 
+    def allows_plugin(self, plugin_name: str) -> bool:
+        """该域是否允许某个插件工作：禁用名单优先，启用名单为空表示全部允许。"""
+        name = str(plugin_name or "").strip()
+        if name in self.plugins_disabled:
+            return False
+        return not self.plugins_enabled or name in self.plugins_enabled
+
     def get_plugin_setting(self, plugin_name: str, key: str, default: Any = None) -> Any:
         section = self.plugin_settings.get(plugin_name)
         if isinstance(section, Mapping):
@@ -100,6 +107,18 @@ class AreaConfigRegistry:
         self._global_default_channel: str = ""
         self._global_admin_uids: tuple[str, ...] = ()
         self._load()
+
+    def reload(self) -> None:
+        """按内存里最新的 AREA_CONFIGS 重建，供从文件重载配置后调用。"""
+        self._configs = {}
+        self._load()
+
+    def is_plugin_enabled(self, area_id: str, plugin_name: str) -> bool:
+        """插件在该域是否可用；没有域（如私信）或未单独配置的域不做限制。"""
+        area_id = str(area_id or "").strip()
+        if not area_id or area_id not in self._configs:
+            return True
+        return self._configs[area_id].allows_plugin(plugin_name)
 
     def _load(self) -> None:
         try:

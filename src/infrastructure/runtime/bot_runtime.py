@@ -21,7 +21,7 @@ from .plugin_runtime import (
 )
 
 if TYPE_CHECKING:
-    from fastapi import APIRouter
+    from fastapi import APIRouter, FastAPI
 
     from interfaces.web.plugin_routes import AdminNavItem
 
@@ -69,6 +69,8 @@ class PluginRuntime:
         self._registry = PluginRegistry()
         self._state_path = os.fspath(state_path) if state_path else _DEFAULT_PLUGIN_STATE_PATH
         self._capabilities: dict[str, object] = {}
+        # 管理员希望启用的插件；None 表示还没从状态文件读过。
+        self._desired: list[str] | None = None
 
     def register_capability(self, name: str, provider: object) -> Callable[[], None]:
         """由插件注册命名的可选运行时能力（如 message_stats），返回注销函数。"""
@@ -114,17 +116,17 @@ class PluginRuntime:
     def list_command_descriptors(self, public_only: bool = False) -> list[PluginDescriptor]:
         return self._registry.list_command_descriptors(public_only=public_only)
 
-    def has_public_mention_prefix(self, text: str) -> bool:
-        return self._registry.has_public_mention_prefix(text)
+    def has_public_mention_prefix(self, text: str, area: str = "") -> bool:
+        return self._registry.has_public_mention_prefix(text, area)
 
-    def has_public_slash_command(self, command: str) -> bool:
-        return self._registry.has_public_slash_command(command)
+    def has_public_slash_command(self, command: str, area: str = "") -> bool:
+        return self._registry.has_public_slash_command(command, area)
 
-    def has_admin_only_mention_prefix(self, text: str) -> bool:
-        return self._registry.has_admin_only_mention_prefix(text)
+    def has_admin_only_mention_prefix(self, text: str, area: str = "") -> bool:
+        return self._registry.has_admin_only_mention_prefix(text, area)
 
-    def has_admin_only_slash_command(self, command: str) -> bool:
-        return self._registry.has_admin_only_slash_command(command)
+    def has_admin_only_slash_command(self, command: str, area: str = "") -> bool:
+        return self._registry.has_admin_only_slash_command(command, area)
 
     async def try_dispatch_mention(
         self,
@@ -155,7 +157,14 @@ class PluginRuntime:
         return discover_plugins(self._plugins_dir)
 
     def enabled_plugin_names(self) -> list[str]:
+        """本次运行实际加载成功的插件。"""
         return [descriptor.name for descriptor in self.list_descriptors()]
+
+    def desired_plugin_names(self) -> list[str]:
+        """管理员希望启用的插件（下次启动会尝试加载），不受本次加载失败影响。"""
+        if self._desired is None:
+            return self.enabled_plugin_names()
+        return list(self._desired)
 
     def _read_state_sync(self) -> tuple[list[str] | None, set[str]]:
         """返回 (已启用插件, 曾成功加载过的插件)；状态文件缺失或损坏时启用列表为 None。"""
@@ -176,10 +185,22 @@ class PluginRuntime:
             return names, set(names)
         return names, {str(name) for name in known if str(name).strip()}
 
+    def _ensure_desired_sync(self) -> list[str]:
+        """第一次改启停前从状态文件补齐“希望启用”的名单，避免覆盖掉没加载成功的插件。"""
+        if self._desired is None:
+            enabled, _known = self._read_state_sync()
+            desired = list(enabled or [])
+            for name in self.enabled_plugin_names():
+                if name not in desired:
+                    desired.append(name)
+            self._desired = desired
+        return self._desired
+
     def _persist_enabled_plugins_sync(self) -> str | None:
         try:
-            enabled = self.enabled_plugin_names()
-            known = self._read_state_sync()[1] | set(enabled)
+            enabled = list(self._ensure_desired_sync())
+            # known 只记成功加载过的插件：从没加载成功的新插件下次仍按新插件处理。
+            known = self._read_state_sync()[1] | set(self.enabled_plugin_names())
             directory = os.path.dirname(self._state_path)
             if directory:
                 os.makedirs(directory, exist_ok=True)
@@ -198,6 +219,9 @@ class PluginRuntime:
         result = await load_plugin(self._registry, plugin_name, self._plugins_dir, handler=handler)
         if not result.ok:
             return result
+        desired = await asyncio.to_thread(self._ensure_desired_sync)
+        if plugin_name not in desired:
+            desired.append(plugin_name)
         error = await asyncio.to_thread(self._persist_enabled_plugins_sync)
         if error:
             return PluginOperationResult.failure(
@@ -211,6 +235,9 @@ class PluginRuntime:
         result = await unload_plugin(self._registry, plugin_name, handler=handler)
         if not result.ok:
             return result
+        desired = await asyncio.to_thread(self._ensure_desired_sync)
+        if plugin_name in desired:
+            desired.remove(plugin_name)
         error = await asyncio.to_thread(self._persist_enabled_plugins_sync)
         if error:
             return PluginOperationResult.failure(
@@ -235,13 +262,24 @@ class PluginRuntime:
     async def load_all(self, handler=None) -> list[str]:
         discovered = await asyncio.to_thread(self.discover)
         enabled, known = await asyncio.to_thread(self._read_state_sync)
-        # 从未成功加载过的插件默认加载；手动卸载过的保持卸载。
-        to_load = [name for name in discovered if enabled is None or name in enabled or name not in known]
+        # 管理员启用过的插件保持启用；从没成功加载过的新插件默认启用；手动卸载过的保持卸载。
+        if enabled is None:
+            desired = list(discovered)
+        else:
+            desired = list(enabled)
+            desired.extend(name for name in discovered if name not in known and name not in desired)
+        self._desired = desired
+        wanted = set(desired)
         loaded: list[str] = []
-        for name in to_load:
+        for name in discovered:
+            if name not in wanted:
+                continue
             result = await load_plugin(self._registry, name, self._plugins_dir, handler=handler)
             if result.ok:
                 loaded.append(name)
+            else:
+                # 加载失败只影响本次运行，不改管理员的启用意图，修好后重启会再试。
+                logger.warning("插件 %s 本次加载失败，仍保留启用状态: %s", name, result.message)
         await asyncio.to_thread(self._persist_enabled_plugins_sync)
         return loaded
 
@@ -249,9 +287,20 @@ class PluginRuntime:
 class PluginHost:
     """提供给插件的受控宿主上下文。"""
 
-    def __init__(self, infrastructure: "BotInfrastructure", services_getter):
+    def __init__(
+        self,
+        infrastructure: "BotInfrastructure",
+        services_getter,
+        *,
+        web_app: "FastAPI | None" = None,
+    ):
         self._infrastructure = infrastructure
         self._services_getter = services_getter
+        self._web_app: FastAPI | None = web_app
+
+    def bind_web_app(self, web_app: "FastAPI | None") -> None:
+        """绑定插件路由与导航挂载的目标 FastAPI 应用实例。"""
+        self._web_app = web_app
 
     @property
     def sender(self) -> SenderGateway:
@@ -268,11 +317,20 @@ class PluginHost:
     def register_web(
         self, router: "APIRouter", *, admin_nav: "AdminNavItem | None" = None
     ) -> Callable[[], None]:
-        """在现有 Web 应用注册插件路由，返回注销函数。"""
+        """在绑定的 Web 应用实例注册插件路由与导航，返回注销函数。"""
         from interfaces.web.plugin_routes import register_web
-        from interfaces.web.web_player import app
 
-        return register_web(app, router, admin_nav=admin_nav)
+        target_app = self._web_app
+        if target_app is None:
+            from interfaces.web.runtime import current_runtime
+
+            target_app = getattr(current_runtime(), "app", None)
+        if target_app is None:
+            from interfaces.web.web_player import app as default_app
+
+            target_app = default_app
+
+        return register_web(target_app, router, admin_nav=admin_nav)
 
     def register_capability(self, name: str, provider: object) -> Callable[[], None]:
         """向运行时注册插件可选能力，卸载时调用返回函数注销。"""

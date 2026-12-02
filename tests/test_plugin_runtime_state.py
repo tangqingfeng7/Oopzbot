@@ -219,6 +219,54 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(calls, ["second", "first"])
 
+    async def test_failed_startup_load_preserves_enabled_plugin_for_next_restart(self) -> None:
+        from infrastructure.runtime.bot_runtime import PluginRuntime
+
+        self.state_path.write_text(
+            json.dumps(
+                {"enabled_plugins": ["alpha", "beta"], "known_plugins": ["alpha", "beta"]},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        async def fail_alpha(registry, plugin_name, plugins_dir="plugins", handler=None):
+            if plugin_name == "alpha":
+                return PluginOperationResult.failure("配置缺失", plugin_name=plugin_name)
+            return await self._load_side_effect(registry, plugin_name, plugins_dir, handler)
+
+        runtime_first = PluginRuntime(state_path=self.state_path)
+        with (
+            patch("infrastructure.runtime.bot_runtime.discover_plugins", return_value=["alpha", "beta"]),
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=fail_alpha),
+        ):
+            loaded_first = await runtime_first.load_all()
+
+        self.assertEqual(loaded_first, ["beta"])
+        self.assertEqual(runtime_first.enabled_plugin_names(), ["beta"])
+        self.assertEqual(runtime_first.desired_plugin_names(), ["alpha", "beta"])
+        saved_after_failure = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved_after_failure["enabled_plugins"], ["alpha", "beta"])
+
+        # 运行期动态装卸其他插件，也不应抹掉启动失败的 alpha 的启用记录
+        with (
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=self._load_side_effect),
+            patch("infrastructure.runtime.bot_runtime.unload_plugin", side_effect=self._unload_side_effect),
+        ):
+            await runtime_first.load("gamma")
+            await runtime_first.unload("beta")
+        saved_after_ops = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved_after_ops["enabled_plugins"], ["alpha", "gamma"])
+
+        # 修好配置重启后，alpha 仍然会被自动加载
+        runtime_second = PluginRuntime(state_path=self.state_path)
+        with (
+            patch("infrastructure.runtime.bot_runtime.discover_plugins", return_value=["alpha", "beta", "gamma"]),
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=self._load_side_effect),
+        ):
+            loaded_second = await runtime_second.load_all()
+        self.assertEqual(loaded_second, ["alpha", "gamma"])
+
 
 if __name__ == "__main__":
     unittest.main()

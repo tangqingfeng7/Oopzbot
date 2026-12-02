@@ -56,6 +56,9 @@ class CommandHandler:
         if await self.services.routing.message.reject_unauthorized_command(ctx):
             return
 
+        if await self.services.routing.message.reject_cooldown(ctx):
+            return
+
         await self.services.routing.command.route(ctx)
 
     async def handle(self, msg_data: dict) -> None:

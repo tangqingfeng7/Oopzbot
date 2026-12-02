@@ -29,22 +29,42 @@ class CommandAccessService:
                 return user in area_admins
         return user in ADMIN_UIDS
 
-    def is_public_command(self, content: str) -> bool:
+    def is_public_command(self, content: str, area: str = "") -> bool:
+        """判断是否普通用户也能用的命令；插件命令只认在该域启用的插件。"""
+        area_id = str(area or "").strip()
         bot_mention = self._runtime.bot_mention
         if bot_mention and bot_mention in content:
             text = content.replace(bot_mention, "").strip()
-            if self._plugins.has_admin_only_mention_prefix(text):
+            has_admin = (
+                self._plugins.has_admin_only_mention_prefix(text, area_id)
+                if area_id
+                else self._plugins.has_admin_only_mention_prefix(text)
+            )
+            if has_admin:
                 return False
             if is_public_mention_text(text):
                 return True
-            return self._plugins.has_public_mention_prefix(text)
+            return (
+                self._plugins.has_public_mention_prefix(text, area_id)
+                if area_id
+                else self._plugins.has_public_mention_prefix(text)
+            )
 
         if content.startswith("/"):
             command = content.split()[0].lower()
-            if self._plugins.has_admin_only_slash_command(command):
+            has_admin = (
+                self._plugins.has_admin_only_slash_command(command, area_id)
+                if area_id
+                else self._plugins.has_admin_only_slash_command(command)
+            )
+            if has_admin:
                 return False
             if is_public_slash_command(command):
                 return True
-            return self._plugins.has_public_slash_command(command)
+            return (
+                self._plugins.has_public_slash_command(command, area_id)
+                if area_id
+                else self._plugins.has_public_slash_command(command)
+            )
 
         return False

@@ -263,5 +263,122 @@ class MentionCommandRouterTest(unittest.IsolatedAsyncioTestCase):
         chat.send_unknown_mention_command.assert_called_once()
 
 
+class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
+    async def test_disabled_plugin_in_area_receives_no_commands_or_observations(self) -> None:
+        from domain.plugins.base import BotModule, PluginCommandCapabilities, PluginMetadata
+        from infrastructure.config.area_config import get_area_registry
+        from infrastructure.runtime.plugin_runtime.registry import PluginRegistry
+
+        observed: list[str] = []
+        handled: list[tuple[str, str]] = []
+
+        class _DemoPlugin(BotModule):
+            @property
+            def metadata(self) -> PluginMetadata:
+                return PluginMetadata(name="demo_plug", description="demo")
+
+            @property
+            def command_capabilities(self) -> PluginCommandCapabilities:
+                return PluginCommandCapabilities(
+                    mention_prefixes=("演示",),
+                    slash_commands=("/demo",),
+                    is_public_command=True,
+                )
+
+            async def on_message_observed(self, channel, area, user, text, handler) -> None:
+                observed.append(area)
+
+            async def handle_mention(self, text, channel, area, user, handler) -> bool:
+                handled.append(("mention", area))
+                return True
+
+            async def handle_slash(self, command, subcommand, arg, channel, area, user, handler) -> bool:
+                handled.append(("slash", area))
+                return True
+
+            async def handle_message(self, text, channel, area, user, handler) -> bool:
+                handled.append(("chat", area))
+                return True
+
+        reg = get_area_registry()
+        reg.update_config("area-blocked", {"plugins_disabled": ["demo_plug"]})
+        reg.update_config("area-allowed", {"plugins_enabled": ["demo_plug"]})
+        self.addCleanup(reg.remove_config, "area-blocked")
+        self.addCleanup(reg.remove_config, "area-allowed")
+
+        plugins = PluginRegistry()
+        await plugins.register(_DemoPlugin())
+
+        self.assertFalse(plugins.has_public_slash_command("/demo", "area-blocked"))
+        self.assertFalse(plugins.has_public_mention_prefix("演示 1", "area-blocked"))
+        self.assertTrue(plugins.has_public_slash_command("/demo", "area-allowed"))
+
+        await plugins.notify_message_observed("ch", "area-blocked", "u1", "hi", None)
+        self.assertFalse(await plugins.try_dispatch_slash("/demo", None, None, "ch", "area-blocked", "u1", None))
+        self.assertFalse(await plugins.try_dispatch_mention("演示 1", "ch", "area-blocked", "u1", None))
+        self.assertFalse(await plugins.try_dispatch_message("hi", "ch", "area-blocked", "u1", None))
+
+        await plugins.notify_message_observed("ch", "area-allowed", "u1", "hi", None)
+        self.assertTrue(await plugins.try_dispatch_slash("/demo", None, None, "ch", "area-allowed", "u1", None))
+        self.assertTrue(await plugins.try_dispatch_mention("演示 1", "ch", "area-allowed", "u1", None))
+        self.assertTrue(await plugins.try_dispatch_message("hi", "ch", "area-allowed", "u1", None))
+
+        self.assertEqual(observed, ["area-allowed"])
+        self.assertEqual(
+            handled,
+            [("slash", "area-allowed"), ("mention", "area-allowed"), ("chat", "area-allowed")],
+        )
+
+    async def test_public_command_cooldown_blocks_consecutive_non_admin_commands(self) -> None:
+        from unittest.mock import patch
+
+        from infrastructure.config import settings as settings_store
+        from interfaces.bot.command_handler import CommandHandler
+
+        now = 100.0
+        sender = AsyncMock()
+        sender.bot = SimpleNamespace(config=SimpleNamespace(person_uid="bot-uid"))
+        handler = CommandHandler(sender)
+        handler.services.routing.message._clock = lambda: now
+        handler.services.routing.command.route = AsyncMock()
+
+        msg = {
+            "content": "/help",
+            "channel": "ch-1",
+            "area": "area-1",
+            "person": "plain-user",
+            "messageId": "m-1",
+            "timestamp": "1",
+        }
+        admin_msg = {**msg, "person": "admin-user", "messageId": "m-a"}
+
+        cooldown_cfg = {"enabled": True, "default_seconds": 30, "exempt_admins": True}
+        with (
+            patch.dict(settings_store.COMMAND_COOLDOWN_CONFIG, cooldown_cfg, clear=True),
+            patch.object(handler.services.routing.access, "is_admin", side_effect=lambda u, _a="": u == "admin-user"),
+            patch.object(handler.services.routing.access, "is_public_command", return_value=True),
+        ):
+            # 第一次放行，10 秒后第二次被拦截并提醒，20 秒后第三次仍拦截但不重复刷屏
+            await handler.handle_message(msg)
+            now = 110.0
+            await handler.handle_message({**msg, "messageId": "m-2"})
+            now = 120.0
+            await handler.handle_message({**msg, "messageId": "m-3"})
+
+            self.assertEqual(handler.services.routing.command.route.await_count, 1)
+            sender.send_message.assert_awaited_once()
+            self.assertIn("20 秒", sender.send_message.await_args.args[0])
+
+            # 管理员豁免冷却，连发两次都能执行
+            await handler.handle_message(admin_msg)
+            await handler.handle_message({**admin_msg, "messageId": "m-a2"})
+            self.assertEqual(handler.services.routing.command.route.await_count, 3)
+
+            # 过了 30 秒冷却后普通用户恢复可用
+            now = 131.0
+            await handler.handle_message({**msg, "messageId": "m-4"})
+            self.assertEqual(handler.services.routing.command.route.await_count, 4)
+
+
 if __name__ == "__main__":
     unittest.main()

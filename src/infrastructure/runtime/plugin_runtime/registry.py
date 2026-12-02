@@ -12,6 +12,19 @@ from infrastructure.config.logger import get_logger
 logger = get_logger("PluginRegistry")
 
 
+def _plugin_enabled_in_area(plugin_name: str, area: str) -> bool:
+    """按域配置判断插件是否可用；读不到域配置时不拦截。"""
+    if not area:
+        return True
+    try:
+        from infrastructure.config.area_config import get_area_registry
+
+        return get_area_registry().is_plugin_enabled(area, plugin_name)
+    except Exception:
+        logger.debug("读取域插件开关失败，按允许处理", exc_info=True)
+        return True
+
+
 class PluginRegistry:
     """持有已注册插件，并负责查询、分发和异常隔离。"""
 
@@ -117,47 +130,55 @@ class PluginRegistry:
             result.append(descriptor)
         return result
 
-    def _capabilities(self, public: bool | None) -> Iterator[PluginCommandCapabilities]:
+    def _active_names(self, area: str = "") -> Iterator[str]:
+        """按调度顺序产出在该域可用的插件名。"""
+        for name in tuple(self._order):
+            if name in self._modules and _plugin_enabled_in_area(name, area):
+                yield name
+
+    def _capabilities(self, public: bool | None, area: str = "") -> Iterator[PluginCommandCapabilities]:
         """按调度顺序产出插件命令声明；``public`` 为 None 时不按公开性过滤。"""
-        for name in self._order:
+        for name in self._active_names(area):
             capabilities = self._get_command_capabilities(self._modules[name])
             if public is None or capabilities.is_public_command == public:
                 yield capabilities
 
-    def _matches_mention(self, text: str, public: bool | None = None) -> bool:
+    def _matches_mention(self, text: str, public: bool | None = None, area: str = "") -> bool:
         return bool(text) and any(
             text.startswith(prefix)
-            for capabilities in self._capabilities(public)
+            for capabilities in self._capabilities(public, area)
             for prefix in capabilities.mention_prefixes
         )
 
-    def _matches_slash(self, command: str, public: bool | None = None) -> bool:
+    def _matches_slash(self, command: str, public: bool | None = None, area: str = "") -> bool:
         cmd = (command or "").strip().lower()
-        return bool(cmd) and any(cmd in capabilities.slash_commands for capabilities in self._capabilities(public))
+        return bool(cmd) and any(
+            cmd in capabilities.slash_commands for capabilities in self._capabilities(public, area)
+        )
 
-    def has_mention_prefix(self, text: str) -> bool:
+    def has_mention_prefix(self, text: str, area: str = "") -> bool:
         """判断是否存在插件声明的 mention 前缀匹配。"""
-        return self._matches_mention(text)
+        return self._matches_mention(text, area=area)
 
-    def has_slash_command(self, command: str) -> bool:
+    def has_slash_command(self, command: str, area: str = "") -> bool:
         """判断是否存在插件声明的 slash 命令匹配。"""
-        return self._matches_slash(command)
+        return self._matches_slash(command, area=area)
 
-    def has_public_mention_prefix(self, text: str) -> bool:
+    def has_public_mention_prefix(self, text: str, area: str = "") -> bool:
         """判断是否存在公开插件声明的 mention 前缀匹配。"""
-        return self._matches_mention(text, public=True)
+        return self._matches_mention(text, public=True, area=area)
 
-    def has_public_slash_command(self, command: str) -> bool:
+    def has_public_slash_command(self, command: str, area: str = "") -> bool:
         """判断是否存在公开插件声明的 slash 命令匹配。"""
-        return self._matches_slash(command, public=True)
+        return self._matches_slash(command, public=True, area=area)
 
-    def has_admin_only_mention_prefix(self, text: str) -> bool:
+    def has_admin_only_mention_prefix(self, text: str, area: str = "") -> bool:
         """判断是否存在声明为管理员专属的插件 mention 前缀匹配。"""
-        return self._matches_mention(text, public=False)
+        return self._matches_mention(text, public=False, area=area)
 
-    def has_admin_only_slash_command(self, command: str) -> bool:
+    def has_admin_only_slash_command(self, command: str, area: str = "") -> bool:
         """判断是否存在声明为管理员专属的插件 slash 命令匹配。"""
-        return self._matches_slash(command, public=False)
+        return self._matches_slash(command, public=False, area=area)
 
     async def try_dispatch_mention(
         self,
@@ -167,13 +188,9 @@ class PluginRegistry:
         user: str,
         handler: Any,
     ) -> bool:
-        """
-        按注册顺序尝试由插件处理 mention 指令。
-        任一插件返回 `True` 即视为已处理。
-        """
         if not text.strip():
             return False
-        for name in self._order:
+        for name in self._active_names(area):
             module = self._modules.get(name)
             if not module:
                 continue
@@ -200,14 +217,10 @@ class PluginRegistry:
         user: str,
         handler: Any,
     ) -> bool:
-        """
-        按注册顺序尝试由插件处理 slash 命令。
-        任一插件返回 `True` 即视为已处理。
-        """
         cmd_lower = (command or "").strip().lower()
         if not cmd_lower:
             return False
-        for name in self._order:
+        for name in self._active_names(area):
             module = self._modules.get(name)
             if not module:
                 continue
@@ -245,8 +258,8 @@ class PluginRegistry:
         text: str,
         handler: Any,
     ) -> None:
-        """广播式通知全部已加载插件观测到一条频道消息；单个插件异常不阻断主流程。"""
-        for name in tuple(self._order):
+        """通知在该域可用的插件观测到一条频道消息；单个插件异常不阻断主流程。"""
+        for name in self._active_names(area):
             module = self._modules.get(name)
             if not module:
                 continue
@@ -263,10 +276,10 @@ class PluginRegistry:
         user: str,
         handler: Any,
     ) -> bool:
-        """按注册顺序把普通聊天消息交给插件，任一插件返回 `True` 即停止。"""
+        """按注册顺序把普通聊天消息交给在该域可用的插件，任一插件返回 `True` 即停止。"""
         if not text.strip():
             return False
-        for name in self._order:
+        for name in self._active_names(area):
             module = self._modules.get(name)
             if not module:
                 continue
