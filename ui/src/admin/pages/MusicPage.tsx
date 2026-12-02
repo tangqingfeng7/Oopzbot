@@ -2,24 +2,14 @@ import React, { useCallback, useEffect, useState } from "react";
 import { EdButton } from "../components/EditorialPrimitives";
 import { apiReq } from "../lib/api";
 import { useApp } from "../lib/context";
-
-interface SongItem {
-  id?: string | number;
-  index?: number;
-  name?: string;
-  artists?: string;
-  album?: string;
-  durationText?: string;
-  [k: string]: any;
-}
-
-interface MusicAreaInfo {
-  area?: string;
-  default_area?: string;
-  active_area?: string;
-  source?: string;
-  source_text?: string;
-}
+import {
+  errorMessage,
+  type MusicAddResponse,
+  type MusicAreaInfo,
+  type MusicSearchResponse,
+  type QueueResponse,
+  type SongItem,
+} from "../lib/types";
 
 export function MusicPage() {
   const { setStatus, toast, confirm } = useApp();
@@ -39,7 +29,7 @@ export function MusicPage() {
 
   const loadQueue = useCallback(async (page = queuePage) => {
     try {
-      const data = await apiReq<any>(`/admin/api/queue?page=${page}&page_size=10`);
+      const data = await apiReq<QueueResponse>(`/admin/api/queue?page=${page}&page_size=10`);
       setAreaInfo(data.music_area || {});
       setCurrent(data.current || null);
       setQueue(data.queue || []);
@@ -47,9 +37,9 @@ export function MusicPage() {
       setQueuePages(data.pages || 1);
       setQueueTotal(data.total || 0);
       setStatus("队列已同步", "success");
-    } catch (e: any) {
+    } catch (e: unknown) {
       setStatus("队列同步失败", "error");
-      toast(e.message || "加载队列失败", "error");
+      toast(errorMessage(e, "加载队列失败"), "error");
     }
   }, [queuePage, setStatus, toast]);
 
@@ -62,8 +52,8 @@ export function MusicPage() {
       await apiReq("/admin/api/control", { method: "POST", body: JSON.stringify({ action }) });
       toast(`已执行：${action}`, "success");
       await loadQueue(queuePage);
-    } catch (e: any) {
-      toast(e.message || "控制失败", "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "控制失败"), "error");
     }
   };
 
@@ -74,8 +64,8 @@ export function MusicPage() {
       await apiReq("/admin/api/queue/clear", { method: "POST", body: "{}" });
       toast("队列已清空", "warning");
       await loadQueue(1);
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "清空队列失败"), "error");
     }
   };
 
@@ -84,8 +74,8 @@ export function MusicPage() {
       await apiReq("/admin/api/queue/action", { method: "POST", body: JSON.stringify({ action, index }) });
       toast(action === "top" ? "已置顶" : "已移除", "success");
       await loadQueue(queuePage);
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "操作队列失败"), "error");
     }
   };
 
@@ -96,7 +86,7 @@ export function MusicPage() {
       return;
     }
     try {
-      const data = await apiReq<any>(
+      const data = await apiReq<MusicSearchResponse>(
         `/admin/api/search?keyword=${encodeURIComponent(clean)}&page=${page}&page_size=10`
       );
       setActiveKw(clean);
@@ -104,18 +94,18 @@ export function MusicPage() {
       setSearchPage(data.page || 1);
       setSearchPages(data.pages || 1);
       setSearchTotal(data.total || 0);
-    } catch (e: any) {
-      toast(e.message || "搜索失败", "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "搜索失败"), "error");
     }
   };
 
   const addSong = async (song: SongItem) => {
     try {
-      const data = await apiReq<any>("/admin/api/add", { method: "POST", body: JSON.stringify(song) });
+      const data = await apiReq<MusicAddResponse>("/admin/api/add", { method: "POST", body: JSON.stringify(song) });
       toast(`已加入队列：${data.name || song.name}`, "success");
       await loadQueue(queuePage);
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "加入队列失败"), "error");
     }
   };
 

@@ -72,7 +72,7 @@ export function pageKeyFromPath(pathname: string, nav: NavItem[]): string {
   return "dashboard";
 }
 
-export async function apiReq<T = Record<string, any>>(url: string, options?: RequestInit): Promise<T> {
+export async function apiReq<T = Record<string, unknown>>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(adminUrl(url), {
     credentials: "include",
     cache: "no-store",
@@ -92,7 +92,7 @@ export async function apiReq<T = Record<string, any>>(url: string, options?: Req
   return data as T;
 }
 
-export async function apiUpload<T = Record<string, any>>(url: string, formData: FormData): Promise<T> {
+export async function apiUpload<T = Record<string, unknown>>(url: string, formData: FormData): Promise<T> {
   const response = await fetch(adminUrl(url), {
     method: "POST",
     credentials: "include",

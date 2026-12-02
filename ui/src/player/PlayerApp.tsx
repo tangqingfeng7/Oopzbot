@@ -10,6 +10,7 @@ import {
   mergeLyrics,
   normalizePlatform,
   PLAY_MODES,
+  playerStreamUrl,
   safeUrl,
   sendControl,
   sendQueueAction,
@@ -70,9 +71,8 @@ export function PlayerApp() {
     }
   }, []);
 
-  const syncStatus = useCallback(async () => {
-    try {
-      const d = await fetchPlayerStatus();
+  const applyStatus = useCallback(
+    (d: PlayerStatus, { fetchQueueOnTrackChange = true } = {}) => {
       setConnected(true);
       setStatus(d);
 
@@ -111,7 +111,9 @@ export function PlayerApp() {
           .catch(() => {
             if (!ctrl.signal.aborted) setLyrics([]);
           });
-        syncQueue();
+        if (fetchQueueOnTrackChange) {
+          syncQueue();
+        }
       }
 
       let baseSec = Number(d.progress || 0);
@@ -123,6 +125,14 @@ export function PlayerApp() {
       }
       progressBaseRef.current = { sec: baseSec, ts: Date.now() };
       setProgress(Math.min(baseSec, Number(d.duration || 0) || baseSec));
+    },
+    [syncQueue]
+  );
+
+  const syncStatus = useCallback(async () => {
+    try {
+      const d = await fetchPlayerStatus();
+      applyStatus(d, { fetchQueueOnTrackChange: true });
     } catch {
       const now = Date.now();
       if (now - lastErrTsRef.current > 4000) {
@@ -130,31 +140,131 @@ export function PlayerApp() {
         setConnected(false);
       }
     }
-  }, [syncQueue]);
+  }, [applyStatus]);
 
   useEffect(() => {
-    syncStatus();
-    syncQueue();
-    const sId = window.setInterval(() => {
-      if (!document.hidden) syncStatus();
-    }, 1000);
-    const qId = window.setInterval(() => {
-      if (!document.hidden) syncQueue();
-    }, 5000);
-    const onVis = () => {
-      if (!document.hidden) {
+    let closed = false;
+    let source: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let fallbackPollTimer: number | null = null;
+    let backoffMs = 1000;
+    let sseOpen = false;
+
+    const clearReconnect = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const stopFallbackPolling = () => {
+      if (fallbackPollTimer !== null) {
+        window.clearInterval(fallbackPollTimer);
+        fallbackPollTimer = null;
+      }
+    };
+
+    const startFallbackPolling = () => {
+      if (fallbackPollTimer !== null || closed) return;
+      fallbackPollTimer = window.setInterval(() => {
+        if (!document.hidden && !sseOpen) {
+          syncStatus();
+          syncQueue();
+        }
+      }, 3000);
+    };
+
+    const connectStream = () => {
+      if (closed) return;
+      clearReconnect();
+      if (source) {
+        source.close();
+        source = null;
+      }
+      if (typeof EventSource === "undefined") {
         syncStatus();
         syncQueue();
+        startFallbackPolling();
+        return;
       }
+
+      const es = new EventSource(playerStreamUrl(), { withCredentials: true });
+      source = es;
+
+      es.addEventListener("open", () => {
+        sseOpen = true;
+        backoffMs = 1000;
+        stopFallbackPolling();
+        setConnected(true);
+      });
+
+      es.addEventListener("state", (ev) => {
+        try {
+          const payload = JSON.parse((ev as MessageEvent).data || "{}") as {
+            status?: PlayerStatus;
+            queue?: QueueSong[];
+          };
+          sseOpen = true;
+          backoffMs = 1000;
+          stopFallbackPolling();
+          if (payload.status) {
+            applyStatus(payload.status, { fetchQueueOnTrackChange: false });
+          }
+          if (Array.isArray(payload.queue)) {
+            setWaitQueue(payload.queue);
+          }
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+
+      es.addEventListener("unauthorized", () => {
+        sseOpen = false;
+        setConnected(false);
+        es.close();
+        source = null;
+        stopFallbackPolling();
+      });
+
+      es.onerror = () => {
+        sseOpen = false;
+        es.close();
+        if (source === es) source = null;
+        if (closed) return;
+        const now = Date.now();
+        if (now - lastErrTsRef.current > 4000) {
+          lastErrTsRef.current = now;
+          setConnected(false);
+        }
+        startFallbackPolling();
+        clearReconnect();
+        const delay = backoffMs;
+        backoffMs = Math.min(15000, backoffMs * 2);
+        reconnectTimer = window.setTimeout(connectStream, delay);
+      };
+    };
+
+    connectStream();
+
+    const onVis = () => {
+      if (document.hidden) return;
+      if (!sseOpen) {
+        backoffMs = 1000;
+        connectStream();
+      }
+      syncStatus();
+      syncQueue();
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
-      window.clearInterval(sId);
-      window.clearInterval(qId);
+      closed = true;
+      clearReconnect();
+      stopFallbackPolling();
+      if (source) source.close();
       document.removeEventListener("visibilitychange", onVis);
       lyricAbortRef.current?.abort();
     };
-  }, [syncStatus, syncQueue]);
+  }, [applyStatus, syncStatus, syncQueue]);
 
   useEffect(() => {
     if (!status?.playing || status.paused || status.loading || !status.duration) return;

@@ -10,6 +10,18 @@ import {
 } from "../components/EditorialPrimitives";
 import { apiReq, applyAreaOrder, saveAreaOrder, type AreaItem } from "../lib/api";
 import { useApp } from "../lib/context";
+import {
+  errorMessage,
+  type ApiMessageResponse,
+  type AreasListResponse,
+  type BlockedMemberItem,
+  type ChannelsListResponse,
+  type MemberAreaRef,
+  type MemberDetailResponse,
+  type MemberItem,
+  type MembersBlocksResponse,
+  type MembersListResponse,
+} from "../lib/types";
 
 const MUTE_DURATIONS = [
   { label: "5", unit: "分钟", sec: 300 },
@@ -21,7 +33,7 @@ const MUTE_DURATIONS = [
 ];
 
 interface MembersSnapshot {
-  members: any[];
+  members: MemberItem[];
   total: number;
   online: number;
   ts: number;
@@ -31,7 +43,7 @@ const CLIENT_CACHE_TTL_MS = 30_000;
 const CLIENT_STALE_MS = 12_000;
 let _cachedAreas: { items: AreaItem[]; ts: number } | null = null;
 const _cachedMembers = new Map<string, MembersSnapshot>();
-const _cachedBlocks = new Map<string, { items: any[]; ts: number }>();
+const _cachedBlocks = new Map<string, { items: BlockedMemberItem[]; ts: number }>();
 
 function readHintFirstArea(): string {
   try {
@@ -60,24 +72,24 @@ export function MembersPage() {
   const [offset, setOffset] = useState(0);
   const pageSize = 20;
 
-  const [members, setMembers] = useState<any[]>(initialSnap?.members || []);
+  const [members, setMembers] = useState<MemberItem[]>(initialSnap?.members || []);
   const [membersLoading, setMembersLoading] = useState(!initialSnap);
   const [loadError, setLoadError] = useState(false);
   const [total, setTotal] = useState(initialSnap?.total || 0);
   const [online, setOnline] = useState(initialSnap?.online || 0);
-  const [blocks, setBlocks] = useState<any[]>(_cachedBlocks.get(initialArea)?.items || []);
+  const [blocks, setBlocks] = useState<BlockedMemberItem[]>(_cachedBlocks.get(initialArea)?.items || []);
   const [showBlocks, setShowBlocks] = useState(false);
   const loadSeqRef = useRef(0);
 
   // Detail sheet
   const [detailUid, setDetailUid] = useState<string | null>(null);
   const [detailArea, setDetailArea] = useState<string>("");
-  const [detailData, setDetailData] = useState<any | null>(null);
+  const [detailData, setDetailData] = useState<MemberDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
   // Duration & cross-area picker sheets
   const [durPicker, setDurPicker] = useState<{ mode: "text" | "mic"; resolve: (sec: number) => void } | null>(null);
-  const [areaPicker, setAreaPicker] = useState<{ list: { areaId: string; areaName?: string }[]; resolve: (id: string) => void } | null>(null);
+  const [areaPicker, setAreaPicker] = useState<{ list: MemberAreaRef[]; resolve: (id: string) => void } | null>(null);
 
   // Broadcast composer
   const [sendArea, setSendArea] = useState("");
@@ -88,10 +100,10 @@ export function MembersPage() {
   const loadChannels = useCallback(async (areaId: string) => {
     if (!areaId) { setChannelOpts([]); return; }
     try {
-      const data = await apiReq<any>(`/admin/api/channels?area=${encodeURIComponent(areaId)}`);
+      const data = await apiReq<ChannelsListResponse>(`/admin/api/channels?area=${encodeURIComponent(areaId)}`);
       const opts: SelectOption[] = (data.channels || [])
-        .filter((ch: any) => String(ch.type || "").toUpperCase() !== "ARTICLE")
-        .map((ch: any) => {
+        .filter((ch) => String(ch.type || "").toUpperCase() !== "ARTICLE")
+        .map((ch) => {
           const chType = String(ch.type || "").toUpperCase();
           return {
             value: ch.id,
@@ -134,7 +146,7 @@ export function MembersPage() {
       if (kw.trim()) url += `&keyword=${encodeURIComponent(kw.trim())}`;
       if (force) url += "&refresh=1";
       try {
-        const data = await apiReq<any>(url);
+        const data = await apiReq<MembersListResponse>(url);
         if (seq !== loadSeqRef.current) return;
         const nextSnap: MembersSnapshot = {
           members: data.members || [],
@@ -147,12 +159,12 @@ export function MembersPage() {
         setTotal(nextSnap.total);
         setOnline(nextSnap.online);
         setStatus(`成员 ${nextSnap.members.length} / ${nextSnap.total}`, "success");
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (seq !== loadSeqRef.current) return;
         if (!hasWarm) {
           setLoadError(true);
           setStatus("加载失败", "error");
-          toast(e.message, "error");
+          toast(errorMessage(e, "加载成员失败"), "error");
         }
       } finally {
         if (seq === loadSeqRef.current) {
@@ -172,7 +184,7 @@ export function MembersPage() {
     }
     try {
       const url = `/admin/api/members/blocks?area=${encodeURIComponent(area)}${force ? "&refresh=1" : ""}`;
-      const data = await apiReq<any>(url);
+      const data = await apiReq<MembersBlocksResponse>(url);
       const list = data.blocks || [];
       _cachedBlocks.set(area, { items: list, ts: Date.now() });
       setBlocks(list);
@@ -190,7 +202,7 @@ export function MembersPage() {
       if (_cachedAreas && Date.now() - _cachedAreas.ts < CLIENT_CACHE_TTL_MS) {
         ordered = _cachedAreas.items;
       } else {
-        const data = await apiReq<any>("/admin/api/areas");
+        const data = await apiReq<AreasListResponse>("/admin/api/areas");
         ordered = applyAreaOrder<AreaItem>(data.areas || []);
         _cachedAreas = { items: ordered, ts: Date.now() };
       }
@@ -207,10 +219,10 @@ export function MembersPage() {
         await speculative;
       }
       loadBlocks(first);
-    } catch (e: any) {
+    } catch (e: unknown) {
       setLoadError(true);
       setMembersLoading(false);
-      toast(e.message, "error");
+      toast(errorMessage(e, "初始化成员失败"), "error");
     }
   }, [loadBlocks, loadChannels, loadMembers, toast]);
 
@@ -222,7 +234,7 @@ export function MembersPage() {
   const resolveMemberArea = async (uid: string): Promise<string> => {
     if (currentArea && currentArea !== "__all__") return currentArea;
     const m = members.find((x) => x.uid === uid);
-    const list: { areaId: string; areaName?: string }[] = m?.areas || [];
+    const list: MemberAreaRef[] = m?.areas || [];
     if (list.length === 1) return list[0].areaId;
     if (list.length > 1) {
       return new Promise<string>((resolve) => setAreaPicker({ list, resolve }));
@@ -237,16 +249,16 @@ export function MembersPage() {
     setDetailLoading(true);
     setDetailData(null);
     try {
-      const data = await apiReq<any>(`/admin/api/members/${encodeURIComponent(uid)}?area=${encodeURIComponent(area)}`);
+      const data = await apiReq<MemberDetailResponse>(`/admin/api/members/${encodeURIComponent(uid)}?area=${encodeURIComponent(area)}`);
       setDetailData(data);
-    } catch (e: any) {
-      toast(`加载详情失败：${e.message}`, "error");
+    } catch (e: unknown) {
+      toast(`加载详情失败：${errorMessage(e)}`, "error");
     } finally {
       setDetailLoading(false);
     }
   };
 
-  const moderate = async (uid: string, action: string, label: string, extra?: Record<string, any>, closeAfter?: boolean) => {
+  const moderate = async (uid: string, action: string, label: string, extra?: Record<string, unknown>, closeAfter?: boolean) => {
     const area = await resolveMemberArea(uid);
     if (!area) return;
     try {
@@ -259,8 +271,8 @@ export function MembersPage() {
       if (closeAfter) setDetailUid(null);
       else if (detailUid === uid) openDetail(uid, area);
       loadMembers(currentArea, keyword, offset, { force: true });
-    } catch (e: any) {
-      toast(`${label}失败：${e.message}`, "error");
+    } catch (e: unknown) {
+      toast(`${label}失败：${errorMessage(e)}`, "error");
     }
   };
 
@@ -292,7 +304,7 @@ export function MembersPage() {
     const area = await resolveMemberArea(uid);
     if (!area) return;
     try {
-      const res = await apiReq<any>(`/admin/api/members/${encodeURIComponent(uid)}/role`, {
+      const res = await apiReq<ApiMessageResponse>(`/admin/api/members/${encodeURIComponent(uid)}/role`, {
         method: "POST",
         body: JSON.stringify({ role_id: roleId, action, area }),
       });
@@ -300,8 +312,8 @@ export function MembersPage() {
       _cachedMembers.clear();
       openDetail(uid, area);
       loadMembers(currentArea, keyword, offset, { force: true });
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "更新身份组失败"), "error");
     }
   };
 
@@ -322,8 +334,8 @@ export function MembersPage() {
       _cachedMembers.clear();
       openDetail(uid, detailArea);
       loadMembers(currentArea, keyword, offset, { force: true });
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "更新管理员失败"), "error");
     }
   };
 
@@ -337,8 +349,8 @@ export function MembersPage() {
       });
       setSendText("");
       toast(announce ? "公告已发送" : "消息已发送", "success");
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "发送失败"), "error");
     }
   };
 
@@ -541,7 +553,7 @@ export function MembersPage() {
                         <div style={{ minWidth: 0 }}>
                           <div style={{ color: "var(--ink)", fontWeight: 500, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                             <span>{m.name}</span>
-                            {(m.areas || []).map((a: any) => (
+                            {(m.areas || []).map((a) => (
                               <span key={a.areaId} className="ed-tag">{a.areaName}</span>
                             ))}
                           </div>
@@ -654,11 +666,15 @@ export function MembersPage() {
               </div>
             </div>
 
-            <div className="ed-grid ed-grid--2">
-              <div style={{ padding: 14, borderRadius: 14, background: "rgba(255,255,255,0.04)", border: "1px solid var(--rule)" }}>
-                <div className="ed-label"><span>近 7 天消息</span></div>
-                <div className="ed-num-md">{detailData.messages_7d || 0}</div>
-              </div>
+            <div
+              className={detailData.messages_7d != null ? "ed-grid ed-grid--2" : "ed-grid"}
+            >
+              {detailData.messages_7d != null && (
+                <div style={{ padding: 14, borderRadius: 14, background: "rgba(255,255,255,0.04)", border: "1px solid var(--rule)" }}>
+                  <div className="ed-label"><span>近 7 天消息</span></div>
+                  <div className="ed-num-md">{detailData.messages_7d}</div>
+                </div>
+              )}
               <div style={{ padding: 14, borderRadius: 14, background: "rgba(255,255,255,0.04)", border: "1px solid var(--rule)" }}>
                 <div className="ed-label"><span>PID</span></div>
                 <div style={{ fontFamily: "var(--font-mono)", marginTop: 10 }}>{detailData.person?.pid || "-"}</div>
@@ -689,9 +705,9 @@ export function MembersPage() {
                   <span>身份组</span>
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                  {detailData.assignable_roles.map((r: any) => {
+                  {detailData.assignable_roles.map((r) => {
                     const rid = Number(r.roleID || r.id);
-                    const owned = (detailData.roles || []).some((ur: any) => Number(ur.roleID || ur.id) === rid);
+                    const owned = (detailData.roles || []).some((ur) => Number(ur.roleID || ur.id) === rid);
                     return (
                       <EdButton
                         key={rid}

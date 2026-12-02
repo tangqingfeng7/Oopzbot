@@ -133,6 +133,10 @@ export function mergeLyrics(rawLrc?: string | null, rawTlyric?: string | null): 
   });
 }
 
+export function playerStreamUrl(): string {
+  return apiUrl("/api/stream");
+}
+
 export async function fetchPlayerStatus(signal?: AbortSignal): Promise<PlayerStatus> {
   const r = await fetch(apiUrl("/api/status"), { signal, cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);

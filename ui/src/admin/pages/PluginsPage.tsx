@@ -2,14 +2,40 @@ import React, { useCallback, useEffect, useState } from "react";
 import { AnimatedNumber, EdButton, EditorialSelect, SlideSheet, ToggleSwitch } from "../components/EditorialPrimitives";
 import { apiReq } from "../lib/api";
 import { useApp } from "../lib/context";
+import {
+  errorMessage,
+  type LoadedPlugin,
+  type PluginConfigResponse,
+  type PluginConfigSaveResponse,
+  type PluginConfigSchema,
+  type PluginsListResponse,
+  type SchemaFieldDef,
+} from "../lib/types";
 
-interface LoadedPlugin {
-  name: string;
-  description?: string;
-  version?: string;
-  builtin?: boolean;
-  mention_prefixes?: string[];
-  slash_commands?: string[];
+function normalizeSchemaProperties(
+  schema: PluginConfigSchema | SchemaFieldDef | null,
+): Record<string, SchemaFieldDef> | null {
+  if (!schema || typeof schema !== "object") return null;
+  if (schema.properties && typeof schema.properties === "object") {
+    return schema.properties;
+  }
+  const fields = "fields" in schema ? schema.fields : undefined;
+  if (Array.isArray(fields) && fields.length > 0) {
+    const props: Record<string, SchemaFieldDef> = {};
+    for (const field of fields) {
+      if (!field || typeof field !== "object" || !field.name) continue;
+      const type = field.type === "string[]" || field.type === "list" ? "array" : field.type || "string";
+      props[String(field.name)] = {
+        type,
+        title: field.description || field.name,
+        description: field.constraint ? `${field.name} · ${field.constraint}` : field.name,
+        enum: Array.isArray(field.choices) ? field.choices : undefined,
+        default: field.default,
+      };
+    }
+    return Object.keys(props).length > 0 ? props : null;
+  }
+  return null;
 }
 
 function SchemaFields({
@@ -17,11 +43,11 @@ function SchemaFields({
   value,
   onChange,
 }: {
-  schema: Record<string, any>;
-  value: Record<string, any>;
-  onChange: (next: Record<string, any>) => void;
+  schema: PluginConfigSchema | SchemaFieldDef;
+  value: Record<string, unknown>;
+  onChange: (next: Record<string, unknown>) => void;
 }) {
-  const props = schema?.properties;
+  const props = normalizeSchemaProperties(schema);
   if (!props || typeof props !== "object") {
     return null;
   }
@@ -29,8 +55,8 @@ function SchemaFields({
   return (
     <div style={{ display: "grid", gap: 14 }}>
       {Object.entries(props).map(([key, rawMeta]) => {
-        const meta = (rawMeta || {}) as Record<string, any>;
-        const fieldType = Array.isArray(meta.type) ? meta.type.find((t: string) => t !== "null") : meta.type;
+        const meta: SchemaFieldDef = rawMeta || {};
+        const fieldType = Array.isArray(meta.type) ? meta.type.find((t) => t !== "null") : meta.type;
         const label = meta.title || key;
         const cur = value?.[key];
 
@@ -42,7 +68,7 @@ function SchemaFields({
               </legend>
               <SchemaFields
                 schema={meta}
-                value={typeof cur === "object" && cur !== null ? cur : {}}
+                value={typeof cur === "object" && cur !== null ? (cur as Record<string, unknown>) : {}}
                 onChange={(sub) => onChange({ ...value, [key]: sub })}
               />
             </fieldset>
@@ -68,8 +94,9 @@ function SchemaFields({
               <EditorialSelect
                 value={String(cur ?? "")}
                 onChange={(v) => onChange({ ...value, [key]: v })}
-                options={meta.enum.map((opt: any) => ({ value: String(opt), label: String(opt) }))}
+                options={meta.enum.map((opt) => ({ value: String(opt), label: String(opt) }))}
               />
+              {meta.description && <div style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 4 }}>{meta.description}</div>}
             </div>
           );
         }
@@ -81,12 +108,13 @@ function SchemaFields({
               <input
                 className="ed-input"
                 type="number"
-                value={cur ?? ""}
+                value={cur == null ? "" : String(cur)}
                 onChange={(e) => {
                   const n = e.target.value === "" ? "" : Number(e.target.value);
-                  onChange({ ...value, [key]: Number.isFinite(n as number) ? n : e.target.value });
+                  onChange({ ...value, [key]: typeof n === "number" && Number.isFinite(n) ? n : e.target.value });
                 }}
               />
+              {meta.description && <div style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 4 }}>{meta.description}</div>}
             </div>
           );
         }
@@ -107,20 +135,22 @@ function SchemaFields({
                   }
                 }}
               />
+              {meta.description && <div style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 4 }}>{meta.description}</div>}
             </div>
           );
         }
 
-        const isSecret = /password|secret|token|cookie|key/i.test(key);
+        const isSecret = /password|secret|token|cookie|key|certificate/i.test(key);
         return (
           <div key={key} className="ed-field">
             <label className="ed-field__label">{label}</label>
             <input
               className="ed-input"
               type={isSecret ? "password" : "text"}
-              value={cur ?? ""}
+              value={cur == null ? "" : String(cur)}
               onChange={(e) => onChange({ ...value, [key]: e.target.value })}
             />
+            {meta.description && <div style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 4 }}>{meta.description}</div>}
           </div>
         );
       })}
@@ -134,19 +164,19 @@ export function PluginsPage() {
   const [available, setAvailable] = useState<string[]>([]);
 
   const [editName, setEditName] = useState<string | null>(null);
-  const [editSchema, setEditSchema] = useState<Record<string, any> | null>(null);
-  const [editObj, setEditObj] = useState<Record<string, any>>({});
+  const [editSchema, setEditSchema] = useState<PluginConfigSchema | null>(null);
+  const [editObj, setEditObj] = useState<Record<string, unknown>>({});
   const [rawJson, setRawJson] = useState("{}");
 
   const loadPlugins = useCallback(async () => {
     try {
-      const data = await apiReq<any>("/admin/api/plugins");
+      const data = await apiReq<PluginsListResponse>("/admin/api/plugins");
       setLoaded(data.loaded || []);
       setAvailable(data.available || []);
       setStatus("已同步", "success");
-    } catch (e: any) {
+    } catch (e: unknown) {
       setStatus("加载失败", "error");
-      toast(e.message, "error");
+      toast(errorMessage(e, "加载插件列表失败"), "error");
     }
   }, [setStatus, toast]);
 
@@ -159,8 +189,8 @@ export function PluginsPage() {
       await apiReq(`/admin/api/plugins/${encodeURIComponent(name)}/load`, { method: "POST", body: "{}" });
       toast(`已加载：${name}`, "success");
       await Promise.all([loadPlugins(), refreshPluginNav()]);
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "加载插件失败"), "error");
     }
   };
 
@@ -171,8 +201,8 @@ export function PluginsPage() {
       await apiReq(`/admin/api/plugins/${encodeURIComponent(name)}/unload`, { method: "POST", body: "{}" });
       toast(`已卸载：${name}`, "warning");
       await Promise.all([loadPlugins(), refreshPluginNav()]);
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "卸载插件失败"), "error");
     }
   };
 
@@ -180,8 +210,8 @@ export function PluginsPage() {
     try {
       await apiReq(`/admin/api/plugins/${encodeURIComponent(name)}/reload-config`, { method: "POST", body: "{}" });
       toast(`配置已重载：${name}`, "success");
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "重载插件配置失败"), "error");
     }
   };
 
@@ -191,35 +221,43 @@ export function PluginsPage() {
     setEditObj({});
     setRawJson("加载中...");
     try {
-      const data = await apiReq<any>(`/admin/api/plugins/${encodeURIComponent(name)}/config`);
-      const cfg = data.config || {};
-      setEditSchema(data.schema || null);
+      const data = await apiReq<PluginConfigResponse>(`/admin/api/plugins/${encodeURIComponent(name)}/config`);
+      const schemaData = data.schema || null;
+      const defaults: Record<string, unknown> = {};
+      const normProps = normalizeSchemaProperties(schemaData);
+      if (normProps) {
+        for (const [key, meta] of Object.entries(normProps)) {
+          if (meta.default !== undefined) defaults[key] = meta.default;
+        }
+      }
+      const cfg = { ...defaults, ...(data.config || {}) };
+      setEditSchema(schemaData);
       setEditObj(cfg);
       setRawJson(JSON.stringify(cfg, null, 2));
-    } catch (e: any) {
+    } catch (e: unknown) {
       setRawJson("{}");
-      toast(`读取失败：${e.message}`, "error");
+      toast(`读取失败：${errorMessage(e)}`, "error");
     }
   };
 
   const saveEditor = async () => {
     if (!editName) return;
-    let parsed: Record<string, any>;
+    let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(rawJson);
-    } catch (e: any) {
-      toast(`JSON 格式无效：${e.message}`, "error");
+    } catch (e: unknown) {
+      toast(`JSON 格式无效：${errorMessage(e)}`, "error");
       return;
     }
     try {
-      const res = await apiReq<any>(`/admin/api/plugins/${encodeURIComponent(editName)}/config`, {
+      const res = await apiReq<PluginConfigSaveResponse>(`/admin/api/plugins/${encodeURIComponent(editName)}/config`, {
         method: "POST",
         body: JSON.stringify({ config: parsed }),
       });
       toast(res.reload ? `已保存 (${res.reload})` : "插件配置已保存", "success");
       setEditName(null);
-    } catch (e: any) {
-      toast(`保存失败：${e.message}`, "error");
+    } catch (e: unknown) {
+      toast(`保存失败：${errorMessage(e)}`, "error");
     }
   };
 
@@ -341,10 +379,10 @@ export function PluginsPage() {
           </>
         }
       >
-        {editSchema?.properties && (
+        {normalizeSchemaProperties(editSchema) && (
           <div style={{ marginBottom: 20 }}>
             <SchemaFields
-              schema={editSchema}
+              schema={editSchema!}
               value={editObj}
               onChange={(next) => {
                 setEditObj(next);
@@ -353,7 +391,7 @@ export function PluginsPage() {
             />
           </div>
         )}
-        <details open={!editSchema?.properties} style={{ border: "1px solid var(--rule)", borderRadius: 14, padding: 14 }}>
+        <details open={!normalizeSchemaProperties(editSchema)} style={{ border: "1px solid var(--rule)", borderRadius: 14, padding: 14 }}>
           <summary style={{ cursor: "pointer", fontSize: 12.5, fontWeight: 500, color: "var(--ink-soft)" }}>
             原始 JSON
           </summary>

@@ -9,8 +9,8 @@ interface OverviewData {
   redis?: string;
   uptime_seconds?: number;
   queue_length?: number;
-  today_messages?: number;
-  active_users_today?: number;
+  today_messages?: number | null;
+  active_users_today?: number | null;
   statistics_summary?: { total_plays?: number };
 }
 
@@ -247,24 +247,35 @@ export function OverviewPage() {
         </section>
       </div>
 
-      <div className="ed-grid ed-grid--overview-bottom">
-        <motion.section {...cardMotion(4)} className="ed-cell ed-cell--hover">
-          <div className="ed-label">
-            <span>今日消息</span>
-          </div>
-          <div className="ed-num-lg">
-            <AnimatedNumber value={Number(data.today_messages ?? 0)} />
-          </div>
-        </motion.section>
+      <div
+        className="ed-grid ed-grid--overview-bottom"
+        style={
+          data.today_messages == null && data.active_users_today == null
+            ? { gridTemplateColumns: "1fr" }
+            : undefined
+        }
+      >
+        {data.today_messages != null && (
+          <motion.section {...cardMotion(4)} className="ed-cell ed-cell--hover">
+            <div className="ed-label">
+              <span>今日消息</span>
+            </div>
+            <div className="ed-num-lg">
+              <AnimatedNumber value={Number(data.today_messages)} />
+            </div>
+          </motion.section>
+        )}
 
-        <motion.section {...cardMotion(5)} className="ed-cell ed-cell--hover">
-          <div className="ed-label">
-            <span>今日活跃</span>
-          </div>
-          <div className="ed-num-lg">
-            <AnimatedNumber value={Number(data.active_users_today ?? 0)} />
-          </div>
-        </motion.section>
+        {data.active_users_today != null && (
+          <motion.section {...cardMotion(5)} className="ed-cell ed-cell--hover">
+            <div className="ed-label">
+              <span>今日活跃</span>
+            </div>
+            <div className="ed-num-lg">
+              <AnimatedNumber value={Number(data.active_users_today)} />
+            </div>
+          </motion.section>
+        )}
 
         <motion.section {...cardMotion(6)} className="ed-cell">
           <div className="ed-label">

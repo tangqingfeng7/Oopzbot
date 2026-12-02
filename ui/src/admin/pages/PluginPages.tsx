@@ -3,6 +3,24 @@ import { motion } from "framer-motion";
 import { AnimatedNumber, EdButton } from "../components/EditorialPrimitives";
 import { apiReq, copyText } from "../lib/api";
 import { useApp } from "../lib/context";
+import {
+  errorMessage,
+  type DailyStatPoint,
+  type KeywordRepliesResponse,
+  type MessageStatsDailyResponse,
+  type MessageStatsOverviewResponse,
+  type MessageStatsRankingResponse,
+  type PluginConfigSaveResponse,
+  type RankingItem,
+  type ReminderItem,
+  type RemindersResponse,
+  type ScheduledMessageItem,
+  type ScheduledMessageTemplate,
+  type ScheduledMessageTemplatesResponse,
+  type ScheduledMessagesResponse,
+  type ScreenShareItem,
+  type ScreenSharesResponse,
+} from "../lib/types";
 
 /* ============================================================================
    Plugin Page: Keyword Reply (/admin/keyword-reply)
@@ -14,12 +32,12 @@ export function KeywordReplyPage() {
 
   const load = useCallback(async () => {
     try {
-      const data = await apiReq<any>("/admin/api/keyword-replies");
+      const data = await apiReq<KeywordRepliesResponse>("/admin/api/keyword-replies");
       const entries = Object.entries(data.keyword_replies || {});
       setRows(entries.map(([k, v], i) => ({ id: Date.now() + i, key: k, val: String(v ?? "") })));
       setStatus("已同步", "success");
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "加载关键词回复失败"), "error");
     }
   }, [setStatus, toast]);
 
@@ -32,14 +50,14 @@ export function KeywordReplyPage() {
       if (k) obj[k] = r.val;
     }
     try {
-      const res = await apiReq<any>("/admin/api/plugins/keyword_reply/config", {
+      const res = await apiReq<PluginConfigSaveResponse>("/admin/api/plugins/keyword_reply/config", {
         method: "POST",
         body: JSON.stringify({ config: { keyword_replies: obj } }),
       });
       toast(res.reload || "已保存", "success");
       await load();
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "保存失败"), "error");
     }
   };
 
@@ -103,24 +121,24 @@ function fmtWeekdays(wd: string) {
 
 export function SchedulerPage() {
   const { setStatus, toast } = useApp();
-  const [scheduled, setScheduled] = useState<any[]>([]);
-  const [templates, setTemplates] = useState<any[]>([]);
-  const [reminders, setReminders] = useState<any[]>([]);
+  const [scheduled, setScheduled] = useState<ScheduledMessageItem[]>([]);
+  const [templates, setTemplates] = useState<ScheduledMessageTemplate[]>([]);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [form, setForm] = useState({ name: "", hour: "8", minute: "0", weekdays: "0,1,2,3,4,5,6", channel: "", area: "", text: "" });
 
   const load = useCallback(async () => {
     try {
       const [s, t, r] = await Promise.all([
-        apiReq<any>("/admin/api/scheduled-messages"),
-        apiReq<any>("/admin/api/scheduled-message-templates"),
-        apiReq<any>("/admin/api/reminders"),
+        apiReq<ScheduledMessagesResponse>("/admin/api/scheduled-messages"),
+        apiReq<ScheduledMessageTemplatesResponse>("/admin/api/scheduled-message-templates"),
+        apiReq<RemindersResponse>("/admin/api/reminders"),
       ]);
       setScheduled(s.items || []);
       setTemplates(t.items || []);
       setReminders(r.items || []);
       setStatus("列表已同步", "success");
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "加载定时任务失败"), "error");
     }
   }, [setStatus, toast]);
 
@@ -147,8 +165,8 @@ export function SchedulerPage() {
       setForm((f) => ({ ...f, name: "", text: "" }));
       toast("定时任务已创建", "success");
       await load();
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "创建任务失败"), "error");
     }
   };
 
@@ -164,8 +182,8 @@ export function SchedulerPage() {
       });
       toast("已从模板创建", "success");
       await load();
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "应用模板失败"), "error");
     }
   };
 
@@ -348,22 +366,22 @@ export function SchedulerPage() {
 
 export function ScreenSharePage() {
   const { setStatus, toast, confirm } = useApp();
-  const [shares, setShares] = useState<any[]>([]);
+  const [shares, setShares] = useState<ScreenShareItem[]>([]);
 
   const load = useCallback(async () => {
     try {
-      const data = await apiReq<any>("/admin/api/screen-shares");
+      const data = await apiReq<ScreenSharesResponse>("/admin/api/screen-shares");
       const list = Array.isArray(data.shares) ? data.shares : [];
       setShares(list);
       setStatus(list.length ? `活动共享 ${list.length}` : "暂无共享", "success");
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "加载屏幕共享列表失败"), "error");
     }
   }, [setStatus, toast]);
 
   useEffect(() => { load(); }, [load]);
 
-  const stopOne = async (s: any) => {
+  const stopOne = async (s: ScreenShareItem) => {
     const ok = await confirm(
       "结束屏幕共享",
       `确认结束 ${s.presenter_name || s.presenter_uid} 在「${s.channel_name || s.channel}」的屏幕共享？`,
@@ -374,8 +392,8 @@ export function ScreenSharePage() {
       await apiReq(`/admin/api/screen-shares/${encodeURIComponent(s.id)}/stop`, { method: "POST", body: "{}" });
       toast("屏幕共享已结束", "warning");
       await load();
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "结束共享失败"), "error");
     }
   };
 
@@ -450,15 +468,15 @@ const RANK_TITLES = [
 export function ActivityPage() {
   const { setStatus, toast } = useApp();
   const [overview, setOverview] = useState({ today_messages: 0, week_messages: 0, active_users_today: 0 });
-  const [daily, setDaily] = useState<{ date: string; total: number }[]>([]);
-  const [ranking, setRanking] = useState<any[]>([]);
+  const [daily, setDaily] = useState<DailyStatPoint[]>([]);
+  const [ranking, setRanking] = useState<RankingItem[]>([]);
 
   const load = useCallback(async () => {
     try {
       const [ov, d, r] = await Promise.all([
-        apiReq<any>("/admin/api/message-stats/overview"),
-        apiReq<any>("/admin/api/message-stats/daily?days=14"),
-        apiReq<any>("/admin/api/message-stats/ranking?days=7&limit=10"),
+        apiReq<MessageStatsOverviewResponse>("/admin/api/message-stats/overview"),
+        apiReq<MessageStatsDailyResponse>("/admin/api/message-stats/daily?days=14"),
+        apiReq<MessageStatsRankingResponse>("/admin/api/message-stats/ranking?days=7&limit=10"),
       ]);
       setOverview({
         today_messages: ov.today_messages || 0,
@@ -468,8 +486,8 @@ export function ActivityPage() {
       setDaily(d.daily || []);
       setRanking(r.ranking || []);
       setStatus("活跃统计已同步", "success");
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "加载活跃统计失败"), "error");
     }
   }, [setStatus, toast]);
 

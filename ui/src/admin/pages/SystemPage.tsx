@@ -2,6 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { EdButton } from "../components/EditorialPrimitives";
 import { apiReq, copyText } from "../lib/api";
 import { useApp } from "../lib/context";
+import {
+  errorMessage,
+  type LogsResponse,
+  type PlayerLinkResponse,
+  type SystemSnapshotResponse,
+} from "../lib/types";
 
 type LogLevelFilter = "important" | "warn" | "all";
 
@@ -47,12 +53,12 @@ export function SystemPage() {
   const busyRef = useRef(false);
 
   const loadLink = useCallback(async () => {
-    const data = await apiReq<any>("/admin/api/player/link");
+    const data = await apiReq<PlayerLinkResponse>("/admin/api/player/link");
     setPlayerLink(data.url || "");
   }, []);
 
   const loadSys = useCallback(async () => {
-    const data = await apiReq<any>("/admin/api/system");
+    const data = await apiReq<SystemSnapshotResponse>("/admin/api/system");
     setSysText(JSON.stringify(data, null, 2));
   }, []);
 
@@ -63,7 +69,7 @@ export function SystemPage() {
       try {
         const el = logsRef.current;
         const stickBottom = !el || el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
-        const data = await apiReq<any>(`/admin/api/logs?tail=${lines}&level=${encodeURIComponent(level)}`);
+        const data = await apiReq<LogsResponse>(`/admin/api/logs?tail=${lines}&level=${encodeURIComponent(level)}`);
         const nextLines: string[] = Array.isArray(data.lines)
           ? data.lines
           : Array.isArray(data.logs)
@@ -85,7 +91,7 @@ export function SystemPage() {
   useEffect(() => {
     Promise.all([loadLink(), loadSys(), loadLogs(tailSize, logLevel)])
       .then(() => setStatus("日志轮询中", "success"))
-      .catch((e) => toast(e.message, "error"));
+      .catch((e: unknown) => toast(errorMessage(e, "加载系统状态失败"), "error"));
   }, []);
 
   useEffect(() => {
@@ -106,11 +112,11 @@ export function SystemPage() {
     const ok = await confirm("重置播放器链接", "重置后旧的 Web 播放器访问链接将立即失效，确认继续？", { okText: "确认重置" });
     if (!ok) return;
     try {
-      const data = await apiReq<any>("/admin/api/player/link/rotate", { method: "POST", body: "{}" });
+      const data = await apiReq<PlayerLinkResponse>("/admin/api/player/link/rotate", { method: "POST", body: "{}" });
       setPlayerLink(data.url || "");
       toast("播放器链接已重置", "success");
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "重置失败"), "error");
     }
   };
 

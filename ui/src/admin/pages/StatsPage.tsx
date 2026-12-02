@@ -2,13 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { AnimatedNumber, EdButton } from "../components/EditorialPrimitives";
 import { apiReq } from "../lib/api";
 import { useApp } from "../lib/context";
-
-interface TopSong {
-  song_name?: string;
-  artist?: string;
-  play_count?: number;
-  last_played_at?: string;
-}
+import { errorMessage, type ClearHistoryResponse, type StatisticsResponse, type TopSong } from "../lib/types";
 
 export function StatsPage() {
   const { setStatus, toast, confirm } = useApp();
@@ -19,15 +13,15 @@ export function StatsPage() {
 
   const loadTop = useCallback(async (targetPage = page) => {
     try {
-      const data = await apiReq<any>(`/admin/api/statistics?days=7&top_page=${targetPage}&top_page_size=12`);
+      const data = await apiReq<StatisticsResponse>(`/admin/api/statistics?days=7&top_page=${targetPage}&top_page_size=12`);
       setSongs(data.top_songs || []);
       setPage(data.top_page || 1);
       setPages(data.top_pages || 1);
       setTotal(data.top_total || 0);
       setStatus("统计已同步", "success");
-    } catch (e: any) {
+    } catch (e: unknown) {
       setStatus("加载失败", "error");
-      toast(e.message, "error");
+      toast(errorMessage(e, "加载统计失败"), "error");
     }
   }, [page, setStatus, toast]);
 
@@ -39,11 +33,11 @@ export function StatsPage() {
     const ok = await confirm("清空播放历史", "确认永久删除全部播放历史记录？此操作不可撤销。", { okText: "确认清空" });
     if (!ok) return;
     try {
-      const res = await apiReq<any>("/admin/api/statistics/clear_history", { method: "POST", body: "{}" });
+      const res = await apiReq<ClearHistoryResponse>("/admin/api/statistics/clear_history", { method: "POST", body: "{}" });
       toast(`已清理 ${res.deleted || 0} 条记录`, "warning");
       await loadTop(1);
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "清理失败"), "error");
     }
   };
 
