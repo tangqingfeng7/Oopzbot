@@ -323,6 +323,136 @@ class WebPlayerConfigPersistTest(unittest.TestCase):
         self.assertTrue(git_patterns <= gitignore)
         self.assertTrue(docker_patterns <= dockerignore)
 
+    def test_reload_config_refreshes_running_area_config_registry(self) -> None:
+        from infrastructure.config.area_config import get_area_registry
+
+        saved_areas = copy.deepcopy(settings_store.AREA_CONFIGS)
+        saved_locked = settings_store.get_env_locked_fields()
+        reg = get_area_registry()
+        try:
+            reg.update_config("old-area", {"name": "旧域"})
+            self.assertTrue(reg.is_configured("old-area"))
+            with tempfile.TemporaryDirectory() as tmp:
+                settings_file = Path(tmp) / "settings.yaml"
+                settings_file.write_text(
+                    yaml.safe_dump(
+                        {"area_configs": {"new-area": {"name": "新域", "default_channel": "ch-new"}}},
+                        allow_unicode=True,
+                    ),
+                    encoding="utf-8",
+                )
+                cfg.reload_config_from_file(path=str(settings_file))
+                self.assertFalse(reg.is_configured("old-area"))
+                self.assertTrue(reg.is_configured("new-area"))
+                self.assertEqual(reg.get("new-area").name, "新域")
+        finally:
+            settings_store.AREA_CONFIGS.clear()
+            settings_store.AREA_CONFIGS.update(saved_areas)
+            settings_store.set_env_locked_fields(saved_locked)
+            reg.reload()
+
+    def test_explicit_empty_area_configs_does_not_resurrect_legacy_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy_area = root / "area_configs_override.json"
+            legacy_area.write_text(
+                json.dumps({"ghost-area": {"name": "幽灵旧域"}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            empty_settings = root / "settings_empty.yaml"
+            empty_settings.write_text("area_configs: {}\n", encoding="utf-8")
+            missing_key_settings = root / "settings_missing.yaml"
+            missing_key_settings.write_text("oopz: {}\n", encoding="utf-8")
+
+            loaded_empty = settings_store.read_settings_dict(
+                path=str(empty_settings),
+                legacy_area_overrides_path=str(legacy_area),
+            )
+            self.assertEqual(loaded_empty["area_configs"], {})
+
+            loaded_missing = settings_store.read_settings_dict(
+                path=str(missing_key_settings),
+                legacy_area_overrides_path=str(legacy_area),
+            )
+            self.assertIn("ghost-area", loaded_missing["area_configs"])
+
+    def test_env_locked_field_cannot_be_overwritten_via_apply_config_updates(self) -> None:
+        saved_redis = copy.deepcopy(cfg.REDIS_CONFIG)
+        saved_recall = copy.deepcopy(cfg.AUTO_RECALL_CONFIG)
+        saved_locked = settings_store.get_env_locked_fields()
+        try:
+            cfg.REDIS_CONFIG["host"] = "redis-env"
+            settings_store.set_env_locked_fields({"redis": {"host": "BOT_REDIS_HOST"}})
+
+            # 改被环境变量锁定的字段：必须被拦截，且不改内存也不落盘
+            applied, errors, persist_payload = cfg.apply_config_updates(
+                {"redis": {"host": "127.0.0.1"}},
+                persist=False,
+            )
+            self.assertEqual(cfg.REDIS_CONFIG["host"], "redis-env")
+            self.assertEqual(applied, {})
+            self.assertEqual(persist_payload, {})
+            self.assertEqual(len(errors), 1)
+            self.assertIn("BOT_REDIS_HOST", errors[0])
+
+            # 连同整张表单一起提交时，锁定字段保持原值不应误报，其他字段正常生效
+            applied_ok, errors_ok, _ = cfg.apply_config_updates(
+                {
+                    "redis": {"host": "redis-env"},
+                    "auto_recall": {"delay": 45},
+                },
+                persist=False,
+            )
+            self.assertEqual(errors_ok, [])
+            self.assertEqual(applied_ok, {"auto_recall": {"delay": 45}})
+            self.assertEqual(cfg.REDIS_CONFIG["host"], "redis-env")
+        finally:
+            cfg.REDIS_CONFIG.clear()
+            cfg.REDIS_CONFIG.update(saved_redis)
+            cfg.AUTO_RECALL_CONFIG.clear()
+            cfg.AUTO_RECALL_CONFIG.update(saved_recall)
+            settings_store.set_env_locked_fields(saved_locked)
+
+    def test_settings_example_yaml_and_manual_yaml_quirks(self) -> None:
+        example_path = REPO_ROOT / "config" / "settings.example.yaml"
+        raw_text = example_path.read_text(encoding="utf-8")
+        self.assertIn("#", raw_text)
+
+        parsed = settings_store.load_settings_yaml(raw_text)
+        self.assertEqual(parsed, settings_store.DEFAULT_SETTINGS)
+
+        # 手动编辑 YAML 时常见的空值与未加引号数字也能正常读入
+        with tempfile.TemporaryDirectory() as tmp:
+            hand_edited = Path(tmp) / "settings.yaml"
+            hand_edited.write_text(
+                "\n".join(
+                    [
+                        "oopz:",
+                        "  login_phone: 13800138000",
+                        "  proxy:",
+                        "netease:",
+                        "  cookie:",
+                        "admin_uids:",
+                        "  - 123456",
+                        "area_configs:",
+                        "  998877:",
+                        "    name: 测试域",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            merged = settings_store.read_settings_dict(
+                path=str(hand_edited),
+                legacy_area_overrides_path="",
+            )
+            self.assertEqual(merged["oopz"]["login_phone"], "13800138000")
+            self.assertEqual(merged["oopz"]["proxy"], "")
+            self.assertEqual(merged["netease"]["cookie"], "")
+            self.assertEqual(merged["admin_uids"], ["123456"])
+            self.assertIn("998877", merged["area_configs"])
+            self.assertEqual(merged["area_configs"]["998877"]["name"], "测试域")
+
 
 if __name__ == "__main__":
     unittest.main()

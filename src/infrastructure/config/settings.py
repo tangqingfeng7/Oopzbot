@@ -551,7 +551,7 @@ def read_settings_dict(
         raw = _read_settings_file(target)
         merged = _merge_with_defaults(raw)
         # 兼容保留未显式迁入主配置的旧域配置覆盖文件
-        if not merged["area_configs"] and legacy_area_path:
+        if "area_configs" not in raw and not merged["area_configs"] and legacy_area_path:
             legacy_areas = _read_legacy_area_overrides(legacy_area_path)
             if legacy_areas:
                 merged["area_configs"] = _migrate_legacy_area_configs(legacy_areas)

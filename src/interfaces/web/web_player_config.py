@@ -491,6 +491,7 @@ def apply_config_updates(updates: dict, *, persist: bool = False) -> tuple[dict,
         changes: dict[str, dict] = {}
         persist_payload: dict[str, dict] = {}
         errors: list[str] = []
+        locked_fields = env_locked_fields()
         for name, patch in (updates or {}).items():
             values, invalid = _validate_config_patch(name, patch)
             errors.extend(invalid)
@@ -501,12 +502,24 @@ def apply_config_updates(updates: dict, *, persist: bool = False) -> tuple[dict,
                 key: value for key, value in values.items()
                 if key not in target or type(target[key]) is not type(value) or target[key] != value
             }
+            locked_group = locked_fields.get(name, {})
+            if locked_group:
+                for key in list(changed):
+                    if key in locked_group:
+                        changed.pop(key)
+                        errors.append(
+                            f"配置项 {name}.{key} 已被环境变量 {locked_group[key]} 锁定，无法通过后台修改"
+                        )
             if changed:
                 changes[name] = changed
             to_write = changed
             if name == "playing_state" and persist:
                 baseline = CONFIG_BASELINES[name]
-                to_write = {key: value for key, value in values.items() if baseline.get(key) != value}
+                to_write = {
+                    key: value
+                    for key, value in values.items()
+                    if key not in locked_group and baseline.get(key) != value
+                }
             if to_write:
                 persist_payload[name] = to_write
 
@@ -549,11 +562,13 @@ def persist_admin_uids(uids: list, path: str | None = None) -> None:
 def reload_config_from_file(path: str | None = None) -> None:
     """重新读取 config/settings.yaml 并原地刷新内存容器，随后重跑环境变量覆盖与校验。"""
     from application.runtime import apply_runtime_overrides, validate_runtime_config
+    from infrastructure.config.area_config import get_area_registry
 
     with config_file_write_lock():
         settings_store.load_settings(path=path or CONFIG_FILE_PATH)
         apply_runtime_overrides()
         validate_runtime_config()
+        get_area_registry().reload()
         for group_name, group in CONFIG_GROUPS.items():
             target = group.get("target")
             if isinstance(target, dict):
