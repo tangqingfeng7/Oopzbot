@@ -690,5 +690,112 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn("settings.example.yaml", content)
 
 
+class LegacyConfigMigrationDeployTest(unittest.TestCase):
+    """升级用户有旧 config.py 时必须用虚拟环境跑迁移，迁移失败不能用空白模板覆盖现场。"""
+
+    def _prepare_root(self, tmp: str, *, with_legacy: bool = True) -> Path:
+        root = Path(tmp)
+        (root / "config").mkdir(parents=True)
+        (root / "config" / "settings.example.yaml").write_text(
+            'oopz:\n  default_area: ""\n',
+            encoding="utf-8",
+        )
+        if with_legacy:
+            (root / "config.py").write_text(
+                "OOPZ_CONFIG = {'default_area': 'legacy-area-99', 'person_uid': 'u-old'}\n",
+                encoding="utf-8",
+            )
+        return root
+
+    def test_migrates_legacy_config_using_venv_python_subprocess(self) -> None:
+        import tempfile
+
+        import yaml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._prepare_root(tmp, with_legacy=True)
+            real_run = deploy.subprocess.run
+            used_interpreters: list[str] = []
+
+            def spy_run(cmd: list[str], *args: Any, **kwargs: Any):
+                used_interpreters.append(cmd[0])
+                return real_run(cmd, *args, **kwargs)
+
+            venv_py = Path(sys.executable)
+            with (
+                patch.object(deploy, "ROOT", root),
+                patch.object(deploy.subprocess, "run", side_effect=spy_run),
+                patch.object(deploy, "say"),
+                patch.object(deploy, "warn"),
+            ):
+                created = deploy.ensure_config_files(venv_py)
+
+            self.assertEqual(used_interpreters, [str(venv_py)])
+            self.assertIn("config/settings.yaml", created)
+            migrated = yaml.safe_load((root / "config" / "settings.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(migrated["oopz"]["default_area"], "legacy-area-99")
+            self.assertEqual(migrated["oopz"]["person_uid"], "u-old")
+
+    def test_failed_legacy_migration_preserves_scene_without_copying_template(self) -> None:
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._prepare_root(tmp, with_legacy=True)
+            fake_python = root / ".venv" / "python"
+            fake_python.parent.mkdir(parents=True)
+            fake_python.write_text("", encoding="utf-8")
+            failed_proc = subprocess.CompletedProcess(
+                args=[str(fake_python)],
+                returncode=1,
+                stdout="",
+                stderr="ModuleNotFoundError: No module named 'cryptography'",
+            )
+            with (
+                patch.object(deploy, "ROOT", root),
+                patch.object(deploy.subprocess, "run", return_value=failed_proc),
+                patch.object(deploy, "warn"),
+                self.assertRaises(deploy.LegacyConfigMigrationError),
+            ):
+                deploy.ensure_config_files(fake_python)
+
+            # 迁移失败必须保留现场：不能生成空白模板 config/settings.yaml，旧 config.py 原样保留
+            self.assertFalse((root / "config" / "settings.yaml").exists())
+            self.assertTrue((root / "config.py").exists())
+
+    def test_fresh_install_without_legacy_config_copies_template(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._prepare_root(tmp, with_legacy=False)
+            with (
+                patch.object(deploy, "ROOT", root),
+                patch.object(deploy, "say"),
+            ):
+                created = deploy.ensure_config_files(Path(sys.executable))
+
+            self.assertEqual(created, ["config/settings.yaml"])
+            self.assertTrue((root / "config" / "settings.yaml").exists())
+
+    def test_reads_and_updates_settings_yaml_from_template(self) -> None:
+        import shutil
+        import tempfile
+
+        import yaml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "config" / "settings.yaml"
+            target.parent.mkdir(parents=True)
+            shutil.copy(REPO_ROOT / "config" / "settings.example.yaml", target)
+            with patch.object(deploy, "ROOT", root):
+                self.assertEqual(deploy.config_section_string("oopz", "base_url"), "https://gateway.oopz.cn")
+                deploy.write_login("13800000000", "secret")
+
+            saved = yaml.safe_load(target.read_text(encoding="utf-8"))
+            self.assertEqual(saved["oopz"]["login_phone"], "13800000000")
+            self.assertEqual(saved["oopz"]["base_url"], "https://gateway.oopz.cn")
+
+
 if __name__ == "__main__":
     unittest.main()

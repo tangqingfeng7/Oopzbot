@@ -369,42 +369,119 @@ def ensure_dirs() -> None:
 
 SETTINGS_REL_PATH = Path("config") / "settings.yaml"
 SETTINGS_EXAMPLE_REL_PATH = Path("config") / "settings.example.yaml"
+_MIGRATION_RESULT_PREFIX = "__OOPZ_MIGRATED__:"
+_LEGACY_MIGRATE_SCRIPT = (
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "root = Path(sys.argv[1])\n"
+    "src = Path(sys.argv[2])\n"
+    "sys.path.insert(0, str(src))\n"
+    "from infrastructure.config.settings import migrate_legacy_config_files\n"
+    "migrated = migrate_legacy_config_files(\n"
+    "    settings_path=str(root / 'config' / 'settings.yaml'),\n"
+    "    private_key_path=str(root / 'config' / 'private_key.pem'),\n"
+    "    plugin_config_dir=str(root / 'config' / 'plugins'),\n"
+    "    legacy_config_paths=(\n"
+    "        str(root / 'config' / 'runtime.py'),\n"
+    "        str(root / 'config.py'),\n"
+    "    ),\n"
+    "    legacy_private_key_paths=(\n"
+    "        str(root / 'config' / 'private_key.py'),\n"
+    "        str(root / 'private_key.py'),\n"
+    "    ),\n"
+    "    legacy_area_overrides_path=str(root / 'data' / 'area_configs_override.json'),\n"
+    ")\n"
+    "print('__OOPZ_MIGRATED__:' + json.dumps(migrated, ensure_ascii=False))\n"
+)
+
+
+class LegacyConfigMigrationError(RuntimeError):
+    """检测到旧版配置文件但自动迁移失败，为避免覆盖原有配置中止模板生成。"""
 
 
 def settings_file_path() -> Path:
     return ROOT / SETTINGS_REL_PATH
 
 
-def ensure_config_files() -> list[str]:
-    """从模板生成缺失的配置文件（若存在旧 config.py 则优先自动迁移），返回本次新建的文件名。"""
+def has_legacy_config_files() -> bool:
+    return (ROOT / "config.py").exists() or (ROOT / "config" / "runtime.py").exists()
+
+
+def _migration_src_dir() -> Path:
+    candidate = ROOT / "src"
+    if candidate.is_dir():
+        return candidate
+    return Path(__file__).resolve().parent / "src"
+
+
+def _resolve_migration_python(python: Path | None) -> Path:
+    if python is not None:
+        return python
+    candidate = venv_python()
+    if candidate.exists():
+        return candidate
+    return Path(sys.executable)
+
+
+def migrate_legacy_config_via_python(python: Path) -> list[str]:
+    """在指定 Python（优先虚拟环境）中执行旧版 config.py 迁移，返回生成的路径列表。"""
+    if not python.exists():
+        raise LegacyConfigMigrationError(f"找不到用于迁移配置的 Python 解释器：{python}")
+    try:
+        proc = subprocess.run(
+            [str(python), "-c", _LEGACY_MIGRATE_SCRIPT, str(ROOT), str(_migration_src_dir())],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        raise LegacyConfigMigrationError(f"无法启动虚拟环境 Python 执行配置迁移：{exc}") from exc
+
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+        raise LegacyConfigMigrationError(detail)
+
+    migrated: list[str] | None = None
+    for line in reversed(proc.stdout.splitlines()):
+        if line.startswith(_MIGRATION_RESULT_PREFIX):
+            raw = line[len(_MIGRATION_RESULT_PREFIX) :]
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise LegacyConfigMigrationError(f"迁移输出解析失败：{exc}") from exc
+            if isinstance(parsed, list):
+                migrated = [str(item) for item in parsed]
+            break
+
+    if migrated is None or not settings_file_path().exists():
+        raise LegacyConfigMigrationError("迁移进程未生成 config/settings.yaml")
+    return migrated
+
+
+def ensure_config_files(python: Path | None = None) -> list[str]:
+    """准备配置文件：检测到旧配置时用虚拟环境自动迁移，失败时保留现场不回退空白模板。"""
     created: list[str] = []
     target_settings = settings_file_path()
     example_settings = ROOT / SETTINGS_EXAMPLE_REL_PATH
     if not target_settings.exists():
-        # 若老用户已有旧版 config.py / private_key.py，先尝试自动迁移
-        if (ROOT / "config.py").exists() or (ROOT / "config" / "runtime.py").exists():
+        if has_legacy_config_files():
+            interpreter = _resolve_migration_python(python)
             try:
-                sys.path.insert(0, str(ROOT / "src"))
-                from infrastructure.config.settings import migrate_legacy_config_files
-
-                migrated = migrate_legacy_config_files(
-                    settings_path=str(target_settings),
-                    private_key_path=str(ROOT / "config" / "private_key.pem"),
-                    legacy_config_paths=(
-                        str(ROOT / "config" / "runtime.py"),
-                        str(ROOT / "config.py"),
-                    ),
-                    legacy_private_key_paths=(
-                        str(ROOT / "config" / "private_key.py"),
-                        str(ROOT / "private_key.py"),
-                    ),
-                    legacy_area_overrides_path=str(ROOT / "data" / "area_configs_override.json"),
-                )
-                for item in migrated:
-                    created.append(str(Path(item).relative_to(ROOT)).replace("\\", "/"))
-            except Exception as exc:
-                warn(f"迁移旧配置文件失败，将从模板新建：{exc}")
-        if not target_settings.exists() and example_settings.exists():
+                migrated = migrate_legacy_config_via_python(interpreter)
+            except LegacyConfigMigrationError as exc:
+                warn(f"迁移旧配置文件失败，已保留现场（未生成空白模板覆盖原配置）：{exc}")
+                warn("请先检查旧配置文件与虚拟环境依赖后再重跑部署脚本")
+                raise
+            for item in migrated:
+                rel = Path(item)
+                try:
+                    created.append(str(rel.relative_to(ROOT)).replace("\\", "/"))
+                except ValueError:
+                    created.append(str(rel).replace("\\", "/"))
+        elif example_settings.exists():
             target_settings.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(example_settings, target_settings)
             created.append("config/settings.yaml")
@@ -448,7 +525,7 @@ def _load_yaml_text(text: str) -> Any:
 
 def _dump_yaml_text(data: dict[str, Any]) -> str:
     """将配置字典序列化为干净的 YAML；优先复用项目内格式化器或 PyYAML。"""
-    src_dir = ROOT / "src" if (ROOT / "src").is_dir() else Path(__file__).resolve().parent / "src"
+    src_dir = _migration_src_dir()
     try:
         import yaml  # type: ignore[import-untyped]
     except ImportError:
@@ -1200,7 +1277,10 @@ def main() -> int:
 
     step("准备配置文件与目录")
     ensure_dirs()
-    created = ensure_config_files()
+    try:
+        created = ensure_config_files(python)
+    except LegacyConfigMigrationError:
+        return 1
 
     step("检查 Web 前端资源")
     setup_ui_assets(install=not skip_install)
