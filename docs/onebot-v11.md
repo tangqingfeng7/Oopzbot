@@ -206,6 +206,26 @@ Oopz 私信消息会转成 OneBot v11 的 `private` 消息。
 
 SDK 会跳过 Oopz 心跳（`HeartbeatEvent`）和服务端 ID 事件（`ServerIdEvent`）。除消息、撤回和好友请求外，其余 Oopz 事件以 `meta_event_type="oopz"` 推送，事件内容在 `payload` 中。
 
+### 域成员增减通知
+
+启用 `area_join_notify` 后，Bot 轮询识别到的成员加入和退出会同步推送为 OneBot v11 的 `notice` 事件（`group_increase` / `group_decrease`），`group_id` 映射到对应域默认文字频道，`user_id` 映射到 Oopz 用户 UID；即使退出消息模板留空，退出事件仍会照常推送。
+
+```json
+{
+  "post_type": "notice",
+  "notice_type": "group_increase",
+  "sub_type": "approve",
+  "group_id": 12345678,
+  "user_id": 87654321,
+  "operator_id": 87654321,
+  "extra": {
+    "oopz_area_id": "OOPZ_AREA_ID",
+    "oopz_channel_id": "OOPZ_CHANNEL_ID",
+    "oopz_user_id": "OOPZ_USER_ID"
+  }
+}
+```
+
 ### 好友请求
 
 Oopz 好友请求会转成 OneBot v11 `request.friend`：

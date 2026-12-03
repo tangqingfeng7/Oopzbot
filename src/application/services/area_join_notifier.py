@@ -138,6 +138,11 @@ def _store_area_channel_cache(area: str, channel: str, ts: float) -> None:
     _area_channel_cache.update(area=area, channel=channel, ts=ts)
 
 
+def clear_area_channel_cache() -> None:
+    """清理默认域/频道缓存，确保后台改完默认域后立即使用新配置。"""
+    _area_channel_cache.update(area="", channel="", ts=0.0)
+
+
 def _is_text_channel(channel_type: str) -> bool:
     """仅将显式文字频道（TEXT）视作自动通知目标，避免未来新增频道类型被误选。"""
     return channel_type.strip().upper() == "TEXT"
@@ -596,15 +601,205 @@ async def _run_join_poll_loop(
             await _wait_or_stop(stop_event, current_interval)
 
 
+@dataclass(frozen=True, slots=True)
+class AreaJoinNotifySpec:
+    """域成员加入/退出通知的规范化运行配置快照。"""
+
+    message_template_join: str
+    message_template_leave: str
+    poll_interval_seconds: int
+    auto_assign_role_id: str
+    auto_assign_role_name: str
+    member_fetch_max: int
+    event_source: str
+
+
+def read_area_join_notify_spec(
+    *,
+    message_template_join: str = "欢迎 {name} 加入域~",
+    message_template_leave: str = "{name} 已退出域",
+) -> AreaJoinNotifySpec | None:
+    """从当前 settings 读取并规范化域成员通知配置；未启用返回 None。"""
+    try:
+        import infrastructure.config.settings as _config
+
+        config = getattr(_config, "AREA_JOIN_NOTIFY", None)
+    except Exception:
+        config = None
+
+    if not config or not config.get("enabled", False):
+        return None
+
+    msg_join = str(config.get("message_template", message_template_join) or message_template_join)
+    if "{name}" not in msg_join and "{uid}" not in msg_join:
+        msg_join = "欢迎 {name} 加入域~"
+    # 显式留空（"" 或 None）= 不在频道发退出提示，但 OneBot group_decrease 仍会推送。
+    raw_leave = config.get("message_template_leave", message_template_leave)
+    if raw_leave is None or (isinstance(raw_leave, str) and not raw_leave.strip()):
+        msg_leave = ""
+    else:
+        msg_leave = str(raw_leave)
+
+    try:
+        poll_interval = max(2, int(config.get("poll_interval_seconds", 10)))
+    except (TypeError, ValueError):
+        poll_interval = 10
+    auto_role_id = str(config.get("auto_assign_role_id") or "").strip()
+    auto_role_name = str(config.get("auto_assign_role_name") or "").strip()
+    try:
+        member_fetch_max = max(200, int(config.get("member_fetch_max", 5000)))
+    except (TypeError, ValueError):
+        member_fetch_max = 5000
+    event_source = str(config.get("event_source") or EVENT_SOURCE_OPERATE_LOGS).strip()
+    if event_source not in EVENT_SOURCE_CHOICES:
+        logger.warning(
+            "AREA_JOIN_NOTIFY.event_source=%s 无效，使用 %s",
+            event_source,
+            EVENT_SOURCE_OPERATE_LOGS,
+        )
+        event_source = EVENT_SOURCE_OPERATE_LOGS
+
+    return AreaJoinNotifySpec(
+        message_template_join=msg_join,
+        message_template_leave=msg_leave,
+        poll_interval_seconds=poll_interval,
+        auto_assign_role_id=auto_role_id,
+        auto_assign_role_name=auto_role_name,
+        member_fetch_max=member_fetch_max,
+        event_source=event_source,
+    )
+
+
+def _active_onebot_v11_adapters(sender: SenderGateway | None) -> list:
+    bot = getattr(sender, "bot", None)
+    raw_adapters = getattr(bot, "adapters", None)
+    if not isinstance(raw_adapters, (list, tuple)):
+        return []
+    return [
+        adapter
+        for adapter in raw_adapters
+        if getattr(adapter, "protocol", None) == "onebot.v11"
+    ]
+
+
+async def _publish_onebot_v11_payload(adapter, payload: dict) -> None:
+    """将已构造的 OneBot v11 事件写入适配器队列并分发给全部事件接收器。
+
+    说明：oopz_sdk 0.17.0 的 OneBotV11Adapter.emit_event 仅转换消息/撤回/好友请求，
+    尚未提供公开的通用原始事件发布方法（如 emit_payload）。若未来 SDK 新增公开方法则优先使用。
+    """
+    public_emit = getattr(adapter, "emit_payload", None)
+    if callable(public_emit):
+        result = public_emit(payload)
+        if inspect.isawaitable(result):
+            await result
+        return
+
+    queue = getattr(adapter, "_event_queue", None)
+    if queue is not None and hasattr(queue, "append"):
+        queue.append(payload)
+
+    sinks = getattr(adapter, "_event_sinks", None)
+    if not isinstance(sinks, (list, tuple)):
+        return
+    for sink in list(sinks):
+        try:
+            result = sink(payload)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            logger.exception("推送 OneBot v11 成员变更事件到接收器失败")
+
+
+def make_onebot_member_change_callback(
+    sender: SenderGateway,
+) -> Callable[[str, str, str], Awaitable[None]]:
+    """构造轮询成员变更 → OneBot v11 群成员增减事件转发回调。"""
+
+    async def on_member_change(action: str, area_id: str, uid: str) -> None:
+        normalized_action = str(action or "").strip().lower()
+        normalized_area = str(area_id or "").strip()
+        normalized_uid = str(uid or "").strip()
+        if normalized_action not in {"join", "leave"} or not normalized_area or not normalized_uid:
+            return
+
+        adapters = _active_onebot_v11_adapters(sender)
+        if not adapters:
+            return
+
+        from oopz_sdk.adapters.onebot.v11.types import (
+            make_group_source,
+            make_self_source,
+            make_user_source,
+        )
+
+        try:
+            channel = await _resolve_area_channel(sender, normalized_area)
+        except Exception as exc:
+            logger.debug("OneBot 成员变更解析域频道失败 area=%s: %s", normalized_area[:8], exc)
+            channel = ""
+
+        group_source = make_group_source(area=normalized_area, channel=channel or normalized_area)
+        user_source = make_user_source(normalized_uid)
+        notice_type = "group_increase" if normalized_action == "join" else "group_decrease"
+        sub_type = "approve" if normalized_action == "join" else "leave"
+        now = int(time.time())
+
+        for adapter in adapters:
+            ids = getattr(adapter, "ids", None)
+            if ids is None:
+                continue
+            self_ob_id = getattr(adapter, "self_id", None)
+            if not isinstance(self_ob_id, int):
+                self_uid = str(getattr(adapter, "self_oopz_id", "") or _resolve_live_bot_uid(sender))
+                self_ob_id = ids.createId(make_self_source(self_uid)).number
+            group_ob_id = ids.createId(group_source).number
+            user_ob_id = ids.createId(user_source).number
+            payload = {
+                "time": now,
+                "self_id": self_ob_id,
+                "post_type": "notice",
+                "notice_type": notice_type,
+                "sub_type": sub_type,
+                "group_id": group_ob_id,
+                "user_id": user_ob_id,
+                "operator_id": user_ob_id,
+                "extra": {
+                    "oopz_area_id": normalized_area,
+                    "oopz_channel_id": channel,
+                    "oopz_user_id": normalized_uid,
+                },
+            }
+            await _publish_onebot_v11_payload(adapter, payload)
+
+    return on_member_change
+
+
 class AreaJoinNotifier:
     """同时承载 WebSocket 回调和可取消的异步成员轮询任务。"""
 
-    def __init__(self, callback, poll_args: tuple, poll_kwargs: dict):
+    def __init__(
+        self,
+        callback,
+        poll_args: tuple,
+        poll_kwargs: dict,
+        *,
+        config_spec: AreaJoinNotifySpec | None = None,
+    ):
         self._callback = callback
         self._poll_args = poll_args
         self._poll_kwargs = poll_kwargs
+        self._config_spec = config_spec
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+
+    @property
+    def config_spec(self) -> AreaJoinNotifySpec | None:
+        return self._config_spec
+
+    @property
+    def is_running(self) -> bool:
+        return self._task is not None and not self._task.done()
 
     async def __call__(self, event: int, data: dict) -> None:
         await self._callback(event, data)
@@ -707,56 +902,42 @@ def start_area_join_notifier(
     on_member_change: Callable[[str, str, str], Awaitable[None] | None] | None = None,
     supervisor=None,
 ) -> AreaJoinNotifier | None:
-    try:
-        import infrastructure.config.settings as _config
-        config = getattr(_config, "AREA_JOIN_NOTIFY", None)
-    except Exception:
-        config = None
-
-    if not config or not config.get("enabled", False):
+    spec = read_area_join_notify_spec(
+        message_template_join=message_template_join,
+        message_template_leave=message_template_leave,
+    )
+    if spec is None:
         return None
-
-    msg_join = str(config.get("message_template", message_template_join) or message_template_join)
-    if "{name}" not in msg_join and "{uid}" not in msg_join:
-        msg_join = "欢迎 {name} 加入域~"
-    # 显式留空（"" 或 None）= 不在频道发退出提示，但 OneBot group_decrease 仍会推送。
-    raw_leave = config.get("message_template_leave", message_template_leave)
-    if raw_leave is None or (isinstance(raw_leave, str) and not raw_leave.strip()):
-        msg_leave = ""
-    else:
-        msg_leave = str(raw_leave)
 
     if sender is None:
         raise ValueError("启用域成员通知时必须注入 SenderGateway")
     s = sender
-    # 加入事件服务端不推送，用轮询检测新成员并发欢迎
-    poll_interval = max(5, int(config.get("poll_interval_seconds", 10)))
-    bot_uid = (OOPZ_CONFIG.get("person_uid") or "").strip()
-    auto_role_id = str(config.get("auto_assign_role_id") or "").strip()
-    auto_role_name = str(config.get("auto_assign_role_name") or "").strip()
-    try:
-        member_fetch_max = max(200, int(config.get("member_fetch_max", 5000)))
-    except (TypeError, ValueError):
-        member_fetch_max = 5000
-    event_source = str(config.get("event_source") or EVENT_SOURCE_OPERATE_LOGS).strip()
-    if event_source not in EVENT_SOURCE_CHOICES:
-        logger.warning("AREA_JOIN_NOTIFY.event_source=%s 无效，使用 %s", event_source, EVENT_SOURCE_OPERATE_LOGS)
-        event_source = EVENT_SOURCE_OPERATE_LOGS
-    if auto_role_id or auto_role_name:
-        logger.info("新人自动身份组已启用: id=%s, name=%s", auto_role_id or "(无)", auto_role_name or "(无)")
+    bot_uid = _resolve_live_bot_uid(s)
+    member_change_cb = (
+        on_member_change
+        if on_member_change is not None
+        else make_onebot_member_change_callback(s)
+    )
+    if spec.auto_assign_role_id or spec.auto_assign_role_name:
+        logger.info(
+            "新人自动身份组已启用: id=%s, name=%s",
+            spec.auto_assign_role_id or "(无)",
+            spec.auto_assign_role_name or "(无)",
+        )
     notifier = AreaJoinNotifier(
-        make_ws_handler(s, msg_join, msg_leave),
+        make_ws_handler(s, spec.message_template_join, spec.message_template_leave),
         (
             s,
-            msg_join,
-            poll_interval,
+            spec.message_template_join,
+            spec.poll_interval_seconds,
             bot_uid,
-            auto_role_id,
-            auto_role_name,
-            msg_leave,
-            on_member_change,
+            spec.auto_assign_role_id,
+            spec.auto_assign_role_name,
+            spec.message_template_leave,
+            member_change_cb,
         ),
-        {"member_fetch_max": member_fetch_max, "event_source": event_source},
+        {"member_fetch_max": spec.member_fetch_max, "event_source": spec.event_source},
+        config_spec=spec,
     )
     notifier.start(supervisor)
     return notifier

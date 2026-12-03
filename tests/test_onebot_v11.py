@@ -514,3 +514,127 @@ class OneBotServerTest(unittest.IsolatedAsyncioTestCase):
         await server.stop()
         await server.stop()
         self.assertEqual(adapter.sinks, [])
+
+
+class OneBotMemberChangeForwardingTest(unittest.IsolatedAsyncioTestCase):
+    """验证轮询成员加入/退出事件通过 OneBot v11 正确推送且不重复（回归 26）。"""
+
+    async def asyncSetUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "onebot_member.sqlite3"
+        self.bot = _fake_bot()
+        self.adapter = OneBotV11Adapter(cast("OopzBot", self.bot), "bot-uid", db_path=self.db_path)
+        self.bot.adapters = [self.adapter]
+        self.bot.config = SimpleNamespace(person_uid="bot-uid")
+        self.received: list[dict] = []
+        self.adapter.add_event_sink(self.received.append)
+
+    async def asyncTearDown(self) -> None:
+        self.adapter = cast(Any, None)
+        gc.collect()
+        self.temp_dir.cleanup()
+
+    def _make_sender(self, *, enable_onebot: bool = True):
+        bot = self.bot if enable_onebot else SimpleNamespace(
+            areas=self.bot.areas,
+            adapters=[],
+            config=SimpleNamespace(person_uid="bot-uid"),
+        )
+        sender = SimpleNamespace(
+            bot=bot,
+            send_message=AsyncMock(),
+            edit_user_role=AsyncMock(),
+        )
+        return sender
+
+    async def test_operate_logs_join_and_leave_emit_once_with_expected_ids(self) -> None:
+        from unittest.mock import Mock, patch
+
+        from oopz_sdk.models import AreaOperateLogEntry
+
+        from application.services.area_join_notifier import (
+            _run_join_poll_loop,
+            make_onebot_member_change_callback,
+        )
+        from infrastructure.config.area_config import AreaConfig
+
+        sender = self._make_sender(enable_onebot=True)
+        sender.bot.areas.get_area_operate_logs = AsyncMock(
+            side_effect=[
+                [AreaOperateLogEntry.from_api({"optUid": "old-u", "content": "加入域", "createTime": 10})],
+                [
+                    AreaOperateLogEntry.from_api({"optUid": "u-join", "content": "加入域", "createTime": 20}),
+                    AreaOperateLogEntry.from_api({"optUid": "u-leave", "content": "退出域", "createTime": 21}),
+                    AreaOperateLogEntry.from_api({"optUid": "old-u", "content": "加入域", "createTime": 10}),
+                ],
+                [
+                    AreaOperateLogEntry.from_api({"optUid": "u-join", "content": "加入域", "createTime": 20}),
+                    AreaOperateLogEntry.from_api({"optUid": "u-leave", "content": "退出域", "createTime": 21}),
+                ],
+            ]
+        )
+        registry = Mock()
+        registry.get_all_area_ids.return_value = ["area-1"]
+        registry.global_default_area = "area-1"
+        registry.global_default_channel = "ch-1"
+        registry.get.return_value = AreaConfig("area-1", default_channel="ch-1")
+
+        resolver = Mock()
+        resolver.ensure_users = AsyncMock(return_value={"u-join": "甲", "u-leave": "乙"})
+        resolver.user.side_effect = lambda uid: uid
+
+        stop_event = asyncio.Event()
+        rounds = 0
+
+        async def wait_three(event, _sec):
+            nonlocal rounds
+            rounds += 1
+            if rounds >= 3:
+                event.set()
+
+        callback = make_onebot_member_change_callback(cast(Any, sender))
+        with (
+            patch("infrastructure.config.area_config.get_area_registry", return_value=registry),
+            patch("infrastructure.oopz.name_resolver.get_resolver", return_value=resolver),
+            patch("application.services.area_join_notifier._wait_or_stop", side_effect=wait_three),
+        ):
+            await _run_join_poll_loop(
+                cast(Any, sender),
+                "欢迎 {name}",
+                2,
+                "bot-uid",
+                message_template_leave="",
+                on_member_change=callback,
+                event_source="operate_logs",
+                stop_event=stop_event,
+            )
+
+        # 退域模板留空：只发了欢迎消息，不发退域聊天消息，但 OneBot 两条事件都要发出且各只发一次
+        self.assertEqual(sender.send_message.await_count, 1)
+        self.assertEqual(len(self.received), 2)
+        expected_group = self.adapter.ids.createId(
+            make_group_source(area="area-1", channel="ch-1")
+        ).number
+        expected_join_uid = self.adapter.ids.createId(make_user_source("u-join")).number
+        expected_leave_uid = self.adapter.ids.createId(make_user_source("u-leave")).number
+
+        join_evt, leave_evt = self.received
+        self.assertEqual(join_evt["post_type"], "notice")
+        self.assertEqual(join_evt["notice_type"], "group_increase")
+        self.assertEqual(join_evt["sub_type"], "approve")
+        self.assertEqual(join_evt["group_id"], expected_group)
+        self.assertEqual(join_evt["user_id"], expected_join_uid)
+        self.assertEqual(join_evt["extra"]["oopz_area_id"], "area-1")
+        self.assertEqual(join_evt["extra"]["oopz_user_id"], "u-join")
+
+        self.assertEqual(leave_evt["post_type"], "notice")
+        self.assertEqual(leave_evt["notice_type"], "group_decrease")
+        self.assertEqual(leave_evt["sub_type"], "leave")
+        self.assertEqual(leave_evt["group_id"], expected_group)
+        self.assertEqual(leave_evt["user_id"], expected_leave_uid)
+        self.assertEqual(leave_evt["extra"]["oopz_area_id"], "area-1")
+        self.assertEqual(leave_evt["extra"]["oopz_user_id"], "u-leave")
+
+        # get_latest_events 也能读到这两条事件
+        latest = await self.adapter.call_action("get_latest_events", {"limit": 10})
+        self.assertEqual(len(latest["data"]), 2)
