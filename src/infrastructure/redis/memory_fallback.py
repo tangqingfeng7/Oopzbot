@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import fnmatch
 import math
 import random
 import time
-from collections.abc import Mapping
+import uuid
+from dataclasses import dataclass
 
 from infrastructure.redis.protocol import RedisPipeline
+
+
+@dataclass
+class _QueueSnapshot:
+    revision: int
+    clear_version: int
+    items: list[object]
 
 
 class _InMemoryRedis:
@@ -17,9 +24,12 @@ class _InMemoryRedis:
         self._kv: dict[str, object] = {}
         self._lists: dict[str, list[object]] = {}
         self._expires_at: dict[str, float] = {}
-        # 记录离线期间显式删除过的键（即使当时本地内存里原本为空），供恢复时同步清空远端。
-        self._deleted_keys: set[str] = set()
         self._condition = asyncio.Condition()
+        # 同一段离线期间的重试共享进度；队列本身始终供本地读写。
+        self.recovery_id = uuid.uuid4().hex
+        self.recovery_lock = asyncio.Lock()
+        self._queue_snapshots: dict[str, _QueueSnapshot] = {}
+        self._clear_versions: dict[str, int] = {}
 
     async def ping(self) -> bool:
         return True
@@ -196,45 +206,33 @@ class _InMemoryRedis:
                 self._kv.pop(key, None)
                 self._lists.pop(key, None)
                 self._expires_at.pop(key, None)
-                self._deleted_keys.add(key)
+                self._clear_versions[key] = self._clear_versions.get(key, 0) + 1
                 if existed:
                     removed += 1
         return removed
 
     async def export_list_changes(
-        self, pattern: str = "*"
-    ) -> dict[str, tuple[bool, list[object]]]:
+        self, pattern: str, *, include_previous: bool
+    ) -> dict[str, _QueueSnapshot]:
         async with self._condition:
-            keys = set(self._lists) | self._deleted_keys
-            changes: dict[str, tuple[bool, list[object]]] = {}
+            keys = self._lists.keys() | self._clear_versions.keys() | self._queue_snapshots.keys()
+            changes = {}
             for key in sorted(keys):
                 if not fnmatch.fnmatchcase(key, pattern):
                     continue
-                cleared = key in self._deleted_keys
-                items = list(self._lists.get(key, ()))
-                if cleared or items:
-                    changes[key] = (cleared, items)
+                previous = self._queue_snapshots.get(key)
+                clear_version = self._clear_versions.get(key, 0)
+                items = self._lists.get(key, [])
+                if previous and previous.clear_version == clear_version and previous.items == items:
+                    if include_previous:
+                        changes[key] = previous
+                    continue
+                if previous is None and not clear_version and not items:
+                    continue
+                revision = previous.revision + 1 if previous else 1
+                snapshot = _QueueSnapshot(revision, clear_version, items.copy())
+                self._queue_snapshots[key] = changes[key] = snapshot
             return changes
-
-    async def consume_list_changes(
-        self, merged: Mapping[str, tuple[bool, list[object]]]
-    ) -> None:
-        async with self._condition:
-            for key, (cleared, items) in merged.items():
-                if cleared:
-                    self._deleted_keys.discard(key)
-                if items:
-                    lst = self._lists.get(key)
-                    if lst:
-                        count = len(items)
-                        if lst[:count] == items:
-                            del lst[:count]
-                        else:
-                            for item in items:
-                                with contextlib.suppress(ValueError):
-                                    lst.remove(item)
-                        if not lst:
-                            self._lists.pop(key, None)
 
     async def keys(self, pattern: str = "*") -> list[str]:
         async with self._condition:

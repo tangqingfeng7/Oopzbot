@@ -2,6 +2,7 @@
 import asyncio
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, cast
@@ -461,8 +462,9 @@ class _FakeRemoteRedis:
     def __init__(self) -> None:
         self._store = qm._InMemoryRedis()
         self.ping_ok = True
-        self.fail_on_rpush = False
+        self.fail_on_key: str | None = None
         self.closed = False
+        self.receipts: dict[str, tuple[str, int, int, int, int]] = {}
 
     async def ping(self) -> bool:
         if not self.ping_ok:
@@ -472,9 +474,27 @@ class _FakeRemoteRedis:
     async def aclose(self) -> None:
         self.closed = True
 
-    async def rpush(self, key: str, *values: object) -> int:
-        if self.fail_on_rpush:
+    async def eval(self, script, numkeys, key, receipt, batch, revision, clear_version, *items):
+        previous = self.receipts.get(receipt)
+        if previous and previous[:2] == (batch, revision):
+            return 0
+        queue = await self.lrange(key, 0, -1)
+        start, tail = len(queue), []
+        if clear_version and (not previous or previous[0] != batch or previous[2] != clear_version):
+            start = 0
+        elif previous and previous[0] == batch:
+            start = min(len(queue), previous[3])
+            tail = queue[start + previous[4]:]
+        if key == self.fail_on_key:
             raise ConnectionError("redis died during merge")
+        await self.delete(key)
+        values = [*queue[:start], *items, *tail]
+        if values:
+            await self.rpush(key, *values)
+        self.receipts[receipt] = (batch, revision, clear_version, start, len(items))
+        return 1
+
+    async def rpush(self, key: str, *values: object) -> int:
         return await self._store.rpush(key, *values)
 
     async def lpush(self, key: str, *values: object) -> int:
@@ -498,12 +518,92 @@ class _FakeRemoteRedis:
     async def get(self, key: str) -> object | None:
         return await self._store.get(key)
 
-    async def set(self, key: str, value: object, **kwargs: object) -> None:
+    async def set(self, key: str, value: object, **kwargs: Any) -> None:
         await self._store.set(key, value, **kwargs)
 
 
 class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
     """Redis 断线恢复时，应按域合并未消费的离线点歌并同步离线清空，再对外暴露新客户端。"""
+
+    async def test_config_reload_only_reconnects_for_changed_redis_options(self) -> None:
+        from copy import deepcopy
+
+        from infrastructure.config import settings
+        from infrastructure.config.area_config import get_area_registry
+        from interfaces.web.admin import config
+        from interfaces.web.runtime import WebRuntimeState
+
+        saved = deepcopy(settings.SECTION_CONTAINERS)
+        self.addCleanup(get_area_registry().reload)
+        self.addCleanup(settings.apply_settings, saved)
+        self.addCleanup(settings.set_env_locked_fields, settings.get_env_locked_fields())
+        self._reset_state(None)
+        runtime = AsyncMock(spec=WebRuntimeState)
+        runtime.refresh_music_platforms.return_value = {}
+        runtime.reset_redis.side_effect = WebRuntimeState().reset_redis
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict("os.environ", {}, clear=True),
+            patch.object(config.cfg, "CONFIG_FILE_PATH", str(Path(directory) / "settings.yaml")),
+            patch.object(qm, "_try_connect_redis", new=AsyncMock(return_value=None)),
+            patch.object(config, "_get_sender", return_value=None),
+        ):
+            path = Path(config.cfg.CONFIG_FILE_PATH)
+            path.write_text("redis: {db: 0}\n", encoding="utf-8")
+            config.cfg.reload_config_from_file()
+            queue = QueueManager("A")
+            await queue.add_to_queue({"name": "离线歌曲"})
+            for content in ("redis: {db: 0}\n", "music: {default_volume: 37}\n"):
+                path.write_text(content, encoding="utf-8")
+                response = await config.admin_reset_config_overrides(runtime)
+                self.assertTrue(json.loads(bytes(response.body))["ok"])
+                runtime.reset_redis.assert_not_awaited()
+                self.assertEqual(await queue.get_queue(), [{"name": "离线歌曲"}])
+            path.write_text("redis: {db: 1}\n", encoding="utf-8")
+            response = await config.admin_reset_config_overrides(runtime)
+            self.assertTrue(json.loads(bytes(response.body))["ok"])
+            runtime.reset_redis.assert_awaited_once_with(force=True)
+
+    async def test_partial_merge_keeps_all_areas_usable_and_retries_latest_queues(self) -> None:
+        from infrastructure.redis.keys import QUEUE, area_key
+
+        fallback = qm._InMemoryRedis()
+        self._reset_state(fallback)
+        qm._last_redis_retry = qm.time.monotonic()
+        a, b, c = (QueueManager(name) for name in ("A", "B", "C"))
+        remote = _FakeRemoteRedis()
+        key_a, key_b, key_c = (area_key(QUEUE, name) for name in ("A", "B", "C"))
+        for key in (key_a, key_b, key_c):
+            await remote.rpush(key, json.dumps({"name": "原有歌曲"}))
+        await a.add_to_queue({"name": "第一首"})
+        await a.add_to_queue({"name": "重复曲目"})
+        await b.add_to_queue({"name": "稍后清空"})
+        await c.add_to_queue({"name": "最后的域"})
+        merge = remote.eval
+
+        async def lose_reply(script, numkeys, key, *args):
+            await merge(script, numkeys, key, *args)
+            if key == key_b:
+                raise ConnectionError("Redis 已写入，回执中断")
+            return 1
+
+        with patch.object(qm, "_try_connect_redis", new=AsyncMock(return_value=remote)):
+            qm._last_redis_retry = 0.0
+            with patch.object(remote, "eval", side_effect=lose_reply):
+                self.assertIs(await qm.get_redis_client(), fallback)
+            self.assertEqual([s["name"] for s in await a.get_queue()], ["第一首", "重复曲目"])
+            self.assertEqual(await b.get_queue_length(), 1)
+            self.assertEqual(await c.get_queue_length(), 1)
+            self.assertEqual(await a.play_next(), {"name": "第一首"})
+            await a.add_to_queue({"name": "重复曲目"})
+            await b.clear_queue()
+            await b.add_to_queue({"name": "清空后"})
+            qm._last_redis_retry = 0.0
+            self.assertIs(await qm.get_redis_client(), remote)
+
+        self.assertEqual([s["name"] for s in await a.get_queue()], ["原有歌曲", "重复曲目", "重复曲目"])
+        self.assertEqual(await b.get_queue(), [{"name": "清空后"}])
+        self.assertEqual([s["name"] for s in await c.get_queue()], ["原有歌曲", "最后的域"])
 
     async def test_recovery_merges_offline_additions_and_clears_per_area(self) -> None:
         from infrastructure.redis.keys import QUEUE, area_key
@@ -563,14 +663,17 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
         )
 
     async def test_merge_failure_keeps_fallback_and_retries_without_losing_songs(self) -> None:
+        from infrastructure.redis.keys import QUEUE, area_key
+
         fallback = qm._InMemoryRedis()
         self._reset_state(fallback)
         qm._last_redis_retry = qm.time.monotonic()
-        qa = QueueManager("area-retry")
+        qa, qb = QueueManager("A"), QueueManager("B")
         await qa.add_to_queue({"name": "OfflineSong"})
+        await qb.add_to_queue({"name": "OtherSong"})
 
         flaky = _FakeRemoteRedis()
-        flaky.fail_on_rpush = True
+        flaky.fail_on_key = area_key(QUEUE, "B")
         qm._last_redis_retry = 0.0
         with patch.object(qm, "_try_connect_redis", new=AsyncMock(return_value=flaky)):
             selected = await qm.get_redis_client()
@@ -578,9 +681,10 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
         # 合并失败不得切回，且必须关闭失败候选并保留离线歌曲
         self.assertIs(selected, fallback)
         self.assertTrue(flaky.closed)
+        self.assertEqual(await flaky.llen(area_key(QUEUE, "A")), 1)
         self.assertEqual([s["name"] for s in await qa.get_queue()], ["OfflineSong"])
 
-        # 下次恢复正常后，离线歌曲成功写入远端 Redis
+        # 远端重启后丢失上次进度，两个域都需要补回。
         healthy = _FakeRemoteRedis()
         qm._last_redis_retry = 0.0
         with patch.object(qm, "_try_connect_redis", new=AsyncMock(return_value=healthy)):
@@ -588,6 +692,7 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
 
         self.assertIs(recovered, healthy)
         self.assertEqual([s["name"] for s in await qa.get_queue()], ["OfflineSong"])
+        self.assertEqual([s["name"] for s in await qb.get_queue()], ["OtherSong"])
 
 
 if __name__ == "__main__":

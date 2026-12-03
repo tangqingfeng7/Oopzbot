@@ -57,21 +57,32 @@ def _area_from_queue_key(key: str) -> str | None:
         return None
 
 
-async def _merge_single_queue_key(
-    fallback: _InMemoryRedis,
-    target: RedisDataStore,
-    key: str,
-    cleared: bool,
-    items: list[object],
-) -> bool:
-    if not cleared and not items:
-        return False
-    if cleared:
-        await target.delete(key)
-    if items:
-        await target.rpush(key, *items)
-    await fallback.consume_list_changes({key: (cleared, items)})
-    return True
+# 每个域把版本、位置和长度与队列一起写入。重连时以 Redis 上的版本为准。
+_MERGE_QUEUE_LUA = """
+local queue, receipt = KEYS[1], KEYS[2]
+local batch, revision, clear_version = ARGV[1], ARGV[2], ARGV[3]
+local last = redis.call('HMGET', receipt, 'batch', 'revision', 'clear', 'start', 'count')
+if last[1] == batch and last[2] == revision then return 0 end
+local start = redis.call('LLEN', queue)
+local tail = {}
+if clear_version ~= '0' and (last[1] ~= batch or last[3] ~= clear_version) then
+    redis.call('DEL', queue)
+    start = 0
+elseif last[1] == batch then
+    start = math.min(start, tonumber(last[4]))
+    tail = redis.call('LRANGE', queue, start + tonumber(last[5]), -1)
+    if start == 0 then
+        redis.call('DEL', queue)
+    else
+        redis.call('LTRIM', queue, 0, start - 1)
+    end
+end
+for i = 4, #ARGV do redis.call('RPUSH', queue, ARGV[i]) end
+for _, item in ipairs(tail) do redis.call('RPUSH', queue, item) end
+redis.call('HSET', receipt, 'batch', batch, 'revision', revision, 'clear', clear_version,
+           'start', start, 'count', #ARGV - 3)
+return 1
+"""
 
 
 async def merge_fallback_queue_for_area(
@@ -79,44 +90,35 @@ async def merge_fallback_queue_for_area(
     target: RedisDataStore,
     area: str,
 ) -> bool:
-    key = _area_key(KEY_QUEUE, area)
-    changes = await fallback.export_list_changes(key)
-    entry = changes.get(key)
-    if entry is None:
-        return False
-    cleared, items = entry
-    merged = await _merge_single_queue_key(fallback, target, key, cleared, items)
-    if merged:
-        logger.info(
-            "已将域 %s 的离线队列合并到 Redis (cleared=%s, items=%d)",
-            area,
-            cleared,
-            len(items),
-        )
-    return merged
+    return bool(await merge_fallback_queues(fallback, target, pattern=_area_key(KEY_QUEUE, area)))
 
 
 async def merge_fallback_queues(
     fallback: _InMemoryRedis,
     target: RedisDataStore,
+    *,
+    pattern: str = _AREA_QUEUE_PATTERN,
 ) -> int:
-    changes = await fallback.export_list_changes(_AREA_QUEUE_PATTERN)
-    if not changes:
-        return 0
-    merged_areas = 0
-    for key, (cleared, items) in changes.items():
-        area = _area_from_queue_key(key)
-        if area is None:
-            continue
-        if await _merge_single_queue_key(fallback, target, key, cleared, items):
-            merged_areas += 1
-            logger.info(
-                "已将域 %s 的离线队列合并到 Redis (cleared=%s, items=%d)",
-                area,
-                cleared,
-                len(items),
-            )
-    return merged_areas
+    merged_areas: set[str] = set()
+    async with fallback.recovery_lock:
+        include_previous = True
+        while True:
+            changes = await fallback.export_list_changes(pattern, include_previous=include_previous)
+            include_previous = False
+            if not changes:
+                break
+            for key, snapshot in changes.items():
+                area = _area_from_queue_key(key)
+                if area is None:
+                    continue
+                result = await cast(RedisScriptExecutor, target).eval(
+                    _MERGE_QUEUE_LUA, 2, key, f"{key}:recovery",
+                    fallback.recovery_id, snapshot.revision, snapshot.clear_version, *snapshot.items,
+                )
+                if redis_int(result, field="队列合并结果"):
+                    merged_areas.add(area)
+                    logger.info("已将域 %s 的离线队列合并到 Redis (%d 首)", area, len(snapshot.items))
+    return len(merged_areas)
 
 _QUEUE_REMOVE_AT_LUA = """
 local key = KEYS[1]
@@ -211,7 +213,6 @@ class QueueManager:
         normalized_area = str(area or "").strip()
         if not normalized_area:
             raise ValueError("播放域不能为空")
-        self._redis: RedisDataStore | None = None
         self._area = normalized_area
 
     @property
@@ -219,16 +220,7 @@ class QueueManager:
         return self._area
 
     async def client(self) -> RedisDataStore:
-        previous = self._redis
-        client = await redis_client_store.get_redis_client()
-        if (
-            isinstance(previous, _InMemoryRedis)
-            and not isinstance(client, _InMemoryRedis)
-        ):
-            await merge_fallback_queue_for_area(previous, client, self._area)
-        if client is not self._redis:
-            self._redis = client
-        return client
+        return await redis_client_store.get_redis_client()
 
     def _qkey(self) -> str:
         return _area_key(KEY_QUEUE, self._area)
