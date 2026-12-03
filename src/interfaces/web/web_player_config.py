@@ -347,6 +347,72 @@ def default_music_volume() -> int:
     return max(0, min(100, volume))
 
 
+_active_web_listen: tuple[str, int] | None = None
+
+
+def set_active_web_listen(host: str, port: int) -> None:
+    """记录当前进程实际绑定的 Web 监听地址与端口。"""
+    global _active_web_listen
+    resolved_host = str(host or "").strip() or str(config_default("web_player", "host"))
+    _active_web_listen = (resolved_host, int(port))
+
+
+def clear_active_web_listen() -> None:
+    """清理当前进程记录的 Web 监听地址与端口。"""
+    global _active_web_listen
+    _active_web_listen = None
+
+
+def active_web_host() -> str:
+    """返回当前生效的监听地址（已启动时以真实绑定值为准）。"""
+    if _active_web_listen is not None:
+        return _active_web_listen[0]
+    return web_host()
+
+
+def active_web_port() -> int:
+    """返回当前生效的监听端口（已启动时以真实绑定值为准）。"""
+    if _active_web_listen is not None:
+        return _active_web_listen[1]
+    return web_port()
+
+
+def web_listen_status(
+    *,
+    active_host: str | None = None,
+    active_port: int | None = None,
+) -> dict[str, object]:
+    """比较已保存的监听配置与当前进程实际生效值。"""
+    saved_host = web_host()
+    saved_port = web_port()
+    if active_host is not None and active_port is not None:
+        running = True
+        effective_host = str(active_host).strip() or saved_host
+        effective_port = int(active_port)
+    elif _active_web_listen is not None:
+        running = True
+        effective_host, effective_port = _active_web_listen
+    else:
+        running = False
+        effective_host = saved_host
+        effective_port = saved_port
+
+    restart_fields: list[str] = []
+    if running and effective_host != saved_host:
+        restart_fields.append("web_player.host")
+    if running and effective_port != saved_port:
+        restart_fields.append("web_player.port")
+    return {
+        "running": running,
+        "active_host": effective_host,
+        "active_port": effective_port,
+        "saved_host": saved_host,
+        "saved_port": saved_port,
+        "restart_required": bool(restart_fields),
+        "restart_fields": restart_fields,
+    }
+
+
 def web_host() -> str:
     """Web 播放器监听地址。"""
     return str(WEB_PLAYER_CONFIG.get("host", config_default("web_player", "host")))
@@ -528,6 +594,10 @@ def apply_config_updates(updates: dict, *, persist: bool = False) -> tuple[dict,
                 key: "***" if group["fields"][key].get("sensitive") else value
                 for key, value in fields.items()
             }
+        if "oopz" in applied:
+            from infrastructure.config.area_config import get_area_registry
+
+            get_area_registry().sync_global_defaults()
         return applied, errors, persist_payload
 
 
@@ -600,6 +670,10 @@ def on_config_refresh(callback) -> None:
 
 
 def refresh_runtime_dependents(applied_groups: set[str]) -> None:
+    if "oopz" in applied_groups:
+        from infrastructure.config.area_config import get_area_registry
+
+        get_area_registry().sync_global_defaults()
     if "redis" not in applied_groups and "web_player" not in applied_groups:
         return
     for cb in _refresh_callbacks:
@@ -609,15 +683,16 @@ def refresh_runtime_dependents(applied_groups: set[str]) -> None:
             logger.debug("Config refresh callback failed: %s", e)
 
 
-def display_web_base_url() -> str:
+def display_web_base_url(*, host: str | None = None, port: int | None = None) -> str:
     configured = str(WEB_PLAYER_CONFIG.get("url", "") or "").strip()
     if configured:
         return configured.rstrip("/")
-    host = str(WEB_PLAYER_CONFIG.get("host", "127.0.0.1") or "127.0.0.1").strip()
-    if host in {"0.0.0.0", "::"}:
-        host = "127.0.0.1"
-    port = WEB_PLAYER_CONFIG.get("port") or config_default("web_player", "port")
-    return f"http://{host}:{port}"
+    resolved_host = str(host if host is not None else active_web_host() or "127.0.0.1").strip()
+    if resolved_host in {"", "0.0.0.0", "::"}:
+        resolved_host = "127.0.0.1"
+    resolved_port = int(port) if port is not None else active_web_port()
+    host_part = f"[{resolved_host}]" if ":" in resolved_host and not resolved_host.startswith("[") else resolved_host
+    return f"http://{host_part}:{resolved_port}"
 
 
 # ---------------------------------------------------------------------------

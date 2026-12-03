@@ -476,6 +476,7 @@ def create_player_router() -> APIRouter:
         try:
             r = await runtime.get_redis()
             await r.ping()
+            degraded = is_degraded(r)
             resolved_area = await _resolve_area(r, area)
             current_key = _area_key(KEY_CURRENT, resolved_area)
             queue_key = _area_key(KEY_QUEUE, resolved_area)
@@ -484,7 +485,9 @@ def create_player_router() -> APIRouter:
                 r.get(current_key), r.get(ps_key), r.llen(queue_key)
             )
             return JSONResponse({
-                "redis": "connected",
+                "redis": "degraded_memory" if degraded else "connected",
+                "backend": "memory" if degraded else "redis",
+                "degraded": degraded,
                 "area": resolved_area or "(default)",
                 current_key: redis_json_object(current, field="当前播放歌曲") if current else None,
                 ps_key: redis_json_object(play_state, field="播放状态") if play_state else None,
@@ -647,7 +650,7 @@ def create_player_router() -> APIRouter:
         try:
             r = await runtime.get_redis()
             await r.ping()
-            checks["redis"] = {"status": "degraded_memory" if is_degraded() else "ok"}
+            checks["redis"] = {"status": "degraded_memory" if is_degraded(r) else "ok"}
         except Exception as e:
             checks["redis"] = {"status": "degraded", "detail": str(e)}
             overall = False
@@ -951,13 +954,18 @@ def run_server(host: str | None = None, port: int | None = None) -> None:
     port = port or cfg.web_port()
     display = f"[{host}]" if ":" in host else host
     logger.info(f"Web 播放器启动: http://{display}:{port}")
-    uvicorn.run(
-        app,
-        host=host,
-        port=port,
-        log_level="warning",
-        proxy_headers=False,
-    )
+    cfg.set_active_web_listen(host, port)
+    default_runtime.set_active_web_listen(host, port)
+    try:
+        uvicorn.run(
+            app,
+            host=host,
+            port=port,
+            log_level="warning",
+            proxy_headers=False,
+        )
+    finally:
+        cfg.clear_active_web_listen()
 
 
 _REAL_UVICORN_SERVER = uvicorn.Server
@@ -1010,9 +1018,15 @@ class WebPlayerService:
         server = self._server
         if server is None:
             return None
-        for srv in getattr(server, "servers", None) or ():
-            for sock in getattr(srv, "sockets", None) or ():
-                with contextlib.suppress(OSError, IndexError, TypeError):
+        servers = getattr(server, "servers", None)
+        if not isinstance(servers, (list, tuple)):
+            return None
+        for srv in servers:
+            sockets = getattr(srv, "sockets", None)
+            if not isinstance(sockets, (list, tuple)):
+                continue
+            for sock in sockets:
+                with contextlib.suppress(OSError, IndexError, TypeError, ValueError):
                     return int(sock.getsockname()[1])
         return None
 
@@ -1045,6 +1059,11 @@ class WebPlayerService:
             await asyncio.sleep(0)
             if task.done():
                 await task
+            actual_port = self.bound_port or self.port
+            cfg.set_active_web_listen(self.host, actual_port)
+            if isinstance(runtime, WebRuntimeState):
+                runtime.set_active_web_listen(self.host, actual_port)
+            cfg.refresh_runtime_dependents({"web_player"})
             return
 
         started_waiter = asyncio.create_task(
@@ -1072,6 +1091,11 @@ class WebPlayerService:
                     raise RuntimeError(
                         f"Web 播放器启动提前退出，未能监听 {self.host}:{self.port}"
                     )
+            actual_port = self.bound_port or self.port
+            cfg.set_active_web_listen(self.host, actual_port)
+            if isinstance(runtime, WebRuntimeState):
+                runtime.set_active_web_listen(self.host, actual_port)
+            cfg.refresh_runtime_dependents({"web_player"})
         except BaseException:
             if not started_waiter.done():
                 started_waiter.cancel()
@@ -1089,6 +1113,7 @@ class WebPlayerService:
         server = self._server
         task = self._task
         runtime = getattr(self._app.state, "runtime", None)
+        cfg.clear_active_web_listen()
         if isinstance(runtime, WebRuntimeState):
             await runtime.close()
         if server is None and task is None:

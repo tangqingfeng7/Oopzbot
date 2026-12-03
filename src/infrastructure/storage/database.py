@@ -462,12 +462,44 @@ class SongCache:
         return song_cache_id
 
     @staticmethod
+    async def update_image_cache(
+        song_id: str,
+        platform: str,
+        image_cache_id: int | None,
+    ) -> None:
+        """在播放记账之后仅回填封面缓存关联，不增加播放次数或历史记录。"""
+        normalized_id = str(song_id or "").strip()
+        if not image_cache_id or not normalized_id:
+            return
+        async with db_connection() as conn:
+            await conn.execute(
+                "UPDATE song_cache SET image_cache_id=? "
+                "WHERE song_id=? AND platform=? AND (image_cache_id IS NULL OR image_cache_id != ?)",
+                (image_cache_id, normalized_id, platform, image_cache_id),
+            )
+
+    @staticmethod
     async def get_top_songs(limit: int = 10) -> list[dict]:
         async with db_connection() as conn:
             rows = await fetchall(
                 conn,
-                "SELECT * FROM song_cache "
-                "ORDER BY play_count DESC, last_played_at DESC LIMIT ?",
+                """
+                SELECT
+                    sc.id AS id,
+                    sc.song_id AS song_id,
+                    COALESCE(sc.platform, ph.platform, '') AS platform,
+                    COALESCE(sc.song_name, '') AS song_name,
+                    COALESCE(sc.artist, '') AS artist,
+                    COALESCE(sc.album, '') AS album,
+                    sc.image_cache_id AS image_cache_id,
+                    COUNT(ph.id) AS play_count,
+                    MAX(ph.played_at) AS last_played_at
+                FROM play_history ph
+                JOIN song_cache sc ON sc.id = ph.song_cache_id
+                GROUP BY ph.song_cache_id
+                ORDER BY play_count DESC, last_played_at DESC, MAX(ph.id) DESC
+                LIMIT ?
+                """,
                 (limit,),
             )
         return [dict(row) for row in rows]
@@ -477,7 +509,23 @@ class SongCache:
         async with db_connection() as conn:
             rows = await fetchall(
                 conn,
-                "SELECT * FROM song_cache ORDER BY last_played_at DESC LIMIT ?",
+                """
+                SELECT
+                    sc.id AS id,
+                    sc.song_id AS song_id,
+                    COALESCE(sc.platform, ph.platform, '') AS platform,
+                    COALESCE(sc.song_name, '') AS song_name,
+                    COALESCE(sc.artist, '') AS artist,
+                    COALESCE(sc.album, '') AS album,
+                    sc.image_cache_id AS image_cache_id,
+                    COUNT(ph.id) AS play_count,
+                    MAX(ph.played_at) AS last_played_at
+                FROM play_history ph
+                JOIN song_cache sc ON sc.id = ph.song_cache_id
+                GROUP BY ph.song_cache_id
+                ORDER BY last_played_at DESC, MAX(ph.id) DESC
+                LIMIT ?
+                """,
                 (limit,),
             )
         return [dict(row) for row in rows]

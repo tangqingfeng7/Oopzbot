@@ -4,7 +4,9 @@ import asyncio
 import contextlib
 import inspect
 import time
-from typing import cast
+import weakref
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
 
 import redis.asyncio as aioredis
 
@@ -28,6 +30,39 @@ _redis_generation = 0
 _redis_probe_in_flight = False
 _redis_probe_token: object | None = None
 _redis_probe_client: RedisDataStore | None = None
+_state_sync_hooks: list[tuple[object, Callable[[RedisDataStore, bool], Awaitable[None]] | weakref.WeakMethod[Any]]] = []
+
+
+def register_state_sync_hook(
+    hook: Callable[[RedisDataStore, bool], Awaitable[None]],
+) -> Callable[[], None]:
+    """注册 Redis 降级/恢复切换客户端时的状态同步回调，返回注销函数。"""
+    token = object()
+    stored: Any = weakref.WeakMethod(hook) if inspect.ismethod(hook) else hook
+    _state_sync_hooks.append((token, stored))
+
+    def unregister() -> None:
+        _state_sync_hooks[:] = [entry for entry in _state_sync_hooks if entry[0] is not token]
+
+    return unregister
+
+
+async def _run_state_sync_hooks(target: RedisDataStore, *, is_recovery: bool) -> None:
+    alive: list[tuple[object, Any]] = []
+    callbacks: list[Callable[[RedisDataStore, bool], Awaitable[None]]] = []
+    for token, stored in list(_state_sync_hooks):
+        if isinstance(stored, weakref.WeakMethod):
+            fn = stored()
+            if fn is None:
+                continue
+            alive.append((token, stored))
+            callbacks.append(fn)
+        else:
+            alive.append((token, stored))
+            callbacks.append(stored)
+    _state_sync_hooks[:] = alive
+    for callback in callbacks:
+        await callback(target, is_recovery)
 
 
 async def _try_connect_redis() -> RedisDataStore | None:
@@ -54,9 +89,10 @@ async def _try_connect_redis() -> RedisDataStore | None:
         return None
 
 
-def is_degraded() -> bool:
-    """当前是否处于内存降级状态。"""
-    return isinstance(_redis_client, _InMemoryRedis)
+def is_degraded(client: object | None = None) -> bool:
+    """当前（或指定客户端）是否处于内存降级状态。"""
+    target = _redis_client if client is None else client
+    return isinstance(target, _InMemoryRedis)
 
 
 async def _close_retired_redis_client(
@@ -106,6 +142,7 @@ async def _reconcile_fallback_before_switch(
     from infrastructure.redis.music_queue import merge_fallback_queues
 
     await merge_fallback_queues(fallback, target)
+    await _run_state_sync_hooks(target, is_recovery=True)
 
 
 async def get_redis_client(force_reset: bool = False, *, preserve_same_database: bool = False) -> RedisDataStore:
@@ -116,10 +153,12 @@ async def get_redis_client(force_reset: bool = False, *, preserve_same_database:
     probe_generation = 0
     probe_client: RedisDataStore | None = None
     probe_token: object | None = None
+    prev_last_retry = 0.0
     reset_pending = force_reset
     waiting_token: object | None = None
     wait_deadline = 0.0
     retired_clients: list[tuple[RedisDataStore, int]] = []
+    degraded_sync_client: _InMemoryRedis | None = None
 
     while True:
         immediate_client: RedisDataStore | None = None
@@ -178,6 +217,7 @@ async def get_redis_client(force_reset: bool = False, *, preserve_same_database:
                     if now - _last_redis_retry < _REDIS_RETRY_INTERVAL:
                         immediate_client = _redis_client
                     else:
+                        prev_last_retry = _last_redis_retry
                         _last_redis_retry = now
                         probe_kind = "recovery"
                 else:
@@ -247,6 +287,12 @@ async def get_redis_client(force_reset: bool = False, *, preserve_same_database:
             logger.warning("Redis 运行时连接已中断，切换到内存队列: %s", e)
         except BaseException as exc:
             fatal_probe_error = exc
+        if fatal_probe_error is None and not healthy:
+            degraded_sync_client = _InMemoryRedis()
+            try:
+                await _run_state_sync_hooks(degraded_sync_client, is_recovery=False)
+            except Exception:
+                logger.debug("降级到内存队列前同步活动播放状态失败", exc_info=True)
 
     _cond = _condition()
     async with _cond:
@@ -258,7 +304,11 @@ async def get_redis_client(force_reset: bool = False, *, preserve_same_database:
             and _redis_client is probe_client
         )
         if probe_kind == "recovery" and probe_is_current:
-            if candidate is not None:
+            if fatal_probe_error is not None:
+                _last_redis_retry = prev_last_retry
+                if candidate is not None and candidate is not _redis_client:
+                    discarded_client = candidate
+            elif candidate is not None:
                 logger.info("Redis 连接成功，从内存队列切回 Redis")
                 _redis_client = candidate
                 _redis_generation += 1
@@ -273,9 +323,14 @@ async def get_redis_client(force_reset: bool = False, *, preserve_same_database:
             and candidate is not _redis_client
         ):
             discarded_client = candidate
-        elif probe_kind == "health" and probe_is_current and not healthy:
+        elif (
+            probe_kind == "health"
+            and probe_is_current
+            and fatal_probe_error is None
+            and not healthy
+        ):
             discarded_client = probe_client
-            _redis_client = _InMemoryRedis()
+            _redis_client = degraded_sync_client if degraded_sync_client is not None else _InMemoryRedis()
             _redis_generation += 1
             _last_redis_retry = time.monotonic()
         elif (
@@ -308,4 +363,5 @@ async def get_redis_client(force_reset: bool = False, *, preserve_same_database:
 __all__ = [
     "get_redis_client",
     "is_degraded",
+    "register_state_sync_hook",
 ]

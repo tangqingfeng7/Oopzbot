@@ -55,6 +55,9 @@ class WebRuntimeState:
     music: Any = None
     plugins: Any = None
     plugin_host: Any = None
+    area_join_reconciler: Callable[[], Awaitable[dict[str, Any]]] | None = field(default=None, repr=False)
+    active_web_host: str | None = field(default=None, repr=False)
+    active_web_port: int | None = field(default=None, repr=False)
     redis: RedisDataStore | None = None
     redis_override: RedisDataStore | None = None
     lyric_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -80,6 +83,32 @@ class WebRuntimeState:
     _waiters_lock: Lock = field(default_factory=Lock, repr=False)
     _closing: bool = field(default=False, repr=False)
 
+    def __post_init__(self) -> None:
+        if self.active_web_host is None:
+            self.active_web_host = cfg.active_web_host()
+        if self.active_web_port is None:
+            self.active_web_port = cfg.active_web_port()
+
+    def set_active_web_listen(self, host: str, port: int) -> None:
+        """记录当前 Web 运行时实际监听的地址和端口。"""
+        self.active_web_host = str(host or "").strip() or cfg.web_host()
+        self.active_web_port = int(port)
+
+    def web_listen_status(self) -> dict[str, Any]:
+        """返回当前监听地址/端口的生效值、已保存值及重启提示状态。"""
+        return cfg.web_listen_status(
+            active_host=self.active_web_host,
+            active_port=self.active_web_port,
+        )
+
+    async def reconcile_area_join_notifier(self) -> dict[str, Any]:
+        """将域成员加入/退出通知任务对齐到当前配置。"""
+        reconciler = self.area_join_reconciler
+        if reconciler is None:
+            return {"available": False, "running": False, "action": "unavailable"}
+        result = await reconciler()
+        return {"available": True, **dict(result or {})}
+
     def bind_app(self, app: Any) -> None:
         """将当前运行时绑定到指定 FastAPI 应用实例，并同步给已绑定的 PluginHost。"""
         self.app = app
@@ -95,6 +124,7 @@ class WebRuntimeState:
         music: Any = _UNSET,
         plugins: Any = _UNSET,
         plugin_host: Any = _UNSET,
+        area_join_reconciler: Any = _UNSET,
     ) -> None:
         """批量绑定运行时依赖，并在切换 music 时自动维护状态变更订阅。"""
         if sender is not _UNSET:
@@ -120,6 +150,8 @@ class WebRuntimeState:
                 binder = getattr(plugin_host, "bind_web_app", None)
                 if callable(binder):
                     binder(self.app)
+        if area_join_reconciler is not _UNSET:
+            self.area_join_reconciler = area_join_reconciler
 
     # ------------------------------------------------------------------
     # Redis

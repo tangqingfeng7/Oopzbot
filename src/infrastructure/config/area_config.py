@@ -112,6 +112,21 @@ class AreaConfigRegistry:
         """解析整份域配置后替换注册表。"""
         self._load(settings)
 
+    def sync_global_defaults(
+        self,
+        *,
+        oopz: Mapping[str, Any] | None = None,
+        admin_uids: Any = None,
+    ) -> None:
+        """同步全局默认域、默认频道与管理员列表，保留已有域独立配置。"""
+        from infrastructure.config.settings import ADMIN_UIDS, OOPZ_CONFIG
+
+        oopz_cfg = OOPZ_CONFIG if oopz is None else oopz
+        admins = ADMIN_UIDS if admin_uids is None else admin_uids
+        self._global_default_area = str(oopz_cfg.get("default_area") or "")
+        self._global_default_channel = str(oopz_cfg.get("default_channel") or "")
+        self._global_admin_uids = tuple(str(uid) for uid in admins)
+
     def is_plugin_enabled(self, area_id: str, plugin_name: str) -> bool:
         """插件在该域是否可用；没有域（如私信）或未单独配置的域不做限制。"""
         area_id = str(area_id or "").strip()

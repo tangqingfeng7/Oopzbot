@@ -220,7 +220,11 @@ export function OverviewPage() {
                 color: data.redis === "connected" ? "var(--ok)" : "var(--ink)",
               }}
             >
-              {data.redis === "connected" ? "已连接" : data.redis || "—"}
+              {data.redis === "connected"
+                ? "已连接"
+                : data.redis === "degraded_memory"
+                  ? "内存队列（降级）"
+                  : data.redis || "—"}
             </div>
           </motion.div>
 

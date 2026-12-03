@@ -9,6 +9,7 @@ import time
 from collections import deque
 
 from infrastructure.config.logger import get_logger
+from infrastructure.redis.client import is_degraded
 from infrastructure.redis.keys import (
     CURRENT as KEY_CURRENT,
 )
@@ -38,6 +39,8 @@ async def _overview_payload() -> dict:
     area_context = await _music_area_context(r)
     try:
         await r.ping()
+        if is_degraded(r):
+            redis_status = "degraded_memory"
         area = area_context.get("area", "")
         if area:
             queue_len, current_raw, play_state_raw = await asyncio.gather(
@@ -164,13 +167,8 @@ async def _top_songs_from_play_history(page: int = 1, page_size: int = 10) -> tu
     async with db_connection() as conn:
         async with conn.execute(
             """
-            SELECT COUNT(1) AS c
-            FROM (
-                SELECT sc.song_id
-                FROM play_history ph
-                LEFT JOIN song_cache sc ON sc.id = ph.song_cache_id
-                GROUP BY sc.song_id, sc.song_name, sc.artist, sc.album
-            ) t
+            SELECT COUNT(DISTINCT ph.song_cache_id) AS c
+            FROM play_history ph
             """
         ) as cursor:
             total_row = await cursor.fetchone()
@@ -179,6 +177,7 @@ async def _top_songs_from_play_history(page: int = 1, page_size: int = 10) -> tu
             """
             SELECT
                 sc.song_id AS song_id,
+                COALESCE(sc.platform, ph.platform, '') AS platform,
                 COALESCE(sc.song_name, '') AS song_name,
                 COALESCE(sc.artist, '') AS artist,
                 COALESCE(sc.album, '') AS album,
@@ -186,8 +185,8 @@ async def _top_songs_from_play_history(page: int = 1, page_size: int = 10) -> tu
                 MAX(ph.played_at) AS last_played_at
             FROM play_history ph
             LEFT JOIN song_cache sc ON sc.id = ph.song_cache_id
-            GROUP BY sc.song_id, sc.song_name, sc.artist, sc.album
-            ORDER BY play_count DESC, last_played_at DESC
+            GROUP BY ph.song_cache_id
+            ORDER BY play_count DESC, last_played_at DESC, MAX(ph.id) DESC
             LIMIT ? OFFSET ?
             """,
             (page_size, offset),

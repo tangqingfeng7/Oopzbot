@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from application.services.playback import PlaybackAreaUnavailable
 from infrastructure.config.constants import compact_json
 from infrastructure.config.paths import PROJECT_ROOT
+from infrastructure.redis.client import is_degraded
 from infrastructure.redis.protocol import RedisAdminClient
 from interfaces.web.admin.shared import (
     DB_PATH,
@@ -225,10 +226,13 @@ async def admin_queue_action(request: Request):
 
 
 @router.get("/admin/api/player/link")
-async def admin_player_link():
+async def admin_player_link(runtime: WebRuntimeDep):
     token = await get_token(redis_client=await _get_redis())
     path = f"/w/{token}" if token else ""
-    base_url = cfg.display_web_base_url()
+    base_url = cfg.display_web_base_url(
+        host=runtime.active_web_host,
+        port=runtime.active_web_port,
+    )
     full_url = f"{base_url}{path}" if token else ""
     return JSONResponse({
         "ok": True,
@@ -240,11 +244,14 @@ async def admin_player_link():
 
 
 @router.post("/admin/api/player/link/rotate")
-async def admin_player_link_rotate():
+async def admin_player_link_rotate(runtime: WebRuntimeDep):
     r = await _get_redis()
     await clear_token(redis_client=r)
     token = await ensure_token(redis_client=r, ttl_seconds=cfg.token_ttl_seconds())
-    base_url = cfg.display_web_base_url()
+    base_url = cfg.display_web_base_url(
+        host=runtime.active_web_host,
+        port=runtime.active_web_port,
+    )
     return JSONResponse({"ok": True, "url": f"{base_url}/w/{token}"})
 
 
@@ -327,13 +334,23 @@ async def admin_system():
     try:
         r = await _get_redis()
         await r.ping()
-        admin_redis = cast(RedisAdminClient, r)
-        info = await admin_redis.info(section="server")
-        data["redis"] = {
-            "status": "connected",
-            "dbsize": await admin_redis.dbsize(),
-            "redis_version": info.get("redis_version", ""),
-        }
+        if is_degraded(r):
+            data["redis"] = {
+                "status": "degraded_memory",
+                "backend": "memory",
+                "degraded": True,
+                "detail": "当前正在使用内存队列（Redis 不可用）",
+            }
+        else:
+            admin_redis = cast(RedisAdminClient, r)
+            info = await admin_redis.info(section="server")
+            data["redis"] = {
+                "status": "connected",
+                "backend": "redis",
+                "degraded": False,
+                "dbsize": await admin_redis.dbsize(),
+                "redis_version": info.get("redis_version", ""),
+            }
     except Exception as e:
         data["redis"] = {"status": f"error: {e}"}
     try:

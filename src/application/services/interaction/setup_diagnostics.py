@@ -10,7 +10,7 @@ import aiohttp
 import infrastructure.config.settings as runtime_config
 import interfaces.web.web_player_config as web_cfg
 from infrastructure.config.constants import HTTP_TIMEOUT_PROBE
-from infrastructure.redis.client import get_redis_client
+from infrastructure.redis.client import get_redis_client, is_degraded
 from infrastructure.redis.protocol import RedisAdminClient
 from infrastructure.storage.database import DB_PATH
 
@@ -219,6 +219,20 @@ class SetupDiagnostics:
         try:
             client = await get_redis_client()
             await client.ping()
+            host = runtime_config.REDIS_CONFIG.get("host", "127.0.0.1")
+            port = runtime_config.REDIS_CONFIG.get("port", 6379)
+            if is_degraded(client):
+                return self._make_check(
+                    check_id="redis",
+                    group="runtime",
+                    title="Redis 连接",
+                    level="warn",
+                    summary="Redis 已降级为内存队列",
+                    detail=f"无法连接 {host}:{port}，当前正在使用内存队列（重启后不会保留队列）",
+                    action="检查 Redis 地址、密码和服务状态；恢复后会自动切回 Redis",
+                    page="/admin/config",
+                    blocking=False,
+                )
             dbsize = await cast(RedisAdminClient, client).dbsize()
             return self._make_check(
                 check_id="redis",
@@ -226,7 +240,7 @@ class SetupDiagnostics:
                 title="Redis 连接",
                 level="pass",
                 summary="Redis 连接正常",
-                detail=f"{runtime_config.REDIS_CONFIG.get('host', '127.0.0.1')}:{runtime_config.REDIS_CONFIG.get('port', 6379)} | dbsize={dbsize}",
+                detail=f"{host}:{port} | dbsize={dbsize}",
                 page="/admin/system",
             )
         except Exception as exc:
