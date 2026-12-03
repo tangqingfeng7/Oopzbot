@@ -121,9 +121,33 @@ class MusicCommandService:
 
     async def handle_mention(self, text: str, channel: str, area: str, user: str) -> bool:
         """处理 @bot 中文音乐指令。"""
+        normalized = text.strip()
+        if normalized in ("队列", "列表", "播放列表"):
+            await self._music.show_queue(channel, area)
+            return True
+
+        if normalized in ("停止", "停", "停止播放", "关"):
+            await self._music.stop_play(channel, area)
+            return True
+
+        if normalized in ("下一首", "切歌", "跳过", "下一个"):
+            await self._music.play_next(channel, area, user)
+            return True
+
+        if normalized in ("随机", "随机播放", "喜欢", "随便来一首"):
+            await self._music.play_liked(channel, area, user, 1)
+            return True
+
+        import re
+        match = re.match(r"喜欢列表\s*(\d+)?$", normalized)
+        if match:
+            page = int(match.group(1)) if match.group(1) else 1
+            await self._music.show_liked_list(channel, area, page)
+            return True
+
         for prefix in ("播放", "放", "点播", "来一首", "唱"):
-            if text.startswith(prefix):
-                keyword = text[len(prefix):].strip()
+            if normalized.startswith(prefix):
+                keyword = normalized[len(prefix):].strip()
                 if keyword:
                     await self._play(keyword, channel, area, user)
                 else:
@@ -134,32 +158,9 @@ class MusicCommandService:
                 return True
 
         for prefix in ("搜歌", "搜索歌曲"):
-            if text.startswith(prefix):
-                await self.search_candidates(text[len(prefix):].strip(), channel, area, user)
+            if normalized.startswith(prefix):
+                await self.search_candidates(normalized[len(prefix):].strip(), channel, area, user)
                 return True
-
-        if text in ("停止", "停", "停止播放", "关"):
-            await self._music.stop_play(channel, area)
-            return True
-
-        if text in ("下一首", "切歌", "跳过", "下一个"):
-            await self._music.play_next(channel, area, user)
-            return True
-
-        if text in ("队列", "列表", "播放列表"):
-            await self._music.show_queue(channel, area)
-            return True
-
-        if text in ("随机", "随机播放", "喜欢", "随便来一首"):
-            await self._music.play_liked(channel, area, user, 1)
-            return True
-
-        import re
-        match = re.match(r"喜欢列表\s*(\d+)?", text)
-        if match:
-            page = int(match.group(1)) if match.group(1) else 1
-            await self._music.show_liked_list(channel, area, page)
-            return True
 
         return False
 

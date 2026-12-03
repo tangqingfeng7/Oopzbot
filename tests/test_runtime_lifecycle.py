@@ -358,9 +358,10 @@ class MusicListenerLifecycleTest(unittest.IsolatedAsyncioTestCase):
         entered = asyncio.Event()
         exited = asyncio.Event()
 
-        async def fake_monitor(*, stop_event: asyncio.Event) -> None:
+        async def fake_monitor(stop_event: asyncio.Event | None = None) -> None:
             entered.set()
             try:
+                assert stop_event is not None
                 await stop_event.wait()
             finally:
                 exited.set()
@@ -376,6 +377,7 @@ class MusicListenerLifecycleTest(unittest.IsolatedAsyncioTestCase):
         handler.platforms = AsyncMock()
         handler.voice = None
         handler.playback = PlaybackEngine(handler)
+        self.addCleanup(handler.playback.close_sync_hook)
         handler.playback.auto_play_monitor = fake_monitor
         handler._create_task = lambda coro, name=None: asyncio.create_task(coro, name=name)
 

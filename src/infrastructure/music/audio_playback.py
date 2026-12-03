@@ -14,10 +14,10 @@ from urllib.parse import urlencode, urlparse, urlsplit
 
 from infrastructure.config.constants import HTTP_TIMEOUT_DOWNLOAD, HTTP_TIMEOUT_PROBE
 from infrastructure.config.logger import get_logger
-from infrastructure.config.settings import WEB_PLAYER_CONFIG
+from infrastructure.config.settings import NETEASE_CLOUD, WEB_PLAYER_CONFIG
 from infrastructure.http.remote_fetch import SafeRemoteFetcher
 from interfaces.web.web_link_token import ensure_token
-from interfaces.web.web_player_config import on_config_refresh
+from interfaces.web.web_player_config import active_web_port, on_config_refresh
 
 logger = get_logger("MusicPlayback")
 
@@ -27,6 +27,25 @@ _PLAY_POLL_MAX_FAILURES = 3
 _ACTIVE_PLAYBACK_STATES = frozenset({"playing", "paused"})
 _WARMUP_WAIT_TIMEOUT = 60.0
 _NETEASE_REMOTE_AUDIO_SUFFIXES = ("music.126.net", "music.163.com")
+_DEFAULT_NETEASE_DOWNLOAD_TIMEOUT = 120
+_DEFAULT_NETEASE_DOWNLOAD_RETRIES = 2
+
+
+def _netease_download_options() -> tuple[int, int]:
+    """读取网易云音频下载的读超时（秒）与失败重试次数。"""
+    try:
+        timeout = int(
+            NETEASE_CLOUD.get("audio_download_timeout", _DEFAULT_NETEASE_DOWNLOAD_TIMEOUT)
+        )
+    except (TypeError, ValueError):
+        timeout = _DEFAULT_NETEASE_DOWNLOAD_TIMEOUT
+    try:
+        retries = int(
+            NETEASE_CLOUD.get("audio_download_retries", _DEFAULT_NETEASE_DOWNLOAD_RETRIES)
+        )
+    except (TypeError, ValueError):
+        retries = _DEFAULT_NETEASE_DOWNLOAD_RETRIES
+    return max(5, min(600, timeout)), max(0, min(10, retries))
 
 
 class PlaybackAbortedError(RuntimeError):
@@ -40,7 +59,8 @@ class AudioPlayback:
         self.service = voice_service
         self._fetcher = SafeRemoteFetcher(proxy_value=proxy_value)
         self._supervisor = supervisor
-        self._preloaded: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+        # None 表示该地址已用完下载次数，正式播放仍可尝试浏览器直载。
+        self._preloaded: OrderedDict[str, tuple[bytes, str] | None] = OrderedDict()
         self._preload_tasks: dict[str, asyncio.Task[None]] = {}
         self._playing = False
         self._playback_watch: asyncio.Task[None] | None = None
@@ -103,31 +123,113 @@ class AudioPlayback:
         else:
             self._cancel_playback_watch()
 
-    def preload_audio(self, url: str, *, headers: Mapping[str, str] | None = None) -> None:
+    def preload_audio(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        platform_name: str | None = None,
+    ) -> None:
         url = str(url or "").strip()
         if self._closed or not url or url in self._preloaded or url in self._preload_tasks:
             return
-        coroutine = self._preload(url, headers=headers)
+        coroutine = self._preload(url, headers=headers, platform_name=platform_name)
         task = (
             self._supervisor.create(coroutine, name="voice-audio-preload")
             if self._supervisor is not None
             else asyncio.create_task(coroutine, name="voice-audio-preload")
         )
         self._preload_tasks[url] = task
-        task.add_done_callback(lambda _task, key=url: self._preload_tasks.pop(key, None))
+        def finished(done: asyncio.Task[None]) -> None:
+            if self._preload_tasks.get(url) is done:
+                self._preload_tasks.pop(url)
 
-    async def _preload(self, url: str, *, headers: Mapping[str, str] | None = None) -> None:
+        task.add_done_callback(finished)
+
+    def cancel_preloads(self, *, keep_url: str = "") -> None:
+        """切歌保留即将使用的预加载，退房时释放全部下载和缓存。"""
+        for url, task in tuple(self._preload_tasks.items()):
+            if url != keep_url:
+                self._preload_tasks.pop(url)
+                task.cancel()
+        for url, payload in tuple(self._preloaded.items()):
+            if not keep_url or (url != keep_url and payload is None):
+                self._preloaded.pop(url)
+
+    def _is_netease_download(
+        self,
+        url: str,
+        *,
+        platform_name: str | None = None,
+        prefer_remote: bool = False,
+    ) -> bool:
+        if platform_name is not None and str(platform_name).strip():
+            return str(platform_name).strip().lower() == "netease"
+        return prefer_remote or self._is_netease_remote_audio(url)
+
+    async def _fetch_audio_bytes(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        is_netease: bool = False,
+        allow_retries: bool = True,
+        should_play: Callable[[], bool] | None = None,
+    ) -> tuple[bytes, str]:
+        if is_netease:
+            read_timeout, configured_retries = _netease_download_options()
+            max_retries = configured_retries if allow_retries else 0
+        else:
+            read_timeout = HTTP_TIMEOUT_DOWNLOAD
+            max_retries = 0
+
+        attempts = max_retries + 1
+        for attempt in range(attempts):
+            self._ensure_can_publish(should_play)
+            try:
+                return await asyncio.to_thread(
+                    self._fetcher.fetch,
+                    url,
+                    max_bytes=MAX_AUDIO_BYTES,
+                    timeout=(10, read_timeout),
+                    headers=headers,
+                )
+            except (asyncio.CancelledError, PlaybackAbortedError):
+                raise
+            except Exception as exc:
+                if attempt + 1 >= attempts:
+                    raise
+                self._ensure_can_publish(should_play)
+                logger.debug(
+                    "音频下载失败，准备第 %d/%d 次重试: %s",
+                    attempt + 1,
+                    max_retries,
+                    exc,
+                )
+        raise RuntimeError("音频下载失败")
+
+    async def _preload(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        platform_name: str | None = None,
+    ) -> None:
+        is_netease = self._is_netease_download(url, platform_name=platform_name)
         try:
-            payload = await asyncio.to_thread(
-                self._fetcher.fetch,
+            payload = await self._fetch_audio_bytes(
                 url,
-                max_bytes=MAX_AUDIO_BYTES,
-                timeout=(10, HTTP_TIMEOUT_DOWNLOAD),
                 headers=headers,
+                is_netease=is_netease,
+                allow_retries=True,
             )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             logger.debug("语音预加载失败: %s", exc)
-            return
+            if not is_netease:
+                return
+            payload = None
         if self._closed:
             return
         self._preloaded[url] = payload
@@ -141,6 +243,14 @@ class AudioPlayback:
         if should_play is not None and not should_play():
             raise PlaybackAbortedError("播放会话已失效")
 
+    async def _audio_started(self, on_started: Callable[[], object] | None) -> None:
+        self.playback_ended.clear()
+        self.set_playing(True)
+        if on_started is not None:
+            result = on_started()
+            if inspect.isawaitable(result):
+                await result
+
     async def play_audio(
         self,
         url: str,
@@ -148,6 +258,8 @@ class AudioPlayback:
         *,
         headers: Mapping[str, str] | None = None,
         prefer_remote: bool = False,
+        platform_name: str | None = None,
+        allow_retries: bool = True,
         should_play: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         url = str(url or "").strip()
@@ -158,6 +270,7 @@ class AudioPlayback:
         if pending is not None:
             await asyncio.gather(pending, return_exceptions=True)
         self._ensure_can_publish(should_play)
+        preloaded = url in self._preloaded
         cached = self._preloaded.pop(url, None)
         if cached is None and prefer_remote and self._is_netease_remote_audio(url):
             play_url = getattr(self.service, "play_url", None)
@@ -180,26 +293,26 @@ class AudioPlayback:
                             "网易云音频由语音浏览器直接加载，耗时 %.1fs",
                             time.monotonic() - started,
                         )
-                        if on_started is not None:
-                            callback_result = on_started()
-                            if inspect.isawaitable(callback_result):
-                                await callback_result
-                        self._playing = True
-                        self.playback_ended.clear()
-                        self._watch_playback_end()
+                        await self._audio_started(on_started)
                         return result
                     logger.debug(
                         "浏览器直载网易云音频未成功，回退安全下载: %s",
                         (result or {}).get("error") or "empty result",
                     )
         if cached is None:
+            if preloaded:
+                raise RuntimeError("网易云预加载已用完该地址的下载次数")
             started = time.monotonic()
-            cached = await asyncio.to_thread(
-                self._fetcher.fetch,
+            cached = await self._fetch_audio_bytes(
                 url,
-                max_bytes=MAX_AUDIO_BYTES,
-                timeout=(10, HTTP_TIMEOUT_DOWNLOAD),
                 headers=headers,
+                is_netease=self._is_netease_download(
+                    url,
+                    platform_name=platform_name,
+                    prefer_remote=prefer_remote,
+                ),
+                allow_retries=allow_retries,
+                should_play=should_play,
             )
             logger.debug("音频未命中预加载，现下载耗时 %.1fs", time.monotonic() - started)
         self._ensure_can_publish(should_play)
@@ -210,13 +323,7 @@ class AudioPlayback:
             raise RuntimeError(str((result or {}).get("error") or "SDK 语音播放失败"))
         self._ensure_can_publish(should_play)
         logger.debug("推流到语音频道耗时 %.1fs", time.monotonic() - publish_started)
-        self._playing = True
-        self.playback_ended.clear()
-        self._watch_playback_end()
-        if on_started is not None:
-            callback_result = on_started()
-            if inspect.isawaitable(callback_result):
-                await callback_result
+        await self._audio_started(on_started)
         return result
 
     @staticmethod
@@ -281,12 +388,10 @@ class AudioPlayback:
         self._closed = True
         self._playing = False
         self._cancel_playback_watch()
-        for task in tuple(self._preload_tasks.values()):
-            task.cancel()
-        if self._preload_tasks:
-            await asyncio.gather(*self._preload_tasks.values(), return_exceptions=True)
-        self._preload_tasks.clear()
-        self._preloaded.clear()
+        pending = tuple(self._preload_tasks.values())
+        self.cancel_preloads()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         try:
             await asyncio.wait_for(self.service.leave(), timeout=max(0.1, timeout))
         except Exception as exc:
@@ -321,7 +426,7 @@ async def _get_web_player_url() -> str:
             _resolved_web_url = str(url).rstrip("/")
             return _resolved_web_url
 
-    port = WEB_PLAYER_CONFIG.get("port", 8080)
+    port = active_web_port()
     ip = await asyncio.to_thread(_detect_ip)
     if ip:
         host_part = f"[{ip}]" if ":" in ip else ip

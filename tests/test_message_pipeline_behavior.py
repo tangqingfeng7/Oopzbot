@@ -392,6 +392,43 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
             await handler.handle_message({**msg, "messageId": "m-4"})
             self.assertEqual(handler.services.routing.command.route.await_count, 4)
 
+    async def test_chinese_playlist_mention_routes_to_queue_not_play(self) -> None:
+        from application.services.interaction.music_command_service import MusicCommandService
+
+        sender = Mock(send_message=AsyncMock())
+        music = Mock(
+            show_queue=AsyncMock(),
+            play_song=AsyncMock(),
+            play_netease=AsyncMock(),
+        )
+        runtime = _runtime(
+            sender=sender,
+            infrastructure=SimpleNamespace(sender=sender, music=music),
+        )
+        service = MusicCommandService(runtime)
+        service._play = AsyncMock()  # type: ignore[method-assign]
+
+        for cmd in ("播放列表", "列表", "队列"):
+            music.show_queue.reset_mock()
+            service._play.reset_mock()
+            self.assertTrue(await service.handle_mention(cmd, "ch-1", "area-1", "u1"))
+            music.show_queue.assert_awaited_once_with("ch-1", "area-1")
+            service._play.assert_not_awaited()
+
+        # “播放 海阔天空” 仍正常点歌，单独 “播放” 仍提示输入歌名
+        music.show_queue.reset_mock()
+        service._play.reset_mock()
+        self.assertTrue(await service.handle_mention("播放 海阔天空", "ch-1", "area-1", "u1"))
+        service._play.assert_awaited_once_with("海阔天空", "ch-1", "area-1", "u1")
+        music.show_queue.assert_not_awaited()
+
+        service._play.reset_mock()
+        sender.send_message.reset_mock()
+        self.assertTrue(await service.handle_mention("播放", "ch-1", "area-1", "u1"))
+        service._play.assert_not_awaited()
+        sender.send_message.assert_awaited_once()
+        self.assertIn("请输入歌名", sender.send_message.await_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -112,6 +112,12 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         await redis.set("music:web_active_area", area)
         return redis
 
+    def _make_runtime(self, redis: _InMemoryRedis) -> WebRuntimeState:
+        runtime = WebRuntimeState()
+        runtime.redis_override = redis
+        self.addAsyncCleanup(runtime.close)
+        return runtime
+
     async def test_two_app_instances_have_isolated_runtime_state(self) -> None:
         redis_a = await self._seed_player_redis("tok-a", "area-A")
         redis_b = await self._seed_player_redis("tok-b", "area-B")
@@ -124,10 +130,8 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             json.dumps({"song_id": "2", "name": "Song B", "platform": "netease"}),
         )
 
-        rt_a = WebRuntimeState(redis_override=redis_a)
-        rt_b = WebRuntimeState(redis_override=redis_b)
-        self.addAsyncCleanup(rt_a.close)
-        self.addAsyncCleanup(rt_b.close)
+        rt_a = self._make_runtime(redis_a)
+        rt_b = self._make_runtime(redis_b)
         app_a = web_player.create_web_app(rt_a)
         app_b = web_player.create_web_app(rt_b)
 
@@ -161,9 +165,8 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_bot_and_web_share_single_platform_registry_and_liked_cache(self) -> None:
         redis = await self._seed_player_redis()
         music = _FakeMusicStub(bilibili_enabled=True)
-        runtime = WebRuntimeState(redis_override=redis)
+        runtime = self._make_runtime(redis)
         runtime.bind(music=music)
-        self.addAsyncCleanup(runtime.close)
         app = web_player.create_web_app(runtime)
 
         async with httpx.AsyncClient(
@@ -194,9 +197,8 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_web_controls_and_add_song_dispatch_directly_in_process(self) -> None:
         redis = await self._seed_player_redis()
         music = _FakeMusicStub()
-        runtime = WebRuntimeState(redis_override=redis)
+        runtime = self._make_runtime(redis)
         runtime.bind(music=music)
-        self.addAsyncCleanup(runtime.close)
         app = web_player.create_web_app(runtime)
 
         async with httpx.AsyncClient(
@@ -211,7 +213,8 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 json={"id": 101, "platform": "netease", "name": "共享网易云歌", "artists": "测试歌手"},
             )
 
-        self.assertEqual(res_next.json(), {"ok": True})
+        self.assertTrue(res_next.json()["ok"])
+        self.assertTrue(res_next.json()["empty"])
         self.assertEqual(res_vol.json(), {"ok": True, "volume": 66})
         self.assertEqual(res_add.json(), {"ok": True, "position": 1, "name": "共享网易云歌"})
         self.assertEqual(
@@ -231,9 +234,8 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_player_sse_stream_pushes_initial_state_and_live_updates(self) -> None:
         redis = await self._seed_player_redis()
         music = _FakeMusicStub()
-        runtime = WebRuntimeState(redis_override=redis)
+        runtime = self._make_runtime(redis)
         runtime.bind(music=music)
-        self.addAsyncCleanup(runtime.close)
         app = web_player.create_web_app(runtime)
 
         # 未带令牌拒绝
@@ -247,8 +249,7 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         # 无活跃域返回 409
         redis_no_area = _InMemoryRedis()
         await redis_no_area.set("music:web_access_token", "tok-no-area")
-        rt_no_area = WebRuntimeState(redis_override=redis_no_area)
-        self.addAsyncCleanup(rt_no_area.close)
+        rt_no_area = self._make_runtime(redis_no_area)
         app_no_area = web_player.create_web_app(rt_no_area)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app_no_area),
@@ -323,8 +324,7 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_admin_nav_json_api_replaces_html_parsing_and_respects_admin_path(self) -> None:
         from fastapi import APIRouter
 
-        runtime = WebRuntimeState(redis_override=_InMemoryRedis())
-        self.addAsyncCleanup(runtime.close)
+        runtime = self._make_runtime(_InMemoryRedis())
         app = web_player.create_web_app(runtime)
         unregister = register_web(
             app,
@@ -380,10 +380,8 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         from infrastructure.runtime.bot_runtime import PluginHost
 
-        rt_a = WebRuntimeState(redis_override=_InMemoryRedis())
-        rt_b = WebRuntimeState(redis_override=_InMemoryRedis())
-        self.addAsyncCleanup(rt_a.close)
-        self.addAsyncCleanup(rt_b.close)
+        rt_a = self._make_runtime(_InMemoryRedis())
+        rt_b = self._make_runtime(_InMemoryRedis())
         app_a = web_player.create_web_app(rt_a)
         app_b = web_player.create_web_app(rt_b)
 
@@ -445,9 +443,8 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         redis.lrange = counted_lrange  # type: ignore[method-assign]
 
         music = _FakeMusicStub()
-        runtime = WebRuntimeState(redis_override=redis)
+        runtime = self._make_runtime(redis)
         runtime.bind(music=music)
-        self.addAsyncCleanup(runtime.close)
         app = web_player.create_web_app(runtime)
 
         # 验证订阅按域隔离：通知 area-B 不会唤醒 area-A，全局通知才全唤醒
@@ -570,8 +567,7 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             md_link = await audio_playback._web_player_link(redis_client=redis, area="area-A")
         self.assertIn("https://player.example/w/tok-pin?area=area-A", md_link)
 
-        runtime = WebRuntimeState(redis_override=redis)
-        self.addAsyncCleanup(runtime.close)
+        runtime = self._make_runtime(redis)
         app = web_player.create_web_app(runtime)
 
         async with httpx.AsyncClient(
@@ -604,6 +600,116 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await redis.llen(area_key(KEY_QUEUE, "area-A")), 0)
         self.assertEqual(await redis.llen(area_key(KEY_QUEUE, "area-B")), 1)
+
+    async def test_natural_end_notifies_sse_even_if_reading_queue_length_times_out(self) -> None:
+        await self._assert_end_notification(queue_timeout=True)
+
+    async def _assert_end_notification(self, *, queue_timeout: bool) -> None:
+        import time
+        from unittest.mock import Mock
+
+        from infrastructure.music.handler import PLAY_MODE_LIST, MusicHandler
+        from infrastructure.music.playback_engine import PlaybackEngine
+        from infrastructure.redis.music_queue import QueueManager
+
+        redis = await self._seed_player_redis("tok-end", "area-A")
+        qa = QueueManager("area-A")
+        qa.client = AsyncMock(return_value=redis)  # type: ignore[method-assign]
+
+        music = MusicHandler.__new__(MusicHandler)
+        music._playback_lock = asyncio.Lock()
+        music._voice_lock = asyncio.Lock()
+        music._playback_generation = 1
+        music._stream_tasks = set()
+        music._queue_cache = {"area-A": qa}
+        music._active_area_cache = "area-A"
+        music._background_area_cache = ("", 0.0)
+        music._voice_channel_id = "vc-A"
+        music._voice_channel_area = "area-A"
+        music._voice_enter_time = time.time()
+        music._play_start_time = time.time() - 5.0
+        music._play_duration = 180.0
+        music._state_listeners = []
+        music._service_stop_event = asyncio.Event()
+        music.voice = Mock(available=True, is_playing=True, playback_ended=asyncio.Event())
+        music.voice.set_playing = Mock(side_effect=lambda v: setattr(music.voice, "is_playing", v))
+        music.sender = Mock(playing_state=Mock(on_song_stopped=AsyncMock()), send_message=AsyncMock())
+        music._leave_current_voice_channel = AsyncMock()
+        music._release_web_link_if_needed = AsyncMock()
+        music._create_task = lambda awaitable, *, name: asyncio.create_task(awaitable, name=name)
+        music.playback = PlaybackEngine(music)
+        self.addCleanup(music.playback.close_sync_hook)
+
+        await qa.set_play_mode(PLAY_MODE_LIST)
+        await music.playback.set_current_song(
+            {"song_id": "10", "name": "末曲", "artists": "A", "duration_ms": 180000, "url": "https://a/10.mp3"},
+            "area-A",
+            qa,
+        )
+        # 模拟已开始播放完加载阶段
+        assert music.playback._active_state is not None
+        music.playback._active_state.loading = False
+
+        runtime = self._make_runtime(redis)
+        runtime.bind(music=music)
+        app = web_player.create_web_app(runtime)
+
+        events: asyncio.Queue[dict] = asyncio.Queue()
+        disconnected = asyncio.Event()
+
+        async def asgi_receive() -> MutableMapping[str, Any]:
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+        async def asgi_send(message: MutableMapping[str, Any]) -> None:
+            if message.get("type") == "http.response.body":
+                body = message.get("body", b"").decode("utf-8", errors="replace")
+                for line in body.splitlines():
+                    if line.startswith("data: "):
+                        await events.put(json.loads(line[len("data: ") :]))
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/api/stream",
+            "raw_path": b"/api/stream",
+            "query_string": b"area=area-A",
+            "headers": [(b"cookie", f"{WEB_TOKEN_COOKIE}=tok-end".encode("ascii"))],
+            "client": ("127.0.0.1", 50000),
+            "server": ("test", 80),
+        }
+
+        with (
+            patch("infrastructure.music.handler._music_auto_play_enabled", return_value=False),
+            runtime.subscribe_playback("area-B") as other_area_event,
+        ):
+            stream_task = asyncio.create_task(app(scope, asgi_receive, asgi_send))
+            try:
+                first_frame = await asyncio.wait_for(events.get(), timeout=3.0)
+                self.assertTrue(first_frame["status"]["playing"])
+
+                # 末曲自然结束：推流标志置假，跑一轮自动播放监控
+                music.voice.set_playing(False)
+                other_area_event.clear()
+                if queue_timeout:
+                    qa.get_queue_length = AsyncMock(side_effect=TimeoutError("LLEN timeout"))
+
+                async def _one_tick(_ev, _timeout):
+                    return True
+
+                with patch.object(music.playback, "wait_next_check", side_effect=_one_tick):
+                    await music.playback.auto_play_monitor(stop_event=asyncio.Event())
+
+                stopped_frame = await asyncio.wait_for(events.get(), timeout=3.0)
+                self.assertFalse(stopped_frame["status"]["playing"])
+                self.assertFalse(other_area_event.is_set())
+                music.sender.playing_state.on_song_stopped.assert_awaited()
+            finally:
+                disconnected.set()
+                await asyncio.wait_for(stream_task, timeout=3.0)
 
 
 if __name__ == "__main__":

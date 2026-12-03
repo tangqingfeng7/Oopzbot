@@ -295,16 +295,12 @@ class QueueManager:
 
     async def pop_random(self) -> dict | None:
         """原子随机弹出队列中的一首（用于随机播放模式）。"""
-        try:
-            data = await atomic_queue_pop_random(await self.client(), self._qkey())
-            if not data:
-                return None
-            song = redis_json_object(data, field="随机队列歌曲")
-            logger.info("队列随机弹出: %s", song.get("name"))
-            return song
-        except Exception as e:
-            logger.warning("随机弹出队列失败: %s", e)
+        data = await atomic_queue_pop_random(await self.client(), self._qkey())
+        if data is None:
             return None
+        song = redis_json_object(data, field="随机队列歌曲")
+        logger.info("队列随机弹出: %s", song.get("name"))
+        return song
 
     # 当前播放
     async def set_current(self, song_data: dict) -> None:

@@ -454,6 +454,94 @@ class ProducerCarriesAreaTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertIn("未就绪", str(result["error"]))
 
+    async def test_web_next_dequeue_error_preserves_current_song_and_distinguishes_empty_queue(self) -> None:
+        from application.services.playback.control_service import PlaybackControlService
+        from infrastructure.music.handler import MusicHandler
+        from infrastructure.music.playback_engine import PlaybackEngine
+        from infrastructure.music.web_control import WebControlExecutor
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
+        from infrastructure.redis.music_queue import QueueManager
+
+        mem = _InMemoryRedis()
+        qa = QueueManager("area-A")
+        qa.client = mock.AsyncMock(return_value=mem)  # type: ignore[method-assign]
+
+        handler = MusicHandler.__new__(MusicHandler)
+        handler._playback_lock = asyncio.Lock()
+        handler._voice_lock = asyncio.Lock()
+        handler._voice_channel_area = "area-A"
+        handler._voice_channel_id = "vc-A"
+        handler._playback_generation = 5
+        handler._play_start_time = 100.0
+        handler._play_duration = 180.0
+        handler._stream_tasks = set()
+        handler._queue_cache = {"area-A": qa}
+        handler._state_listeners = []
+        handler.voice = mock.Mock(
+            available=True,
+            service=mock.Mock(stop=mock.AsyncMock()),
+            set_playing=mock.Mock(),
+        )
+        handler.sender = mock.Mock(send_message=mock.AsyncMock(), playing_state=None)
+        handler._get_web_link = mock.AsyncMock(return_value="")
+        handler.playback = PlaybackEngine(handler)
+        self.addCleanup(handler.playback.close_sync_hook)
+        handler.playback.start_stream_task = mock.Mock()
+        handler.playback.record_play = mock.AsyncMock()
+        handler.playback.preload_next_song_if_any = mock.AsyncMock()
+        handler.playback.ensure_notify_attachments = mock.AsyncMock(return_value=[])
+        handler._web_control = WebControlExecutor(handler)
+        handler._execute_web_command = handler._web_control.execute  # type: ignore[method-assign]
+
+        await qa.set_current({"song_id": "cur", "name": "CurrentSong", "url": "https://a/cur.mp3"})
+        await qa.set_play_state({"start_time": 100.0, "duration": 180.0})
+
+        service = PlaybackControlService(mem, command_dispatcher=handler.dispatch_web_command)
+
+        # 1. 出队抛错：必须返回失败，且不能停音频、清状态或推进代次
+        with (
+            mock.patch.object(handler, "_dequeue_manual_next", mock.AsyncMock(side_effect=RuntimeError("redis err"))),
+            mock.patch.object(qa, "clear_current", wraps=qa.clear_current) as clear_cur,
+            mock.patch.object(qa, "clear_play_state", wraps=qa.clear_play_state) as clear_ps,
+        ):
+            res_err = await service.control(action="next", payload={}, area="area-A")
+
+        self.assertFalse(res_err["ok"])
+        handler.voice.service.stop.assert_not_awaited()
+        clear_cur.assert_not_awaited()
+        clear_ps.assert_not_awaited()
+        self.assertEqual(handler._playback_generation, 5)
+        self.assertEqual((await qa.get_current() or {}).get("name"), "CurrentSong")
+
+        # 2. 正常出队：切换到下一首，返回 switched=True
+        await qa.add_to_queue({"song_id": "nxt", "name": "NextSong", "artists": "Art", "url": "https://a/nxt.mp3"})
+        await qa.set_play_mode("shuffle")
+        with mock.patch.object(mem, "queue_pop_random", side_effect=ConnectionError("redis err")):
+            failed = await service.control(action="next", payload={}, area="area-A")
+            self.assertFalse(failed["ok"])
+            await handler.play_next("text-1", "area-A", "u1")
+            self.assertIn("读取队列失败", handler.sender.send_message.await_args.args[0])
+        handler.voice.service.stop.assert_not_awaited()
+        self.assertEqual(handler._playback_generation, 5)
+        self.assertEqual(await qa.get_queue_length(), 1)
+        self.assertEqual((await qa.get_current() or {}).get("song_id"), "cur")
+        self.assertEqual((await qa.get_play_state() or {}).get("start_time"), 100.0)
+
+        res_ok = await service.control(action="next", payload={}, area="area-A")
+        self.assertTrue(res_ok["ok"])
+        self.assertTrue(res_ok["switched"])
+        self.assertFalse(res_ok["empty"])
+        self.assertEqual((await qa.get_current() or {}).get("name"), "NextSong")
+
+        # 3. 真实空队列：停止播放并明确返回 empty=True, switched=False
+        await qa.set_play_mode("list")
+        with mock.patch("infrastructure.music.handler._music_auto_play_enabled", return_value=False):
+            res_empty = await service.control(action="next", payload={}, area="area-A")
+        self.assertTrue(res_empty["ok"])
+        self.assertFalse(res_empty["switched"])
+        self.assertTrue(res_empty["empty"])
+        self.assertIsNone(await qa.get_current())
+
 
 if __name__ == "__main__":
     unittest.main()

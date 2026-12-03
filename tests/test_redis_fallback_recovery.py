@@ -703,6 +703,76 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
         self.assertEqual([s["name"] for s in await qa.get_queue()], ["OfflineSong"])
         self.assertEqual([s["name"] for s in await qb.get_queue()], ["OtherSong"])
 
+    async def test_cancelling_health_probe_preserves_healthy_client_and_wakes_waiters(self) -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        real = _real_client("HealthyRedis")
+        ping_calls = 0
+
+        async def slow_ping() -> bool:
+            nonlocal ping_calls
+            ping_calls += 1
+            if ping_calls == 1:
+                entered.set()
+                await release.wait()
+            return True
+
+        real.ping = AsyncMock(side_effect=slow_ping)
+        self._reset_state(real)
+
+        prober = asyncio.create_task(qm.get_redis_client())
+        await asyncio.wait_for(entered.wait(), 1)
+
+        prober.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await prober
+
+        self.assertFalse(qm.is_degraded())
+        self.assertFalse(qm._redis_probe_in_flight)
+        real.aclose.assert_not_awaited()
+
+        # 后续请求仍能拿到同一个健康客户端，不会发生误关闭或误降级
+        release.set()
+        self.assertIs(await qm.get_redis_client(), real)
+        self.assertFalse(qm.is_degraded())
+        real.aclose.assert_not_awaited()
+
+    async def test_stop_discovers_disconnect_and_clears_remote_state_on_recovery(self) -> None:
+        from infrastructure.music.handler import MusicHandler
+        from infrastructure.music.playback_engine import PlaybackEngine
+
+        remote = _FakeRemoteRedis()
+        self._reset_state(remote)
+        queue = QueueManager("area-A")
+        await queue.set_current({"name": "old"})
+        await queue.set_play_state({"paused": True})
+        await queue.add_to_queue({"name": "next"})
+        handler = MusicHandler.__new__(MusicHandler)
+        handler._playback_lock = asyncio.Lock()
+        handler._voice_channel_id = "vc-A"
+        handler._voice_channel_area = "area-A"
+        handler._playback_generation = 1
+        handler._queue_cache = {"area-A": queue}
+        handler.voice = Mock(available=True, service=Mock(stop=AsyncMock()))
+        handler.sender = Mock(playing_state=None, send_message=AsyncMock())
+        handler._leave_current_voice_channel = AsyncMock()
+        handler.playback = PlaybackEngine(handler)
+        self.addCleanup(handler.playback.close_sync_hook)
+
+        remote.ping_ok = False
+        await handler.stop_play("text-A", "area-A")
+        self.assertTrue(qm.is_degraded())
+        self.assertIsNone(await queue.get_current())
+
+        remote.ping_ok = True
+        remote.closed = False
+        qm._last_redis_retry = 0.0
+        with patch.object(qm, "_try_connect_redis", new=AsyncMock(return_value=remote)):
+            self.assertIs(await qm.get_redis_client(), remote)
+        self.assertIsNone(await queue.get_current())
+        self.assertIsNone(await queue.get_play_state())
+        self.assertEqual(await queue.get_queue(), [{"name": "next"}])
+
 
 if __name__ == "__main__":
     unittest.main()

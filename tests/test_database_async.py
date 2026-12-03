@@ -164,7 +164,17 @@ class MusicCacheTest(AsyncDatabaseTestCase):
             row = await cursor.fetchone()
         assert row is not None
         self.assertEqual(row["c"], 0)
-        self.assertEqual(len(await SongCache.get_recent_songs(10)), 1)
+        self.assertEqual(await SongCache.get_recent_songs(10), [])
+        self.assertEqual(await SongCache.get_top_songs(10), [])
+        # 累计统计与 song_cache 缓存行本身仍保留
+        self.assertEqual((await Statistics.get_summary())["total_plays"], 2)
+        async with (
+            db_connection() as conn,
+            conn.execute("SELECT COUNT(1) AS c FROM song_cache") as cursor,
+        ):
+            cache_row = await cursor.fetchone()
+        assert cache_row is not None
+        self.assertEqual(cache_row["c"], 1)
 
     async def test_image_cache_round_trip(self) -> None:
         attachment = {"fileKey": "k1", "url": "https://example.com/a.webp", "width": 300, "height": 300}
@@ -205,6 +215,145 @@ class MusicCacheTest(AsyncDatabaseTestCase):
         items, total = await _top_songs_from_play_history(page=1, page_size=10)
         self.assertEqual(total, 2)
         self.assertEqual({item["song_id"] for item in items}, {"1001", "1002"})
+
+    async def test_clear_play_history_empties_recent_and_top_while_preserving_caches_and_stats(self) -> None:
+        """清空播放历史后最近播放和排行榜均为空，缓存与累计统计保留，重播一首只出现这一首（回归 28）。"""
+        from interfaces.web.admin.shared._snapshots import _top_songs_from_play_history
+
+        cover_id = await ImageCache.save(
+            "1001",
+            "netease",
+            "https://example.test/cover.jpg",
+            {"fileKey": "k1", "url": "https://example.test/k1.png", "width": 200, "height": 200},
+        )
+        song_a = {"name": "夜曲", "artists": "周杰伦", "album": "十一月的萧邦"}
+        song_b = {"name": "晴天", "artists": "周杰伦", "album": "叶惠美"}
+        await SongCache.record_play("1001", "netease", song_a, cover_id, "ch-1", "u-1")
+        await SongCache.record_play("1002", "netease", song_b, None, "ch-1", "u-1")
+        await SongCache.record_play("1001", "netease", song_a, cover_id, "ch-1", "u-2")
+
+        recent_before = await SongCache.get_recent_songs(10)
+        self.assertEqual([item["song_id"] for item in recent_before], ["1001", "1002"])
+        top_before, top_total_before = await _top_songs_from_play_history(page=1, page_size=10)
+        self.assertEqual(top_total_before, 2)
+        self.assertEqual(top_before[0]["song_id"], "1001")
+        self.assertEqual(top_before[0]["play_count"], 2)
+
+        deleted = await SongCache.clear_play_history()
+        self.assertEqual(deleted, 3)
+
+        top_after, top_total_after = await _top_songs_from_play_history(page=1, page_size=10)
+        self.assertEqual(top_total_after, 0)
+        self.assertEqual(top_after, [])
+        self.assertEqual(await SongCache.get_top_songs(10), [])
+        self.assertEqual(await SongCache.get_recent_songs(10), [])
+
+        # 歌曲缓存、图片缓存与累计统计不受清空历史影响
+        self.assertIsNotNone(await ImageCache.get_by_source("1001", "netease"))
+        self.assertEqual((await Statistics.get_summary())["total_plays"], 3)
+        async with (
+            db_connection() as conn,
+            conn.execute("SELECT COUNT(1) AS c FROM song_cache") as cursor,
+        ):
+            row = await cursor.fetchone()
+        assert row is not None
+        self.assertEqual(row["c"], 2)
+
+        # 重播其中一首后，排行榜和最近播放都只出现这一首
+        await SongCache.record_play("1002", "netease", song_b, None, "ch-1", "u-3")
+        recent_replay = await SongCache.get_recent_songs(10)
+        top_replay, top_total_replay = await _top_songs_from_play_history(page=1, page_size=10)
+        self.assertEqual([item["song_id"] for item in recent_replay], ["1002"])
+        self.assertEqual(top_total_replay, 1)
+        self.assertEqual([item["song_id"] for item in top_replay], ["1002"])
+        self.assertEqual(top_replay[0]["play_count"], 1)
+
+
+class PlaybackRecordingRegressionTest(AsyncDatabaseTestCase):
+    """验证音频真正开始播放后才记账、归属原点歌人、防重复与防过期会话记账（回归 27）。"""
+
+    def _build_handler(self):
+        import asyncio
+
+        from infrastructure.music.handler import MusicHandler
+        from infrastructure.music.playback_engine import PlaybackEngine
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
+        from infrastructure.redis.music_queue import QueueManager
+
+        mem = _InMemoryRedis()
+        queue = QueueManager("area-1")
+        queue.client = mock.AsyncMock(return_value=mem)  # type: ignore[method-assign]
+
+        handler = MusicHandler.__new__(MusicHandler)
+        handler._playback_lock = asyncio.Lock()
+        handler._voice_lock = asyncio.Lock()
+        handler._voice_channel_area = "area-1"
+        handler._voice_channel_id = "vc-1"
+        handler._voice_enter_time = 0.0
+        handler._playback_generation = 1
+        handler._play_start_time = 0.0
+        handler._play_duration = 180.0
+        handler._stream_tasks = set()
+        handler._queue_cache = {"area-1": queue}
+        handler._state_listeners = []
+        handler._cover_prefetch = {}
+        handler._supervisor = None
+        handler._mark_web_active_area = mock.AsyncMock()
+        handler._get_web_link = mock.AsyncMock(return_value="")
+        handler._release_web_link_if_needed = mock.AsyncMock()
+        handler.sender = mock.Mock(send_message=mock.AsyncMock(), playing_state=None)
+        handler.netease = mock.Mock(get_song_url=mock.AsyncMock(return_value=""))
+        handler.platforms = mock.Mock(get=mock.Mock(return_value=handler.netease))
+        voice = mock.Mock(
+            available=True,
+            is_playing=False,
+            service=mock.Mock(stop=mock.AsyncMock()),
+            set_playing=mock.Mock(),
+            preload_audio=mock.Mock(),
+            play_audio=mock.AsyncMock(return_value={"ok": True}),
+        )
+        handler.voice = voice
+        handler.playback = PlaybackEngine(handler)
+        self.addCleanup(handler.playback.close_sync_hook)
+        return handler, queue, voice
+
+    async def _counts(self) -> tuple[list[dict], dict[str, int], int]:
+        async with db_connection() as conn:
+            async with conn.execute("SELECT song_cache_id, user_id, channel_id FROM play_history ORDER BY id") as c:
+                history = [dict(r) for r in await c.fetchall()]
+            async with conn.execute("SELECT song_id, play_count, image_cache_id FROM song_cache") as c:
+                songs = {r["song_id"]: int(r["play_count"]) for r in await c.fetchall()}
+        summary = await Statistics.get_summary()
+        return history, songs, int(summary["total_plays"])
+
+    async def test_failed_stream_and_failed_refetch_do_not_record_play(self) -> None:
+        import asyncio
+
+        handler, queue, voice = self._build_handler()
+        voice.play_audio = mock.AsyncMock(side_effect=RuntimeError("stream fail"))
+        handler.netease.get_song_url = mock.AsyncMock(return_value="https://example.test/fresh.mp3")
+
+        song = {
+            "song_id": "s-fail",
+            "platform": "netease",
+            "name": "失败之歌",
+            "artists": "歌手",
+            "url": "https://example.test/old.mp3",
+            "channel": "ch-1",
+            "area": "area-1",
+            "user": "user-A",
+        }
+        session = handler._advance_playback_generation_locked()
+        await handler.playback.set_current_song(song, "area-1", queue)
+        handler.playback.start_stream_task(song, session)
+        await asyncio.gather(*list(handler._stream_tasks))
+
+        await handler.playback.attach_cover_cache_metadata(song, image_cache_id=42)
+        self.assertFalse(handler.playback._pending_cover_meta)
+        history, songs, total_plays = await self._counts()
+        self.assertEqual(history, [])
+        self.assertEqual(songs, {})
+        self.assertEqual(total_plays, 0)
 
 
 if __name__ == "__main__":

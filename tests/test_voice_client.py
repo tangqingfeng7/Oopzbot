@@ -89,9 +89,8 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(update.kwargs["paused"])
         self.assertEqual(update.kwargs["pause_elapsed"], 30)
 
-        redis = Mock(set=AsyncMock())
-        with patch("infrastructure.music.web_control.get_redis_client", AsyncMock(return_value=redis)):
-            await executor._handle_volume(60)
+        applied = await executor._handle_volume(60)
+        self.assertTrue(applied)
         self.voice.set_volume.assert_awaited_once_with(60)
 
     async def test_closed_controller_can_bind_a_new_session(self) -> None:
@@ -144,6 +143,20 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
         await self.controller.play_audio("https://example.com/song.ogg", callback)
 
         callback.assert_awaited_once_with()
+
+    async def test_direct_play_is_active_during_started_callback_and_respects_stop(self) -> None:
+        async def on_started() -> None:
+            self.assertTrue(self.controller.is_playing)
+            self.assertFalse(self.controller.playback_ended.is_set())
+            self.assertIsNotNone(self.controller._playback_watch)
+            self.controller.set_playing(False)
+
+        self.controller.playback_ended.set()
+        await self.controller.play_audio(
+            "https://m703.music.126.net/song.flac", prefer_remote=True, on_started=on_started,
+        )
+        self.assertFalse(self.controller.is_playing)
+        self.assertIsNone(self.controller._playback_watch)
 
     async def test_netease_remote_audio_uses_browser_without_python_download(self) -> None:
         self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/flac"))
@@ -662,6 +675,84 @@ class VoiceBrowserCrashRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(transport._started)
         self.assertFalse(transport._crashed)
         self.assertFalse(transport._closing)
+
+
+class NeteaseDownloadConfigTest(unittest.IsolatedAsyncioTestCase):
+    """验证网易云音频下载超时、重试配置以及与 URL 重取的边界（回归 24）。"""
+
+    def setUp(self) -> None:
+        self.voice = Mock()
+        self.voice.play_bytes = AsyncMock(return_value={"ok": True})
+        self.voice.play_url = AsyncMock(return_value={"ok": False, "error": "cors"})
+        self.voice.leave = AsyncMock()
+        self.voice.close = AsyncMock()
+        self.voice.get_state = AsyncMock(return_value="playing")
+        self.controller = AudioPlayback(self.voice, proxy_value=False)
+
+    async def asyncTearDown(self) -> None:
+        if not self.controller._closed:
+            await self.controller.destroy()
+
+    async def test_failed_preload_and_playback_share_download_attempts(self) -> None:
+        from infrastructure.config.settings import NETEASE_CLOUD
+
+        url = "https://m703.music.126.net/next.mp3"
+        fetch = Mock(side_effect=TimeoutError("timeout"))
+        self.controller._fetcher.fetch = fetch
+        for retries in (0, 2):
+            with self.subTest(retries=retries), patch.dict(NETEASE_CLOUD, {"audio_download_retries": retries}):
+                fetch.reset_mock()
+                self.controller.preload_audio(url, platform_name="netease")
+                with self.assertRaisesRegex(RuntimeError, "下载次数"):
+                    await self.controller.play_audio(url, platform_name="netease", prefer_remote=True)
+                self.assertEqual(fetch.call_count, retries + 1)
+        self.voice.play_url.return_value = {"ok": True}
+        self.controller.preload_audio(url, platform_name="netease")
+        await asyncio.gather(*self.controller._preload_tasks.values())
+        await self.controller.play_audio(url, prefer_remote=True)
+        self.assertTrue(self.controller.is_playing)
+
+    async def test_web_stop_cancels_inflight_preload_without_retry(self) -> None:
+        import threading
+
+        from infrastructure.config.settings import NETEASE_CLOUD
+        from infrastructure.music.playback_engine import PlaybackEngine
+
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def fetch(*_args, **_kwargs):
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=3)
+            raise TimeoutError("timeout")
+
+        h = MusicHandler.__new__(MusicHandler)
+        h._voice_lock = asyncio.Lock()
+        h._voice_channel_area = "area-1"
+        h._voice_channel_id = "vc"
+        h._playback_generation = 1
+        h.voice = self.controller
+        h.names = Mock()
+        h.playback = PlaybackEngine(h)
+        self.addCleanup(h.playback.close_sync_hook)
+        self.voice.stop = AsyncMock()
+        self.controller._fetcher.fetch = Mock(side_effect=fetch)
+        url = "https://m703.music.126.net/next.mp3"
+        queue = AsyncMock()
+        queue.area = "area-1"
+        with patch.dict(NETEASE_CLOUD, {"audio_download_retries": 2}):
+            self.controller.preload_audio(url)
+            task = self.controller._preload_tasks[url]
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                await WebControlExecutor(h)._handle_stop(queue)
+            finally:
+                release.set()
+            await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(task.cancelled())
+        self.assertEqual(self.controller._fetcher.fetch.call_count, 1)
+        self.assertFalse(self.controller._preload_tasks)
 
 
 if __name__ == "__main__":

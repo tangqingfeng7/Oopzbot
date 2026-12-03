@@ -14,6 +14,7 @@ from domain.playback import (
 )
 from infrastructure.config.logger import get_logger
 from infrastructure.redis.keys import (
+    CURRENT,
     PLAY_MODE,
     QUEUE,
     VOLUME,
@@ -104,9 +105,20 @@ class PlaybackControlService:
         redis_client = await self._redis_provider()
         if normalized_action == "volume":
             volume = self._normalize_volume(payload.get("value"))
-            await redis_client.set(VOLUME, str(volume))
             if self._command_dispatcher is not None:
-                await self._command_dispatcher(GlobalWebCommand("volume", {"value": volume}))
+                applied = await self._command_dispatcher(
+                    GlobalWebCommand("volume", {"value": volume})
+                )
+                if not applied:
+                    getter: Callable[[str], Awaitable[object | None]] | None = getattr(redis_client, "get", None)
+                    current_raw = await getter(VOLUME) if getter is not None else None
+                    current_volume = self._normalize_volume(current_raw)
+                    return {
+                        "ok": False,
+                        "error": "音量调节失败，请检查当前语音连接",
+                        "volume": current_volume,
+                    }
+            await redis_client.set(VOLUME, str(volume))
             self._notify_change("")
             return {"ok": True, "volume": volume}
 
@@ -146,6 +158,17 @@ class PlaybackControlService:
         if not applied:
             return {"ok": False, "error": "播放控制未执行，请检查当前域的语音连接和播放状态"}
         self._notify_change(area_id.value)
+        if normalized_action == "next":
+            getter: Callable[[str], Awaitable[object | None]] | None = getattr(redis_client, "get", None)
+            if getter is not None:
+                current_after = await getter(area_key(CURRENT, area_id.value))
+                switched = current_after is not None
+                return {
+                    "ok": True,
+                    "switched": switched,
+                    "empty": not switched,
+                    "message": "已切换下一首" if switched else "队列已空，已停止播放",
+                }
         return {"ok": True}
 
     async def mutate_queue(

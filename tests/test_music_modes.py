@@ -32,7 +32,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler = MusicHandler.__new__(MusicHandler)
         self.queue = AsyncMock()
         self.handler._queue_cache = {"area-1": self.queue}
-        self.handler.netease = AsyncMock()
+        self.netease = AsyncMock()
+        self.handler.netease = self.netease
         self.handler._liked_ids_cache = []
         self.handler._voice_channel_id = "voice-1"
         self.handler._voice_channel_area = "area-1"
@@ -121,7 +122,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(source, PLAY_MODE_STOP)
         self.queue.clear_queue.assert_awaited_once_with()
         self.queue.play_next.assert_not_called()
-        self.handler.netease.get_user_id.assert_not_called()
+        self.netease.get_user_id.assert_not_called()
 
     async def test_stop_mode_still_allows_manual_next(self) -> None:
         self.queue.get_play_mode.return_value = PLAY_MODE_STOP
@@ -140,9 +141,9 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
     async def test_autoplay_mode_falls_back_to_liked_song(self) -> None:
         self.queue.get_play_mode.return_value = PLAY_MODE_AUTOPLAY
         self.queue.play_next.return_value = None
-        self.handler.netease.get_user_id.return_value = 100
-        self.handler.netease.get_liked_ids.return_value = [1]
-        self.handler.netease.summarize_by_id.return_value = {
+        self.netease.get_user_id.return_value = 100
+        self.netease.get_liked_ids.return_value = [1]
+        self.netease.summarize_by_id.return_value = {
             "code": "success",
             "data": {
                 "id": 1,
@@ -171,9 +172,9 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         cfg.MUSIC_CONFIG["auto_play_enabled"] = True
         self.queue.get_play_mode.return_value = PLAY_MODE_LIST
         self.queue.play_next.return_value = None
-        self.handler.netease.get_user_id.return_value = 100
-        self.handler.netease.get_liked_ids.return_value = [1]
-        self.handler.netease.summarize_by_id.return_value = {
+        self.netease.get_user_id.return_value = 100
+        self.netease.get_liked_ids.return_value = [1]
+        self.netease.summarize_by_id.return_value = {
             "code": "success",
             "data": {
                 "id": 1,
@@ -209,7 +210,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(next_song)
         self.assertEqual(source, PLAY_MODE_LIST)
-        self.handler.netease.get_user_id.assert_not_called()
+        self.netease.get_user_id.assert_not_called()
 
     async def test_mark_web_active_area_updates_without_generating_link(self) -> None:
         q = AsyncMock()
@@ -577,6 +578,38 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler._do_enter_voice.assert_not_called()
         self.handler.sender.send_message.assert_called_once()
 
+    async def test_short_track_remains_busy_until_loading_finishes_then_switch_clears_old_area(self):
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
+        from infrastructure.redis.music_queue import QueueManager
+
+        queue = QueueManager("area-1")
+        queue.client = AsyncMock(return_value=_InMemoryRedis())
+        h = self.handler
+        h._queue_cache = {"area-1": queue}
+        h._mark_web_active_area = AsyncMock()
+        h._cleanup_stale_voice_membership = AsyncMock()
+        h._restore_volume_from_redis = AsyncMock()
+        h.voice = Mock(
+            available=True, is_playing=False, wait_for_warmup=AsyncMock(),
+            service=Mock(join=AsyncMock(return_value="ok"), leave=AsyncMock()),
+        )
+        h.names = Mock(channel=Mock(return_value="A"))
+        h.sender = Mock(playing_state=None)
+        await h.playback.set_current_song({"name": "短曲", "duration_ms": 30000}, "area-1", queue)
+        await queue.add_to_queue({"name": "待播"})
+        with patch("infrastructure.music.playback_engine.time.time", return_value=time.time() + 31):
+            self.assertTrue(await h.playback.is_playing(queue))
+            self.assertTrue((await h.enter_voice_channel("vc-B", "area-2"))["busy"])
+        h.voice.service.leave.assert_not_awaited()
+        h.playback.mark_resumed("area-1", start_time=time.time())
+        changed: list[str] = []
+        h.add_state_listener(changed.append)
+        self.assertTrue((await h.enter_voice_channel("vc-B", "area-2"))["status"])
+        self.assertIsNone(await queue.get_current())
+        self.assertIsNone(await queue.get_play_state())
+        self.assertEqual(await queue.get_queue(), [{"name": "待播"}])
+        self.assertEqual(changed, ["area-1"])
+
     async def test_enter_voice_is_serialized_by_voice_lock(self) -> None:
         """校验到状态提交之间不能让第二次进入插进来。
 
@@ -589,10 +622,12 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler._voice_channel_area = None
         self.handler.voice = AsyncMock()
         self.handler.voice.set_playing = Mock()
+        self.handler.voice.cancel_preloads = Mock()
         self.handler.voice.available = True
         self.handler.names = Mock()
         self.handler._cleanup_stale_voice_membership = AsyncMock()
         self.handler._restore_volume_from_redis = AsyncMock()
+        self.handler._mark_web_active_area = AsyncMock()
 
         joining = asyncio.Event()
         release_join = asyncio.Event()
@@ -634,6 +669,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler.names = Mock()
         self.handler._cleanup_stale_voice_membership = AsyncMock()
         self.handler._restore_volume_from_redis = AsyncMock()
+        self.handler._mark_web_active_area = AsyncMock()
 
         async def leave_current() -> None:
             self.handler._voice_channel_id = None
@@ -690,6 +726,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler.names = Mock()
         self.handler._cleanup_stale_voice_membership = AsyncMock()
         self.handler._restore_volume_from_redis = AsyncMock()
+        self.handler._mark_web_active_area = AsyncMock()
         self.handler._leave_current_voice_channel = AsyncMock()
 
         result = await self.handler._do_enter_voice("voice-3", "area-3")
@@ -710,6 +747,51 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, {"error": "voice_unavailable"})
         self.handler.voice.service.join.assert_not_awaited()
+
+    async def test_chat_and_web_manual_next_share_shuffle_single_and_stop_mode_rules(self) -> None:
+        from domain.playback import AreaId, AreaWebCommand
+        from infrastructure.music.web_control import WebControlExecutor
+
+        self.handler.voice = Mock(available=True, service=Mock(stop=AsyncMock()))
+        self.handler.voice.set_playing = Mock()
+        self.handler.sender = Mock(send_message=AsyncMock(), playing_state=None)
+        self.handler._get_web_link = AsyncMock(return_value="")
+        self.handler.playback.set_current_song = AsyncMock()
+        self.handler.playback.record_play = AsyncMock()
+        self.handler.playback.start_stream_task = Mock()
+        self.handler.playback.preload_next_song_if_any = AsyncMock()
+        self.handler.playback.ensure_notify_attachments = AsyncMock(return_value=[])
+        web_ctrl = WebControlExecutor(self.handler)
+
+        # 1. 随机模式下，聊天 /next 和网页 next 都必须调用 pop_random()
+        self.queue.get_play_mode.return_value = PLAY_MODE_SHUFFLE
+        self.queue.pop_random.return_value = {"name": "Rand1", "artists": "A", "url": "https://a/1.mp3"}
+        await self.handler.play_next("text-1", "area-1", "u1")
+        self.queue.pop_random.assert_awaited_once()
+        self.queue.play_next.assert_not_awaited()
+
+        self.queue.pop_random.reset_mock()
+        self.queue.pop_random.return_value = {"name": "Rand2", "artists": "A", "url": "https://a/2.mp3"}
+        ok = await web_ctrl.execute(AreaWebCommand(AreaId("area-1"), "next", {}), queue=self.queue)
+        self.assertTrue(ok)
+        self.queue.pop_random.assert_awaited_once()
+        self.queue.play_next.assert_not_awaited()
+
+        # 2. 单曲循环下手动切歌可以跳过当前歌进入下一首
+        self.queue.play_next.reset_mock()
+        self.queue.get_play_mode.return_value = PLAY_MODE_SINGLE
+        self.queue.play_next.return_value = {"name": "NextAfterSingle", "artists": "A", "url": "https://a/3.mp3"}
+        await self.handler.play_next("text-1", "area-1", "u1")
+        self.queue.play_next.assert_awaited_once()
+
+        # 3. 播完停止模式下手动切歌不会提前清空队列
+        self.queue.clear_queue.reset_mock()
+        self.queue.play_next.reset_mock()
+        self.queue.get_play_mode.return_value = PLAY_MODE_STOP
+        self.queue.play_next.return_value = {"name": "NextInStop", "artists": "A", "url": "https://a/4.mp3"}
+        await self.handler.play_next("text-1", "area-1", "u1")
+        self.queue.clear_queue.assert_not_awaited()
+        self.queue.play_next.assert_awaited_once()
 
 
 if __name__ == "__main__":

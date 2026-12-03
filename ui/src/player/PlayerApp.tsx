@@ -50,6 +50,7 @@ export function PlayerApp() {
 
   const progressBaseRef = useRef({ sec: 0, ts: Date.now() });
   const volumeLockRef = useRef(false);
+  const confirmedVolumeRef = useRef<number>(clampVolume(localStorage.getItem("webVolume"), 50));
   const volumeTimerRef = useRef<number | null>(null);
   const lastTrackKeyRef = useRef("");
   const lastErrTsRef = useRef(0);
@@ -78,6 +79,7 @@ export function PlayerApp() {
 
       if (d.volume !== undefined && !volumeLockRef.current) {
         const clamped = clampVolume(d.volume, 50);
+        confirmedVolumeRef.current = clamped;
         setVolume(clamped);
         localStorage.setItem("webVolume", String(clamped));
       }
@@ -301,7 +303,11 @@ export function PlayerApp() {
       try {
         const res = await sendControl({ action });
         if (res.ok) {
-          toast(action === "next" ? "已切换下一首" : "队列已清空");
+          if (action === "next") {
+            toast(res.message || (res.empty ? "队列已空，已停止播放" : "已切换下一首"));
+          } else {
+            toast("队列已清空");
+          }
           window.setTimeout(() => {
             syncStatus();
             syncQueue();
@@ -354,19 +360,38 @@ export function PlayerApp() {
     const clamped = clampVolume(val, 50);
     volumeLockRef.current = true;
     setVolume(clamped);
-    localStorage.setItem("webVolume", String(clamped));
   }, []);
 
   const handleVolumeCommit = useCallback((val: number) => {
     const clamped = clampVolume(val, 50);
     if (volumeTimerRef.current) window.clearTimeout(volumeTimerRef.current);
-    volumeTimerRef.current = window.setTimeout(() => {
-      sendControl({ action: "volume", value: clamped }).catch(() => {});
-      window.setTimeout(() => {
-        volumeLockRef.current = false;
-      }, 900);
+    volumeTimerRef.current = window.setTimeout(async () => {
+      try {
+        const res = await sendControl({ action: "volume", value: clamped });
+        if (res.ok) {
+          const confirmed = clampVolume(res.volume ?? clamped, clamped);
+          confirmedVolumeRef.current = confirmed;
+          setVolume(confirmed);
+          localStorage.setItem("webVolume", String(confirmed));
+        } else {
+          const fallback = clampVolume(res.volume ?? confirmedVolumeRef.current, confirmedVolumeRef.current);
+          confirmedVolumeRef.current = fallback;
+          setVolume(fallback);
+          localStorage.setItem("webVolume", String(fallback));
+          toast(res.error || "音量调节失败");
+        }
+      } catch {
+        const fallback = confirmedVolumeRef.current;
+        setVolume(fallback);
+        localStorage.setItem("webVolume", String(fallback));
+        toast("音量调节失败：网络错误");
+      } finally {
+        window.setTimeout(() => {
+          volumeLockRef.current = false;
+        }, 400);
+      }
     }, 160);
-  }, []);
+  }, [toast]);
 
   const handleQueueAction = useCallback(
     async (action: "top" | "remove", redisIdx: number) => {

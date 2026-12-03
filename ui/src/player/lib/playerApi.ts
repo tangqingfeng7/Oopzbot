@@ -165,7 +165,16 @@ export async function fetchPlayerLyric(
   return { lyric: String(d.lyric || ""), tlyric: String(d.tlyric || "") };
 }
 
-export async function sendControl(payload: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+export interface ControlResponse {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  switched?: boolean;
+  empty?: boolean;
+  volume?: number;
+}
+
+export async function sendControl(payload: Record<string, unknown>): Promise<ControlResponse> {
   const r = await fetch(apiUrl("/api/control"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },

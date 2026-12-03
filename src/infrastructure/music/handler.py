@@ -4,7 +4,6 @@ import asyncio
 import copy
 import random
 import time
-import uuid
 from collections.abc import Callable
 from typing import Any, Protocol, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -235,11 +234,13 @@ class MusicHandler:
     async def _mark_web_active_area(self, area: str = "", queue: QueueManager | None = None) -> None:
         """让 Web 播放器跟随当前真正播放的域。"""
         area = (area or "").strip()
+        if not area:
+            return
+        self._active_area_cache = area
+        self._web_link_released_due_to_idle = False
         try:
             q = queue or self._get_queue(area)
             await set_active_area(area, redis_client=await q.client())
-            self._active_area_cache = area
-            self._web_link_released_due_to_idle = False
         except Exception as e:
             logger.debug(f"写入 Web 播放器活跃域失败: {e}")
 
@@ -392,18 +393,42 @@ class MusicHandler:
     # 公共命令
     # ------------------------------------------------------------------
 
+    async def _voice_busy_message(self, target_channel: str, target_area: str) -> str:
+        """检查当前语音频道是否正被其他会话占用（播放、加载或暂停中均视为忙碌）。"""
+        current_channel = self._voice_channel_id
+        current_area = str(self._voice_channel_area or "").strip()
+        if not current_channel:
+            return ""
+        if current_channel == target_channel and current_area == str(target_area or "").strip():
+            return ""
+        current_queue = self._get_queue(current_area) if current_area else None
+        if current_queue is None or await self.playback.is_playing(queue=current_queue):
+            return (
+                f"Bot 正在 {self.names.channel(current_channel)} 播放中，"
+                "请等播完或到该频道使用 /st 停止。"
+            )
+        return ""
+
     async def _do_enter_voice(self, voice_channel_id: str, area: str) -> dict:
         """由 SDK Voice 完成 Oopz 进入、Agora 连接及失败回滚。"""
         if not self.voice or not self.voice.available:
             return {"error": "voice_unavailable"}
+        area = str(area or "").strip()
         async with self._voice_lock:
             from_channel = self._voice_channel_id or ""
-            from_area = self._voice_channel_area or ""
+            from_area = str(self._voice_channel_area or "").strip()
             if self._voice_channel_id and (
                 self._voice_channel_id != voice_channel_id
-                or self._voice_channel_area != area
+                or from_area != area
             ):
+                busy_msg = await self._voice_busy_message(voice_channel_id, area)
+                if busy_msg:
+                    return {"error": busy_msg, "busy": True}
                 await self._leave_current_voice_channel_locked()
+                if from_area:
+                    await self.playback.clear_current_playback(from_area, self._get_queue(from_area))
+                    self.playback.notify_playing_state_stopped()
+                    self.notify_state_changed(from_area)
             if not self._voice_channel_id:
                 await self._cleanup_stale_voice_membership(area)
             try:
@@ -422,6 +447,11 @@ class MusicHandler:
             self._playback_generation += 1
             self._voice_enter_time = time.time()
             await self._restore_volume_from_redis()
+            if area:
+                await self._mark_web_active_area(area)
+            ended = getattr(self.voice, "playback_ended", None)
+            if isinstance(ended, asyncio.Event):
+                ended.set()
             logger.info("Bot 已进入语音频道: %s", self.names.channel(voice_channel_id))
             return {"status": True, "sign": sign}
 
@@ -453,23 +483,19 @@ class MusicHandler:
                 return True
             logger.info("服务端已不再把 bot 记为语音频道成员，重新进入")
             await self._leave_current_voice_channel()
-        current_channel = self._voice_channel_id
-        current_area = str(self._voice_channel_area or "").strip()
-        if current_channel and (
-            current_channel != voice_ch_id or current_area != area
-        ):
-            current_queue = self._get_queue(current_area) if current_area else None
-            if current_queue is None or await self.playback.is_playing(queue=current_queue):
-                await self.sender.send_message(
-                    f"Bot 正在 {self.names.channel(current_channel)} 播放中，请等播完或到该频道使用 /st 停止。",
-                    channel=channel,
-                    area=area,
-                )
-                return False
+        busy_msg = await self._voice_busy_message(voice_ch_id, area)
+        if busy_msg:
+            await self.sender.send_message(busy_msg, channel=channel, area=area)
+            return False
         data = await self._do_enter_voice(voice_ch_id, area)
         if "error" in data:
+            error_text = (
+                str(data["error"])
+                if data.get("busy")
+                else f"进入语音频道失败: {data['error']}，请稍后再试。"
+            )
             await self.sender.send_message(
-                f"进入语音频道失败: {data['error']}，请稍后再试。",
+                error_text,
                 channel=channel, area=area,
             )
             return False
@@ -480,8 +506,25 @@ class MusicHandler:
             return {"error": "voice_unavailable"}
 
         voice_channel_id = (voice_channel_id or "").strip()
+        area = (area or "").strip()
         if not voice_channel_id:
             return {"error": "missing_channel"}
+        if not area:
+            return {"error": "missing_area"}
+
+        if self._voice_channel_id == voice_channel_id and self._voice_channel_area == area:
+            if await self._still_registered_in_voice(voice_channel_id, area):
+                await self._mark_web_active_area(area)
+                ended = getattr(self.voice, "playback_ended", None)
+                if isinstance(ended, asyncio.Event):
+                    ended.set()
+                return {"status": True}
+            logger.info("服务端已不再把 bot 记为语音频道成员，重新进入")
+            await self._leave_current_voice_channel()
+
+        busy_msg = await self._voice_busy_message(voice_channel_id, area)
+        if busy_msg:
+            return {"error": busy_msg, "busy": True}
 
         return await self._do_enter_voice(voice_channel_id, area)
 
@@ -558,12 +601,37 @@ class MusicHandler:
 
         # 先断开 Agora RTC 连接
         if self.voice and self.voice.available:
+            self.voice.cancel_preloads()
             self.voice.set_playing(False)
             await self.voice.service.leave()
 
         logger.info("Bot 已退出语音频道: %s", self.names.channel(self._voice_channel_id))
         self._voice_channel_id = None
         self._voice_channel_area = None
+
+    async def invalidate_voice_session(self) -> None:
+        """语音服务销毁前使当前播放会话失效，避免旧推流任务继续写入旧频道。"""
+        async with self._playback_lock:
+            area = str(self._voice_channel_area or "").strip()
+            self._advance_playback_generation_locked()
+            self._play_start_time = 0
+            self._play_duration = 0
+            tasks = [task for task in tuple(self._stream_tasks) if not task.done()]
+            for task in tasks:
+                task.cancel()
+            if self.voice is not None:
+                self.voice.cancel_preloads()
+                self.voice.set_playing(False)
+            async with self._voice_lock:
+                self._voice_channel_id = None
+                self._voice_channel_area = None
+                self._voice_enter_time = 0
+            if area:
+                await self.playback.clear_current_playback(area, self._get_queue(area))
+            self.playback.notify_playing_state_stopped()
+            self.notify_state_changed(area)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def play_netease(self, keyword: str, channel: str, area: str, user: str) -> None:
         """搜索网易云并播放或加入队列"""
@@ -732,7 +800,12 @@ class MusicHandler:
                 return
 
             q = self._get_queue(area)
-            next_song = await q.play_next()
+            try:
+                next_song, _source = await self._dequeue_manual_next(queue=q, allow_autoplay=False)
+            except Exception as exc:
+                logger.warning("切歌读取队列失败: %s", exc)
+                await self.sender.send_message("读取队列失败，请稍后重试", channel=channel, area=area)
+                return
             if not next_song:
                 await self.sender.send_message("队列为空，没有下一首了", channel=channel, area=area)
                 return
@@ -748,13 +821,12 @@ class MusicHandler:
             self._play_duration = 0
 
             await self.playback.set_current_song(next_song, area, q)
-            await self.playback.record_play(next_song, channel, user)
 
             self.playback.start_stream_task(next_song, session)
             await self.playback.preload_next_song_if_any(queue=q)
 
+        attachments = await self.playback.ensure_notify_attachments(next_song)
         text = await self.playback.build_now_playing_text("切换到下一首", next_song)
-        attachments = next_song.get("attachments", [])
         await self.sender.send_message(text=text, attachments=attachments, channel=channel, area=area)
 
     async def show_queue(self, channel: str, area: str) -> None:
@@ -793,18 +865,30 @@ class MusicHandler:
         end = min(start + per_page, total)
         page_ids = self._liked_ids_cache[start:end]
 
-        # 批量获取歌曲详情
+        # 批量获取歌曲详情，按原始 ID 顺序对齐全局编号
         details = await self.netease.get_song_details_batch(page_ids)
         if not details:
             await self.sender.send_message("获取歌曲信息失败，请稍后再试", channel=channel, area=area)
             return
 
-        # 缓存当前页供 play_liked_by_index 使用
-        self._liked_cache = details
+        details_by_id: dict[str, dict] = {}
+        for song in details:
+            sid = song.get("id")
+            if sid is not None:
+                details_by_id[str(sid)] = song
 
+        ordered_details: list[dict] = []
         lines = [f"喜欢的音乐 (第 {page}/{total_pages} 页，共 {total} 首):"]
-        for i, song in enumerate(details, start + 1):
-            lines.append(f"  {i}. {song['name']} - {song['artists']}  [{song['durationText']}]")
+        for i, raw_id in enumerate(page_ids, start + 1):
+            song = details_by_id.get(str(raw_id))
+            if song is None:
+                lines.append(f"  {i}. [详情不可用] (ID: {raw_id})")
+            else:
+                ordered_details.append(song)
+                lines.append(f"  {i}. {song['name']} - {song['artists']}  [{song['durationText']}]")
+
+        # 缓存当前页供后续查看使用
+        self._liked_cache = ordered_details
 
         lines.append("\n用法: /like play <编号> 播放指定歌曲")
         lines.append("      /like list <页码> 翻页")
@@ -858,8 +942,10 @@ class MusicHandler:
         selected = random.sample(liked_ids, count)
 
         success_count = 0
-        first_text = None
-        first_attachments = []
+        first_text: str | None = None
+        first_attachments: list = []
+        session_changed_message = ""
+        normalized_area = str(area or "").strip()
 
         user_name = await self._requester_name(user)
         prefix = f"{user_name} 随机播放了喜欢的音乐"
@@ -873,21 +959,41 @@ class MusicHandler:
             if success_count == 0:
                 self._kickoff_cover_prefetch(song_data)
                 result = await self._commit_song_request(song_data, prefix=prefix)
+                if result.get("code") != "success":
+                    session_changed_message = str(
+                        result.get("message") or "播放域已发生变化，本次点歌未提交，请重试。"
+                    )
+                    break
                 first_text = result["message"]
                 first_attachments = result.get("attachments", [])
+                success_count += 1
             else:
-                await self._get_queue(area).add_to_queue(song_data)
-
-            success_count += 1
+                async with self._playback_lock:
+                    session = self._playback_snapshot_locked()
+                    if session.area is None or session.area.value != normalized_area:
+                        session_changed_message = "播放域已发生变化，剩余歌曲已停止入队。"
+                        break
+                    await self._get_queue(normalized_area).add_to_queue(song_data)
+                success_count += 1
 
         if success_count == 0:
-            await self.sender.send_message("随机选歌失败，请稍后再试", channel=channel, area=area)
+            await self.sender.send_message(
+                session_changed_message or "随机选歌失败，请稍后再试",
+                channel=channel,
+                area=area,
+            )
             return
+
+        if success_count > 1:
+            self.notify_state_changed(normalized_area)
+            await self.playback.preload_next_song_if_any(queue=self._get_queue(normalized_area))
 
         if first_text is None:
             raise RuntimeError("喜欢列表首首歌曲提交成功但未生成通知文本")
         if count > 1 and success_count > 1:
             first_text += f"\n(共 {success_count} 首已加入队列)"
+        if session_changed_message:
+            first_text += f"\n({session_changed_message})"
 
         await self.sender.send_message(text=first_text, attachments=first_attachments, channel=channel, area=area)
 
@@ -903,15 +1009,9 @@ class MusicHandler:
                 )
                 return
             self._advance_playback_generation_locked()
-            self._play_start_time = 0
-            self._play_duration = 0
-            q = self._get_queue(area)
-            await q.clear_current()
-            try:
-                await q.clear_play_state()
-            except Exception as e:
-                logger.debug(f"停止播放时清理 play_state 失败: {e}")
+            await self.playback.clear_current_playback(area, self._get_queue(area))
             if self.voice and self.voice.available:
+                self.voice.cancel_preloads()
                 self.voice.set_playing(False)
                 await self.voice.service.stop()
             await self._leave_current_voice_channel()
@@ -1100,11 +1200,27 @@ class MusicHandler:
             logger.debug(f"增量喜欢列表查询失败: {e}")
             return None
 
+    async def _dequeue_manual_next(
+        self,
+        queue=None,
+        *,
+        allow_autoplay: bool = False,
+    ) -> tuple[dict | None, str]:
+        """聊天与网页手动切歌共用的出队逻辑。"""
+        return await self._dequeue_next_song(
+            natural_end=False,
+            current_song=None,
+            queue=queue,
+            allow_autoplay=allow_autoplay,
+        )
+
     async def _dequeue_next_song(
         self,
         natural_end: bool,
         current_song: dict | None,
         queue=None,
+        *,
+        allow_autoplay: bool | None = None,
     ) -> tuple[dict | None, str]:
         """根据播放模式决定下一首歌。"""
         q = queue or self.queue
@@ -1120,7 +1236,8 @@ class MusicHandler:
         next_song = await q.play_next()
         if next_song:
             return next_song, "queue"
-        if natural_end and mode == PLAY_MODE_LIST and _music_auto_play_enabled():
+        can_autoplay = natural_end if allow_autoplay is None else allow_autoplay
+        if can_autoplay and mode == PLAY_MODE_LIST and _music_auto_play_enabled():
             return await self._build_autoplay_song(current_song), PLAY_MODE_AUTOPLAY
         return None, mode
 
@@ -1218,6 +1335,7 @@ class MusicHandler:
             await asyncio.gather(*self._cover_prefetch.values(), return_exceptions=True)
         self._cover_prefetch.clear()
         await self.platforms.close()
+        self.playback.close_sync_hook()
         self.playback.notify_playing_state_stopped()
         self.notify_state_changed("")
         if self.voice is not None:
@@ -1552,18 +1670,14 @@ class MusicHandler:
 
             if not is_playing and current_song is not None:
                 logger.info("检测到残留状态: 歌曲已播完但 current 存在, 自动清理")
-                await q.clear_current()
+                await self.playback.clear_current_playback(area, q)
                 current_song = None
                 session = self._advance_playback_generation_locked()
 
             if not is_playing and current_song is None and queue_length == 0:
                 song_data = dict(song_data)
-                play_uuid = str(uuid.uuid4())
-                song_data["play_uuid"] = play_uuid
                 session = self._advance_playback_generation_locked()
-                await self.playback.start_playing(song_data.get("duration_ms", 0), area=area)
-                await q.set_current(song_data)
-                self.notify_state_changed(area)
+                await self.playback.set_current_song(song_data, area, q)
 
                 self.playback.start_stream_task(song_data, session)
                 await self.playback.preload_next_song_if_any(queue=q)
@@ -1589,10 +1703,8 @@ class MusicHandler:
                             await q.set_current(song_data)
             except Exception:
                 pass
-            await self.playback.record_play(
+            await self.playback.attach_cover_cache_metadata(
                 song_data,
-                str(song_data.get("channel") or ""),
-                str(song_data.get("user") or ""),
                 image_cache_id=image_cache_id,
                 cache_hit=cache_hit,
             )
