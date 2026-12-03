@@ -56,7 +56,6 @@ venv/
 # Compiled frontend bundles (built inside the multi-stage Dockerfile ui-builder stage)
 ui/public/admin/bundle/
 ui/public/player/bundle/
-plugins/*/assets/app.js
 
 # External dependencies
 NeteaseAPI_tmp/

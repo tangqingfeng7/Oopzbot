@@ -56,7 +56,6 @@ node_modules/
 # === 前端编译产物（部署或打镜像时由各自源码编译）===
 ui/public/admin/bundle/
 ui/public/player/bundle/
-plugins/*/assets/app.js
 
 # === 测试（保留 tests 目录下的 .py 文件）===
 tests/**
@@ -86,7 +85,6 @@ Thumbs.db
 delta-force-plugin-main
 docs_local/
 
-# === 本地私有插件（仅保留在本地，不上传）===
-plugins/*_local/
+# === 本地私有插件（插件默认存于 data/plugins/，已被 data/* 忽略）===
 config/plugins/*_local/
 tests/test_*_local.py

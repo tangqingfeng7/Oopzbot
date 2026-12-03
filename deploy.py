@@ -41,10 +41,7 @@ UI_REQUIRED_ASSETS = (
     "admin/admin-shell-template.html",
     *UI_COMPILED_ASSETS,
 )
-SCREEN_SHARE_CLIENT_DIR = ROOT / "plugins" / "screen_share" / "client"
-SCREEN_SHARE_ASSET_DIR = ROOT / "plugins" / "screen_share" / "assets"
-SCREEN_SHARE_COMPILED_ASSETS = ("app.js",)
-SCREEN_SHARE_REQUIRED_ASSETS = ("index.html", "style.css", *SCREEN_SHARE_COMPILED_ASSETS)
+SCREEN_SHARE_REQUIRED_ASSETS = ("index.html", "style.css", "app.js")
 
 _STEP = 0
 
@@ -298,62 +295,18 @@ def setup_ui_assets(install: bool) -> None:
     warn("Web 前端构建失败，Bot 其他功能仍可继续部署")
 
 
-def screen_share_assets_stale() -> bool:
-    """检查屏幕共享插件 client/ 源码是否比已编译的 app.js 更新。"""
-    if _assets_missing(SCREEN_SHARE_ASSET_DIR, SCREEN_SHARE_REQUIRED_ASSETS):
-        return False
-    source_paths = [SCREEN_SHARE_CLIENT_DIR] if SCREEN_SHARE_CLIENT_DIR.is_dir() else []
-    return _compiled_assets_stale(
-        SCREEN_SHARE_ASSET_DIR,
-        SCREEN_SHARE_COMPILED_ASSETS,
-        source_paths,
-    )
+def installed_plugins_dir() -> Path:
+    raw = os.environ.get("BOT_PLUGINS_DIR", "").strip()
+    if not raw:
+        raw = config_section_string("plugin_market", "plugins_dir") or "data/plugins"
+    expanded = Path(os.path.expanduser(raw))
+    return expanded if expanded.is_absolute() else (ROOT / expanded)
 
 
 def screen_share_assets_ready() -> bool:
-    """检查屏幕共享插件自带的网页文件是否已就绪且不落后于源码。"""
-    return (
-        not _assets_missing(SCREEN_SHARE_ASSET_DIR, SCREEN_SHARE_REQUIRED_ASSETS)
-        and not screen_share_assets_stale()
-    )
-
-
-def setup_screen_share_assets(install: bool) -> None:
-    """校验屏幕共享插件网页文件；缺失或源码更新时从插件自己的 client/ 目录编译。"""
-    if screen_share_assets_ready():
-        say("屏幕共享网页资源已就绪（无需 Node.js）")
-        return
-    missing = _assets_missing(SCREEN_SHARE_ASSET_DIR, SCREEN_SHARE_REQUIRED_ASSETS)
-    if missing:
-        warn(f"屏幕共享网页资源不完整：{'、'.join(missing)}")
-    else:
-        warn("检测到屏幕共享插件前端源码已更新，需要重新构建网页文件")
-    if not install:
-        warn("已跳过安装，屏幕共享可能不可用或仍停留在旧版本")
-        return
-    npm = "npm.cmd" if IS_WINDOWS else "npm"
-    if not SCREEN_SHARE_CLIENT_DIR.is_dir() or not shutil.which(npm):
-        if missing:
-            warn("缺少屏幕共享编译产物，且当前找不到 npm，无法自动构建")
-        else:
-            warn("当前找不到 npm，无法自动重建屏幕共享网页，可能会继续使用旧版本")
-        return
-    say("从屏幕共享插件内置的 client/ 源码构建网页文件")
-    install_cmd = (
-        [npm, "ci"] if (SCREEN_SHARE_CLIENT_DIR / "package-lock.json").is_file() else [npm, "install"]
-    )
-    commands = (
-        install_cmd,
-        [npm, "run", "typecheck"],
-        [npm, "run", "build"],
-    )
-    if (
-        all(run_ok(command, cwd=SCREEN_SHARE_CLIENT_DIR) for command in commands)
-        and screen_share_assets_ready()
-    ):
-        say("屏幕共享网页资源构建完成")
-        return
-    warn("屏幕共享网页构建失败，Bot 其他功能仍可继续部署")
+    """检查已安装的 screen_share 云端插件自带网页文件是否完整。"""
+    asset_dir = installed_plugins_dir() / "screen_share" / "assets"
+    return not _assets_missing(asset_dir, SCREEN_SHARE_REQUIRED_ASSETS)
 
 
 # --------------------------------------------------------------------------
@@ -362,7 +315,7 @@ def setup_screen_share_assets(install: bool) -> None:
 
 
 def ensure_dirs() -> None:
-    for name in ("data", "logs"):
+    for name in ("data", "data/plugins", "logs"):
         (ROOT / name).mkdir(exist_ok=True)
     say("data/ 与 logs/ 就绪")
 
@@ -1190,8 +1143,10 @@ def screen_share_readiness() -> tuple[bool, bool, list[str]]:
         reasons.append("对外 Web 地址不是 HTTPS（或 localhost HTTP）")
     if not redis_alive():
         reasons.append("Redis 未就绪")
-    if not screen_share_assets_ready():
-        reasons.append("屏幕共享网页资源不完整")
+    if not (installed_plugins_dir() / "screen_share" / "__init__.py").is_file():
+        reasons.append("尚未从插件市场安装 screen_share 插件")
+    elif not screen_share_assets_ready():
+        reasons.append("屏幕共享插件网页资源不完整，请在插件市场重新安装或升级")
     return True, not reasons, reasons
 
 
@@ -1284,9 +1239,6 @@ def main() -> int:
 
     step("检查 Web 前端资源")
     setup_ui_assets(install=not skip_install)
-
-    step("检查屏幕共享网页资源")
-    setup_screen_share_assets(install=not skip_install)
 
     step("检查 Redis")
     setup_redis(install=not skip_install)

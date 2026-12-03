@@ -1,9 +1,0 @@
-{
-  "enabled": false,
-  "agora_app_id": "",
-  "agora_app_certificate": "",
-  "presenter_link_ttl_seconds": 600,
-  "session_max_seconds": 14400,
-  "rtc_token_ttl_seconds": 3600,
-  "default_quality": "1080p"
-}
