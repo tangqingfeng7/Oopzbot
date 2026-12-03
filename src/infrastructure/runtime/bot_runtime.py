@@ -216,9 +216,13 @@ class PluginRuntime:
             return str(exc)
 
     async def load(self, plugin_name: str, handler=None) -> PluginOperationResult:
-        result = await load_plugin(self._registry, plugin_name, self._plugins_dir, handler=handler)
-        if not result.ok:
-            return result
+        desired = await asyncio.to_thread(self._ensure_desired_sync)
+        if plugin_name not in desired and self._registry.get(plugin_name) and not self._registry.is_builtin(plugin_name):
+            result = PluginOperationResult.success(f"已开启自启: {plugin_name}", plugin_name)
+        else:
+            result = await load_plugin(self._registry, plugin_name, self._plugins_dir, handler=handler)
+            if not result.ok:
+                return result
         error = await asyncio.to_thread(self._persist_enabled_plugins_sync, enable=plugin_name)
         if error:
             return PluginOperationResult.failure(

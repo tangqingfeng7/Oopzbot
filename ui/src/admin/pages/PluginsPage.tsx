@@ -193,6 +193,7 @@ export function PluginsPage() {
       await Promise.all([loadPlugins(), refreshPluginNav()]);
     } catch (e: unknown) {
       toast(errorMessage(e, "加载插件失败"), "error");
+      await loadPlugins();
     }
   };
 
@@ -331,6 +332,9 @@ export function PluginsPage() {
                       </td>
                       <td>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                          {!p.builtin && !desired.includes(p.name) && (
+                            <EdButton size="sm" onClick={() => loadOne(p.name)}>启用自启</EdButton>
+                          )}
                           {!p.builtin && <EdButton size="sm" variant="danger" onClick={() => unloadOne(p.name)}>卸载</EdButton>}
                           <EdButton size="sm" variant="ghost" onClick={() => reloadOne(p.name)}>重载</EdButton>
                           <EdButton size="sm" variant="default" onClick={() => openEditor(p.name)}>配置</EdButton>

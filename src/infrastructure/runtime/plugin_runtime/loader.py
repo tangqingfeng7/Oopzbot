@@ -41,19 +41,16 @@ def load_plugin_config(
 ) -> PluginConfig:
     """读取插件配置文件并返回显式配置对象。"""
     path = plugin_config_path(plugin_name, config_dir)
-    if not os.path.isfile(path):
-        return PluginConfig.empty(plugin_name, path)
-
     try:
         with open(path, encoding="utf-8") as file:
             raw = json.load(file)
-    except Exception as exc:
-        logger.warning("PluginLoader: 读取配置 %s 失败: %s", path, exc)
+    except FileNotFoundError:
         return PluginConfig.empty(plugin_name, path)
+    except (OSError, ValueError) as exc:
+        raise PluginConfigValidationError(f"无法读取 {path}: {exc}") from exc
 
     if not isinstance(raw, dict):
-        logger.warning("PluginLoader: 配置文件不是对象结构: %s", path)
-        return PluginConfig.empty(plugin_name, path)
+        raise PluginConfigValidationError(f"{path} 的顶层必须是 JSON 对象")
 
     return PluginConfig.from_mapping(
         plugin_name,

@@ -161,6 +161,37 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.code, PluginOperationCode.LOAD_FAILED)
         self.assertEqual(runtime.enabled_plugin_names(), ["alpha"])
 
+        self.assertEqual(runtime.desired_plugin_names(), [])
+        plugin = runtime.registry.get("alpha")
+        retry = await runtime.load("alpha")
+        self.assertTrue(retry.ok)
+        self.assertIs(runtime.registry.get("alpha"), plugin)
+        self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["enabled_plugins"], ["alpha"])
+
+    async def test_invalid_config_keeps_running_plugin_unchanged(self) -> None:
+        from infrastructure.runtime.bot_runtime import PluginRuntime
+        from infrastructure.runtime.plugin_runtime import loader
+
+        runtime = PluginRuntime(state_path=self.state_path)
+        plugin = _FakePlugin("alpha")
+        await runtime.registry.register(plugin)
+        path = self.state_path.with_name("config.json")
+        with (
+            patch.object(loader, "plugin_config_path", return_value=str(path)),
+            patch.object(plugin, "on_config_reload", new_callable=AsyncMock) as reload_config,
+        ):
+            for contents in ("{", "[]", "null"):
+                path.write_text(contents, encoding="utf-8")
+                result = await runtime.reload_config("alpha")
+                self.assertEqual(result.code, PluginOperationCode.INVALID_CONFIG)
+            with patch("builtins.open", side_effect=PermissionError("无法读取")):
+                result = await runtime.reload_config("alpha")
+                self.assertEqual(result.code, PluginOperationCode.INVALID_CONFIG)
+            reload_config.assert_not_awaited()
+            path.unlink()
+            self.assertTrue((await runtime.reload_config("alpha")).ok)
+            reload_config.assert_awaited_once()
+
     def test_plugin_operation_code_is_string_enum_compatible(self) -> None:
         self.assertIsInstance(PluginOperationCode.SUCCESS, str)
         self.assertEqual(PluginOperationCode.SUCCESS, "success")
