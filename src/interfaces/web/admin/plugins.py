@@ -185,7 +185,20 @@ async def admin_plugin_market_settings_save(request: Request):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"保存插件市场配置失败: {exc}"}, status_code=500)
-    return JSONResponse({"ok": True, "message": "插件市场配置已保存", "settings": updated})
+    restart_required = bool(updated.get("plugins_dir_restart_required"))
+    message = (
+        "插件市场配置已保存（插件存放目录变更将在重启后生效）"
+        if restart_required
+        else "插件市场配置已保存"
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "message": message,
+            "restart_required": restart_required,
+            "settings": updated,
+        }
+    )
 
 
 @router.post("/admin/api/plugins/market/install")

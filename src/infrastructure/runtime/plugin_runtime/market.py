@@ -455,11 +455,15 @@ def read_install_meta(plugin_dir: str | os.PathLike[str]) -> InstallMeta | None:
     plugin_id = str(data.get("plugin_id") or "").strip()
     if not plugin_id:
         return None
+    version = str(data.get("version") or "").strip()
+    if not version:
+        manifest = read_plugin_manifest(plugin_dir) or {}
+        version = str(manifest.get("version") or "").strip()
     return InstallMeta(
         plugin_id=plugin_id,
         source_id=str(data.get("source_id") or "").strip(),
         source_url=str(data.get("source_url") or "").strip(),
-        version=str(data.get("version") or "").strip(),
+        version=version,
         sha256=str(data.get("sha256") or "").strip(),
         download_url=str(data.get("download_url") or "").strip(),
         installed_at=str(data.get("installed_at") or "").strip(),
@@ -670,6 +674,10 @@ def _remove_tree_quietly(path: Path) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+class _ChecksumMismatchError(ValueError):
+    """插件包 SHA-256 摘要校验失败。"""
+
+
 class PluginMarketService:
     """云端插件仓库服务：多源索引聚合、安装、热升级回滚与配置管理。"""
 
@@ -683,6 +691,7 @@ class PluginMarketService:
         http_fetcher: Any = None,
     ) -> None:
         self._explicit_plugins_dir = plugins_dir
+        self._active_plugins_dir = resolve_plugins_dir(plugins_dir, project_root)
         self._config_dir = config_dir
         self._project_root = project_root
         self._settings_path = settings_path
@@ -699,7 +708,7 @@ class PluginMarketService:
 
     @property
     def plugins_dir(self) -> str:
-        return resolve_plugins_dir(self._explicit_plugins_dir, self._project_root)
+        return self._active_plugins_dir
 
     def _effective_proxy(self) -> str:
         own_proxy = str(PLUGIN_MARKET_CONFIG.get("proxy", "") or "").strip()
@@ -718,12 +727,21 @@ class PluginMarketService:
             return 300
 
     def get_settings(self) -> dict[str, Any]:
-        """返回当前市场配置与环境变量锁定信息。"""
+        """返回当前市场配置、生效目录与环境变量锁定信息。"""
         validated = validate_market_settings(PLUGIN_MARKET_CONFIG)
         locked = get_env_locked_fields().get("plugin_market", {})
+        active_plugins_dir = self.plugins_dir
+        saved_plugins_dir = resolve_plugins_dir(validated["plugins_dir"], self._project_root)
+        restart_required = os.path.normcase(os.path.abspath(saved_plugins_dir)) != os.path.normcase(
+            os.path.abspath(active_plugins_dir)
+        )
         return {
             **validated,
-            "resolved_plugins_dir": self.plugins_dir,
+            "resolved_plugins_dir": active_plugins_dir,
+            "active_plugins_dir": active_plugins_dir,
+            "saved_plugins_dir": saved_plugins_dir,
+            "plugins_dir_restart_required": restart_required,
+            "restart_required": restart_required,
             "effective_proxy": self._effective_proxy(),
             "bot_version": BOT_VERSION,
             "ui_api_version": PLUGIN_UI_API_VERSION,
@@ -738,13 +756,18 @@ class PluginMarketService:
             if field_name in updates and updates[field_name] != current.get(field_name):
                 raise ValueError(f"字段 {field_name} 已被环境变量 {env_var} 锁定，无法在后台修改")
 
-        merged = dict(current)
+        editable_updates: dict[str, Any] = {}
         for key in ("plugins_dir", "proxy", "github_mirror", "cache_ttl_seconds", "sources"):
-            if key in updates:
-                merged[key] = copy.deepcopy(updates[key])
+            if key in updates and key not in locked:
+                editable_updates[key] = copy.deepcopy(updates[key])
 
-        validated = validate_market_settings(merged)
-        persist_plugin_market_config(validated, path=self._settings_path)
+        validate_market_settings({**current, **editable_updates})
+        persist_plugin_market_config(
+            editable_updates,
+            path=self._settings_path,
+            locked_fields=locked,
+            validator=validate_market_settings,
+        )
         self.invalidate_cache()
         return self.get_settings()
 
@@ -846,12 +869,12 @@ class PluginMarketService:
                 )
                 return src, entries, ""
             except Exception as exc:
-                logger.warning("拉取插件仓库源失败 %s (%s): %s", src["id"], src["url"], exc)
-                return src, [], str(exc)
+                error = str(exc) or type(exc).__name__
+                logger.warning("拉取插件仓库源失败 %s (%s): %s", src["id"], src["url"], error)
+                return src, [], error
 
         results = await asyncio.gather(*(_load_one(src) for src in enabled_sources))
         entries_by_key: dict[tuple[str, str], MarketPluginEntry] = {}
-        ordered_entries: list[MarketPluginEntry] = []
         source_errors: list[dict[str, str]] = []
 
         for src, entries, error in results:
@@ -867,12 +890,10 @@ class PluginMarketService:
                 continue
             for entry in entries:
                 key = (entry.source_id, entry.id)
-                if key not in entries_by_key:
-                    entries_by_key[key] = entry
-                    ordered_entries.append(entry)
+                entries_by_key.setdefault(key, entry)
 
         snapshot = {
-            "entries": ordered_entries,
+            "entries": entries_by_key,
             "source_errors": source_errors,
             "fetched_at": _utc_now_iso(),
         }
@@ -898,10 +919,16 @@ class PluginMarketService:
 
         items: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
-        for entry in raw["entries"]:
+        for entry in raw["entries"].values():
             if filter_source and entry.source_id != filter_source:
                 continue
-            # 未指定源时，多源同名插件按配置顺序优先保留靠前源，避免界面重复
+            local_info = installed.get(entry.id)
+            install_origin = local_info["origin"] if local_info else ""
+            from_installed_source = (
+                local_info is not None and install_origin == "market" and local_info["source_id"] == entry.source_id
+            )
+            if not filter_source and install_origin == "market" and not from_installed_source:
+                continue
             if not filter_source and entry.id in seen_ids:
                 continue
             seen_ids.add(entry.id)
@@ -914,14 +941,12 @@ class PluginMarketService:
                     continue
 
             compat = check_plugin_compatibility(entry)
-            local_info = installed.get(entry.id)
             installed_flag = local_info is not None
-            install_origin = local_info["origin"] if local_info else ""
             installed_version = local_info["version"] if local_info else ""
             update_available = (
-                installed_flag
-                and install_origin == "market"
-                and (not installed_version or compare_versions(entry.version, installed_version) > 0)
+                from_installed_source
+                and bool(installed_version)
+                and compare_versions(entry.version, installed_version) > 0
             )
 
             items.append(
@@ -949,6 +974,7 @@ class PluginMarketService:
                     "missing_dependencies": list(compat.missing_dependencies),
                     "installed": installed_flag,
                     "install_origin": install_origin,
+                    "installed_source_id": local_info["source_id"] if local_info else "",
                     "installed_version": installed_version,
                     "loaded": entry.id in loaded_names,
                     "update_available": update_available,
@@ -973,13 +999,11 @@ class PluginMarketService:
     ) -> tuple[MarketPluginEntry | None, list[dict[str, str]]]:
         raw = await self._fetch_raw_sources(force_refresh=force_refresh)
         target_source = (source_id or "").strip()
-        for entry in raw["entries"]:
-            if entry.id != plugin_id:
-                continue
-            if target_source and entry.source_id != target_source:
-                continue
-            return entry, raw["source_errors"]
-        return None, raw["source_errors"]
+        if target_source:
+            entry = raw["entries"].get((target_source, plugin_id))
+        else:
+            entry = next((e for e in raw["entries"].values() if e.id == plugin_id), None)
+        return entry, raw["source_errors"]
 
     async def _stage_entry(
         self,
@@ -998,7 +1022,7 @@ class PluginMarketService:
         try:
             actual_sha256 = await self._download_file(entry.download_url, zip_path)
             if actual_sha256.lower() != entry.sha256.lower():
-                raise PermissionError(
+                raise _ChecksumMismatchError(
                     f"SHA-256 校验失败：期望 {entry.sha256[:12]}...，实际 {actual_sha256[:12]}..."
                 )
             plugin_root = await asyncio.to_thread(
@@ -1108,24 +1132,34 @@ class PluginMarketService:
 
             staging_parent: Path | None = None
             try:
-                staging_parent, plugin_root = await self._stage_entry(entry)
-                await asyncio.to_thread(os.replace, plugin_root, target_dir)
-            except PermissionError as exc:
-                return MarketActionResult(
-                    ok=False,
-                    message=str(exc),
-                    code=PluginOperationCode.CHECKSUM_MISMATCH,
-                    plugin_id=normalized,
-                    version=entry.version,
-                )
-            except Exception as exc:
-                return MarketActionResult(
-                    ok=False,
-                    message=f"下载或解压插件 {normalized} 失败: {exc}",
-                    code=PluginOperationCode.MARKET_ERROR,
-                    plugin_id=normalized,
-                    version=entry.version,
-                )
+                try:
+                    staging_parent, plugin_root = await self._stage_entry(entry)
+                except _ChecksumMismatchError as exc:
+                    return MarketActionResult(
+                        ok=False,
+                        message=str(exc),
+                        code=PluginOperationCode.CHECKSUM_MISMATCH,
+                        plugin_id=normalized,
+                        version=entry.version,
+                    )
+                except Exception as exc:
+                    return MarketActionResult(
+                        ok=False,
+                        message=f"下载或解压插件 {normalized} 失败: {exc}",
+                        code=PluginOperationCode.MARKET_ERROR,
+                        plugin_id=normalized,
+                        version=entry.version,
+                    )
+                try:
+                    await asyncio.to_thread(os.replace, plugin_root, target_dir)
+                except Exception as exc:
+                    return MarketActionResult(
+                        ok=False,
+                        message=f"移动插件 {normalized} 文件到目标目录失败: {exc}",
+                        code=PluginOperationCode.MARKET_ERROR,
+                        plugin_id=normalized,
+                        version=entry.version,
+                    )
             finally:
                 if staging_parent is not None:
                     await asyncio.to_thread(_remove_tree_quietly, staging_parent)
@@ -1182,6 +1216,17 @@ class PluginMarketService:
                 plugin_id=str(plugin_id or ""),
             )
 
+        return await self._update_installed(normalized, runtime=runtime, handler=handler, source_id=source_id)
+
+    async def _update_installed(
+        self,
+        normalized: str,
+        *,
+        runtime: Any,
+        handler: Any,
+        source_id: str | None = None,
+        catalog: dict[str, Any] | None = None,
+    ) -> MarketActionResult:
         async with self._lock_for(normalized):
             target_dir = Path(self.plugins_dir) / normalized
             if not target_dir.is_dir():
@@ -1201,31 +1246,42 @@ class PluginMarketService:
                     plugin_id=normalized,
                 )
 
-            preferred_source = (source_id or existing_meta.source_id or "").strip() or None
-            entry, _errors = await self._find_entry(
-                normalized,
-                source_id=preferred_source,
-                force_refresh=True,
-            )
-            if entry is None and preferred_source is not None:
-                entry, _errors = await self._find_entry(normalized, source_id=None, force_refresh=False)
+            preferred_source = (source_id or "").strip() or existing_meta.source_id
+            if catalog is None:
+                catalog = await self._fetch_raw_sources(force_refresh=True)
+            entry = catalog["entries"].get((preferred_source, normalized))
             if entry is None:
+                source_error = next((e for e in catalog["source_errors"] if e["source_id"] == preferred_source), None)
+                if source_error:
+                    message = f"无法从仓库 {preferred_source} 检查插件 {normalized}（{source_error['error']}）"
+                elif preferred_source:
+                    message = f"当前启用的仓库中未找到 {preferred_source} 的插件 {normalized}"
+                else:
+                    message = f"插件 {normalized} 的安装记录缺少仓库来源，请指定仓库"
                 return MarketActionResult(
                     ok=False,
-                    message=f"仓库源中未找到插件 {normalized}",
-                    code=PluginOperationCode.NOT_FOUND,
+                    message=message,
+                    code=PluginOperationCode.MARKET_ERROR if source_error else PluginOperationCode.NOT_FOUND,
                     plugin_id=normalized,
+                    installed=True,
+                    loaded=bool(runtime and runtime.registry.get(normalized)),
+                    version=existing_meta.version,
                     previous_version=existing_meta.version,
                 )
 
-            if (
-                existing_meta.version
-                and compare_versions(entry.version, existing_meta.version) <= 0
-                and existing_meta.sha256.lower() == entry.sha256.lower()
-            ):
+            if not existing_meta.version:
+                return MarketActionResult(
+                    ok=False,
+                    message=f"插件 {normalized} 缺少已安装版本，无法比较更新",
+                    code=PluginOperationCode.INVALID_SPEC,
+                    plugin_id=normalized,
+                    installed=True,
+                    loaded=bool(runtime and runtime.registry.get(normalized)),
+                )
+            if compare_versions(entry.version, existing_meta.version) <= 0:
                 return MarketActionResult(
                     ok=True,
-                    message=f"插件 {normalized} 已是最新版本 v{existing_meta.version}",
+                    message=f"插件 {normalized} 保留 v{existing_meta.version}，仓库 {preferred_source} 的版本为 v{entry.version}",
                     plugin_id=normalized,
                     version=existing_meta.version,
                     previous_version=existing_meta.version,
@@ -1251,14 +1307,14 @@ class PluginMarketService:
 
             staging_parent: Path | None = None
             backup_dir = Path(self.plugins_dir) / f".backup_{normalized}_{secrets.token_hex(6)}"
-            was_loaded = bool(runtime is not None and runtime.registry.get(normalized) is not None)
+            loaded_runtime = runtime if runtime is not None and runtime.registry.get(normalized) is not None else None
 
             try:
                 staging_parent, plugin_root = await self._stage_entry(
                     entry,
                     installed_at=existing_meta.installed_at,
                 )
-            except PermissionError as exc:
+            except _ChecksumMismatchError as exc:
                 return MarketActionResult(
                     ok=False,
                     message=str(exc),
@@ -1270,7 +1326,7 @@ class PluginMarketService:
             except Exception as exc:
                 return MarketActionResult(
                     ok=False,
-                    message=f"下载或校验新版本失败: {exc}",
+                    message=f"下载或准备新版本失败: {exc}",
                     code=PluginOperationCode.MARKET_ERROR,
                     plugin_id=normalized,
                     version=entry.version,
@@ -1278,8 +1334,8 @@ class PluginMarketService:
                 )
 
             try:
-                if was_loaded and runtime is not None:
-                    unload_res = await runtime.unload_for_upgrade(normalized, handler=handler)
+                if loaded_runtime is not None:
+                    unload_res = await loaded_runtime.unload_for_upgrade(normalized, handler=handler)
                     if not unload_res.ok:
                         return MarketActionResult(
                             ok=False,
@@ -1292,72 +1348,69 @@ class PluginMarketService:
                             loaded=True,
                         )
 
-                await asyncio.to_thread(os.replace, target_dir, backup_dir)
+                backed_up = False
+                replaced = False
+                failure = ""
+                load_error = ""
+                failure_code = PluginOperationCode.MARKET_ERROR
                 try:
+                    await asyncio.to_thread(os.replace, target_dir, backup_dir)
+                    backed_up = True
                     await asyncio.to_thread(os.replace, plugin_root, target_dir)
+                    replaced = True
+                    if loaded_runtime is not None:
+                        reload_res = await loaded_runtime.load_for_upgrade(normalized, handler=handler)
+                        if not reload_res.ok:
+                            failure_code = reload_res.code
+                            load_error = reload_res.message
+                            failure = f"新版本 v{entry.version} 加载失败（{load_error}）"
                 except Exception as exc:
-                    await asyncio.to_thread(_remove_tree_quietly, target_dir)
-                    await asyncio.to_thread(os.replace, backup_dir, target_dir)
-                    if was_loaded and runtime is not None:
-                        await runtime.load_for_upgrade(normalized, handler=handler)
+                    if replaced:
+                        failure_code = PluginOperationCode.LOAD_FAILED
+                        load_error = str(exc)
+                        failure = f"新版本 v{entry.version} 加载失败（{exc}）"
+                    else:
+                        operation = "替换插件文件" if backed_up else "备份旧插件目录"
+                        failure = f"{operation}失败（{exc}）"
+
+                if failure:
+                    try:
+                        # 只撤销已经完成的移动。备份失败时旧文件仍在原位。
+                        if replaced:
+                            await asyncio.to_thread(os.replace, target_dir, plugin_root)
+                        if backed_up:
+                            await asyncio.to_thread(os.replace, backup_dir, target_dir)
+                        if loaded_runtime is not None:
+                            restored = await loaded_runtime.load_for_upgrade(normalized, handler=handler)
+                            if not restored.ok:
+                                raise RuntimeError(restored.message)
+                    except Exception as exc:
+                        backup_hint = f"，旧版备份保留在 {backup_dir}" if backup_dir.is_dir() else ""
+                        current_meta = read_install_meta(target_dir)
+                        return MarketActionResult(
+                            ok=False,
+                            message=f"{failure}，恢复旧版本失败（{exc}）{backup_hint}",
+                            code=PluginOperationCode.ROLLBACK_FAILED,
+                            plugin_id=normalized,
+                            version=current_meta.version if current_meta else "",
+                            previous_version=existing_meta.version,
+                            installed=target_dir.is_dir(),
+                            loaded=bool(runtime and runtime.registry.get(normalized)),
+                            load_error=load_error,
+                        )
+
                     return MarketActionResult(
                         ok=False,
-                        message=f"替换插件文件失败，已回滚至 v{existing_meta.version}: {exc}",
-                        code=PluginOperationCode.MARKET_ERROR,
+                        message=f"{failure}，已回滚至 v{existing_meta.version}",
+                        code=failure_code,
                         plugin_id=normalized,
                         version=existing_meta.version,
                         previous_version=existing_meta.version,
                         installed=True,
-                        loaded=bool(runtime and runtime.registry.get(normalized)),
+                        loaded=loaded_runtime is not None,
+                        load_error=load_error,
                         rolled_back=True,
                     )
-
-                if was_loaded and runtime is not None:
-                    reload_res = await runtime.load_for_upgrade(normalized, handler=handler)
-                    if not reload_res.ok:
-                        # 自动回滚到旧版本并恢复运行
-                        rollback_err = ""
-                        try:
-                            await asyncio.to_thread(_remove_tree_quietly, target_dir)
-                            await asyncio.to_thread(os.replace, backup_dir, target_dir)
-                            restore_res = await runtime.load_for_upgrade(normalized, handler=handler)
-                            if not restore_res.ok:
-                                rollback_err = restore_res.message
-                        except Exception as rb_exc:
-                            rollback_err = str(rb_exc)
-
-                        if rollback_err:
-                            return MarketActionResult(
-                                ok=False,
-                                message=(
-                                    f"新版本 v{entry.version} 加载失败（{reload_res.message}），"
-                                    f"且回滚恢复旧版本失败：{rollback_err}"
-                                ),
-                                code=PluginOperationCode.ROLLBACK_FAILED,
-                                plugin_id=normalized,
-                                version=existing_meta.version,
-                                previous_version=existing_meta.version,
-                                installed=target_dir.is_dir(),
-                                loaded=bool(runtime.registry.get(normalized)),
-                                load_error=reload_res.message,
-                                rolled_back=False,
-                            )
-
-                        return MarketActionResult(
-                            ok=False,
-                            message=(
-                                f"新版本 v{entry.version} 加载失败（{reload_res.message}），"
-                                f"已自动回滚至 v{existing_meta.version}"
-                            ),
-                            code=reload_res.code,
-                            plugin_id=normalized,
-                            version=existing_meta.version,
-                            previous_version=existing_meta.version,
-                            installed=True,
-                            loaded=True,
-                            load_error=reload_res.message,
-                            rolled_back=True,
-                        )
 
                 await asyncio.to_thread(_remove_tree_quietly, backup_dir)
                 return MarketActionResult(
@@ -1367,7 +1420,7 @@ class PluginMarketService:
                     version=entry.version,
                     previous_version=existing_meta.version,
                     installed=True,
-                    loaded=was_loaded,
+                    loaded=loaded_runtime is not None,
                 )
             finally:
                 if staging_parent is not None:
@@ -1380,25 +1433,33 @@ class PluginMarketService:
         handler: Any = None,
     ) -> dict[str, Any]:
         """批量升级所有有可用更新的云端插件。"""
-        catalog = await self.fetch_catalog(force_refresh=True, runtime=runtime)
-        updatable = [item for item in catalog["plugins"] if item.get("update_available")]
+        catalog = await self._fetch_raw_sources(force_refresh=True)
+        installed = await asyncio.to_thread(self.list_installed)
+        checked = updatable = 0
         results: list[dict[str, Any]] = []
-        for item in updatable:
-            res = await self.update(
-                item["id"],
-                source_id=item.get("source_id"),
-                runtime=runtime,
-                handler=handler,
-            )
+        for name, item in installed.items():
+            if item["origin"] != "market":
+                continue
+            entry = catalog["entries"].get((item["source_id"], name))
+            if entry is not None and item["version"]:
+                checked += 1
+                if compare_versions(entry.version, item["version"]) <= 0:
+                    continue
+                updatable += 1
+            res = await self._update_installed(name, runtime=runtime, handler=handler, catalog=catalog)
+            if res.ok and res.version == res.previous_version:
+                continue
             results.append(res.to_dict())
         updated_count = sum(1 for r in results if r.get("ok"))
         failed_count = len(results) - updated_count
         return {
-            "ok": failed_count == 0,
-            "checked": len(updatable),
+            "ok": failed_count == 0 and not catalog["source_errors"],
+            "checked": checked,
+            "updatable": updatable,
             "updated": updated_count,
             "failed": failed_count,
             "results": results,
+            "source_errors": catalog["source_errors"],
         }
 
     async def remove(
@@ -1431,19 +1492,18 @@ class PluginMarketService:
                     plugin_id=normalized,
                 )
 
-            if runtime is not None:
-                if runtime.registry.get(normalized) is not None:
-                    unload_res = await runtime.unload(normalized, handler=handler)
-                    if not unload_res.ok:
-                        return MarketActionResult(
-                            ok=False,
-                            message=f"卸载运行中的插件失败，取消删除: {unload_res.message}",
-                            code=unload_res.code,
-                            plugin_id=normalized,
-                            installed=True,
-                            loaded=True,
-                        )
-                await runtime.forget_plugin(normalized)
+            loaded_before = runtime is not None and runtime.registry.get(normalized) is not None
+            if loaded_before and runtime is not None:
+                unload_res = await runtime.unload_for_upgrade(normalized, handler=handler)
+                if not unload_res.ok:
+                    return MarketActionResult(
+                        ok=False,
+                        message=f"卸载运行中的插件失败，取消删除: {unload_res.message}",
+                        code=unload_res.code,
+                        plugin_id=normalized,
+                        installed=True,
+                        loaded=True,
+                    )
 
             try:
                 if target_dir.is_dir():
@@ -1451,21 +1511,85 @@ class PluginMarketService:
                 elif flat_file.is_file():
                     await asyncio.to_thread(flat_file.unlink)
             except Exception as exc:
+                still_exists = target_dir.is_dir() or flat_file.is_file()
+                restored_loaded = False
+                restore_error = ""
+                if loaded_before and runtime is not None and still_exists:
+                    try:
+                        restored = await runtime.load_for_upgrade(normalized, handler=handler)
+                        if restored.ok:
+                            restored_loaded = True
+                        else:
+                            restore_error = restored.message
+                    except Exception as restore_exc:
+                        restore_error = str(restore_exc)
+                msg = f"删除插件文件失败: {exc}"
+                if loaded_before:
+                    if restored_loaded:
+                        msg += "（已恢复旧实例运行）"
+                    elif restore_error:
+                        msg += f"（恢复运行失败: {restore_error}）"
+                    elif not still_exists:
+                        msg += "（插件文件已不完整，未能恢复运行）"
                 return MarketActionResult(
                     ok=False,
-                    message=f"删除插件文件失败: {exc}",
-                    code=PluginOperationCode.MARKET_ERROR,
+                    message=msg,
+                    code=(
+                        PluginOperationCode.ROLLBACK_FAILED
+                        if loaded_before and not restored_loaded
+                        else PluginOperationCode.MARKET_ERROR
+                    ),
                     plugin_id=normalized,
-                    installed=True,
-                    loaded=False,
+                    installed=still_exists,
+                    loaded=restored_loaded,
+                    load_error=restore_error,
+                    rolled_back=restored_loaded,
+                    details={"plugin_removed": False, "config_purged": False},
                 )
 
+            state_error = ""
+            if runtime is not None:
+                err = await runtime.forget_plugin(normalized)
+                if err:
+                    state_error = str(err)
+
             config_purged = False
+            config_purge_error = ""
             if purge_config:
                 cfg_dir = Path(self._project_root) / self._config_dir / normalized
                 if cfg_dir.is_dir():
-                    await asyncio.to_thread(_remove_tree_quietly, cfg_dir)
-                    config_purged = True
+                    try:
+                        await asyncio.to_thread(shutil.rmtree, cfg_dir)
+                        config_purged = not cfg_dir.exists()
+                        if not config_purged:
+                            config_purge_error = f"配置目录仍存在: {cfg_dir}"
+                    except Exception as exc:
+                        config_purge_error = str(exc)
+
+            details: dict[str, Any] = {
+                "plugin_removed": True,
+                "config_purged": config_purged,
+            }
+            if config_purge_error:
+                details["config_purge_error"] = config_purge_error
+            if state_error:
+                details["state_error"] = state_error
+
+            if state_error or config_purge_error:
+                problems: list[str] = []
+                if state_error:
+                    problems.append(f"清理运行状态失败: {state_error}")
+                if config_purge_error:
+                    problems.append(f"清理配置文件失败: {config_purge_error}")
+                return MarketActionResult(
+                    ok=False,
+                    message=f"已删除插件 {normalized}，但" + "；".join(problems),
+                    code=PluginOperationCode.MARKET_ERROR,
+                    plugin_id=normalized,
+                    installed=False,
+                    loaded=False,
+                    details=details,
+                )
 
             msg = f"已删除插件 {normalized}"
             if config_purged:
@@ -1478,7 +1602,7 @@ class PluginMarketService:
                 plugin_id=normalized,
                 installed=False,
                 loaded=False,
-                details={"config_purged": config_purged},
+                details=details,
             )
 
 

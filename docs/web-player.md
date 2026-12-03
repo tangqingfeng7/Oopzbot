@@ -230,8 +230,8 @@ nginx/ssl/key.pem    # 私钥
 | GET | `/admin/api/plugins/market` | 聚合多源云端插件目录（支持 `refresh=1`、`source`、`q`） |
 | GET / POST | `/admin/api/plugins/market/settings` | 读取或保存多仓库源、代理、GitHub 加速镜像与插件目录配置 |
 | POST | `/admin/api/plugins/market/install` | 从云端下载校验并安装插件（自动尝试启用） |
-| POST | `/admin/api/plugins/market/update-all` | 一键批量升级全部可更新的云端插件 |
-| POST | `/admin/api/plugins/{name}/update` | 热升级单个云端插件（失败自动回滚） |
+| POST | `/admin/api/plugins/market/update` | 传 `{"all":true}`，按各插件的安装来源批量升级 |
+| POST | `/admin/api/plugins/{name}/update` | 传 `{}` 从安装源热升级，传 `source_id` 指定仓库。仅安装更高版本，加载失败时回滚 |
 | POST | `/admin/api/plugins/{name}/remove` | 卸载并删除插件目录（`purge_config=true` 时同步清理配置） |
 | GET | `/admin/api/plugins/{name}/ui/{path}` | 托管已安装插件的动态后台前端 ESM 模块 |
 | POST | `/admin/api/plugins/{name}/load` | 动态启用插件 |
@@ -239,6 +239,8 @@ nginx/ssl/key.pem    # 私钥
 | POST | `/admin/api/plugins/{name}/reload-config` | 热重载插件配置 |
 | GET | `/admin/api/plugins/{name}/config` | 获取插件配置与动态生成的表单 Schema |
 | POST | `/admin/api/plugins/{name}/config` | 校验并原子写入插件配置（已加载插件会先按配置规范校验再热重载） |
+
+批量升级每次读取各启用仓库的索引一次。`checked` 是能在安装源中核对版本的插件数，`updatable` 是其中有更高版本的数量，`updated` 是实际完成升级的数量。`failed` 统计检查或升级失败的插件。部分仓库不可用时，其余插件继续处理。HTTP 200 的响应仍包含 `ok`、逐项处理结果 `results` 和仓库错误 `source_errors`，调用方可以据此展示部分成功的结果。
 
 ### 频道管理
 

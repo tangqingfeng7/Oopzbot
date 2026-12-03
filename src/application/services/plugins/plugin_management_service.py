@@ -206,14 +206,17 @@ class PluginManagementService:
             return
         if target.lower() in {"all", "全部"}:
             summary = await market.update_all(runtime=self._plugins, handler=self._runtime.plugin_host)
-            checked = summary.get("checked", 0)
-            if checked == 0:
-                await self._sender.send_message(f"{Msg.OK} 当前全部云端插件均为最新版本", channel=channel, area=area)
+            checked = summary["checked"]
+            if summary["ok"] and not summary["results"]:
+                text = f"已检查 {checked} 个云端插件，均已是最新版本" if checked else "当前没有已安装的云端插件"
+                await self._sender.send_message(f"{Msg.OK} {text}", channel=channel, area=area)
                 return
             lines = [
-                f"{Msg.OK if summary.get('ok') else Msg.WARN} 批量升级完成："
-                f"成功 {summary.get('updated', 0)}，失败 {summary.get('failed', 0)}"
+                f"{Msg.OK if summary['ok'] else Msg.WARN} 已检查 {checked} 个云端插件，"
+                f"可更新 {summary['updatable']}，已升级 {summary['updated']}，失败 {summary['failed']}"
             ]
+            for source in summary["source_errors"]:
+                lines.append(f"  {Msg.WARN} 仓库 {source['source_id']} 获取失败（{source['error']}）")
             for item in summary.get("results", []):
                 tag = Msg.OK if item.get("ok") else Msg.ERR
                 lines.append(f"  {tag} {item.get('message', '')}")

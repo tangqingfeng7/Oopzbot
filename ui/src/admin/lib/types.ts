@@ -111,19 +111,39 @@ export interface ConfigSectionPayload {
   [section: string]: Record<string, unknown> | undefined;
 }
 
+export interface WebListenStatus {
+  running?: boolean;
+  active_host?: string;
+  active_port?: number;
+  saved_host?: string;
+  saved_port?: number;
+  restart_required?: boolean;
+  restart_fields?: string[];
+}
+
 export interface AdminConfigResponse {
   ok?: boolean;
   config?: ConfigSectionPayload;
   schema?: ConfigSchemaMap;
+  restart_required?: boolean;
+  restart_fields?: string[];
   runtime?: {
     music_area?: MusicAreaInfo;
     playing_state?: PlayingStateSnapshot | null;
+    web_listen?: WebListenStatus | null;
   };
 }
 
 export interface ConfigSaveResponse extends ApiMessageResponse {
   sync_warning?: string;
+  restart_required?: boolean;
+  restart_fields?: string[];
   config?: ConfigSectionPayload;
+  runtime?: {
+    music_area?: MusicAreaInfo;
+    playing_state?: PlayingStateSnapshot | null;
+    web_listen?: WebListenStatus | null;
+  };
 }
 
 export interface OopzLoginResponse extends ApiMessageResponse {
@@ -690,6 +710,7 @@ export interface MarketPluginItem {
   missing_dependencies?: string[];
   installed: boolean;
   install_origin?: "market" | "local" | "";
+  installed_source_id?: string;
   installed_version?: string;
   loaded?: boolean;
   update_available?: boolean;
@@ -708,6 +729,10 @@ export interface MarketCatalogResponse {
 export interface MarketSettings {
   plugins_dir: string;
   resolved_plugins_dir?: string;
+  active_plugins_dir?: string;
+  saved_plugins_dir?: string;
+  plugins_dir_restart_required?: boolean;
+  restart_required?: boolean;
   proxy: string;
   effective_proxy?: string;
   github_mirror: string;
@@ -720,6 +745,8 @@ export interface MarketSettings {
 
 export interface MarketSettingsResponse {
   ok?: boolean;
+  message?: string;
+  restart_required?: boolean;
   settings?: MarketSettings;
 }
 
@@ -736,11 +763,13 @@ export interface MarketActionResponse extends ApiMessageResponse {
 }
 
 export interface MarketUpdateAllResponse {
-  ok?: boolean;
-  checked?: number;
-  updated?: number;
-  failed?: number;
-  results?: MarketActionResponse[];
+  ok: boolean;
+  checked: number;
+  updatable: number;
+  updated: number;
+  failed: number;
+  results: MarketActionResponse[];
+  source_errors: MarketSourceError[];
 }
 
 export interface SchemaFieldDef {

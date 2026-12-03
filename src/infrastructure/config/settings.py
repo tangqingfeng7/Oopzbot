@@ -4,7 +4,7 @@ import ast
 import copy
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -773,17 +773,40 @@ def persist_area_configs(area_configs: Mapping[str, Any], path: str | None = Non
 def persist_plugin_market_config(
     plugin_market: Mapping[str, Any],
     path: str | None = None,
-) -> None:
-    """将云端插件仓库配置原子写入 config/settings.yaml，并同步内存 PLUGIN_MARKET_CONFIG。"""
+    *,
+    locked_fields: Mapping[str, str] | set[str] | tuple[str, ...] | None = None,
+    validator: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """按磁盘配置合并并写入云端插件仓库配置，保留环境变量锁定字段的原值与运行态覆盖。"""
     target = path or SETTINGS_PATH
-    normalized = copy.deepcopy(dict(plugin_market))
+    locked_names = (
+        set(locked_fields.keys())
+        if isinstance(locked_fields, Mapping)
+        else set(locked_fields or ())
+    )
     with config_file_write_lock():
         Path(target).parent.mkdir(parents=True, exist_ok=True)
         doc, _ = _read_disk_document_for_update(target)
-        doc["plugin_market"] = normalized
+        base = copy.deepcopy(DEFAULT_SETTINGS["plugin_market"])
+        existing_section = doc.get("plugin_market")
+        if isinstance(existing_section, Mapping):
+            base.update(copy.deepcopy(dict(existing_section)))
+        for key, value in plugin_market.items():
+            if key in locked_names:
+                continue
+            base[key] = copy.deepcopy(value)
+        disk_normalized = validator(base) if validator is not None else base
+        doc["plugin_market"] = copy.deepcopy(disk_normalized)
         replace_text_files_atomically(((target, _format_settings_yaml(doc)),))
+        preserved_locked = {
+            key: copy.deepcopy(PLUGIN_MARKET_CONFIG[key])
+            for key in locked_names
+            if key in PLUGIN_MARKET_CONFIG
+        }
         PLUGIN_MARKET_CONFIG.clear()
-        PLUGIN_MARKET_CONFIG.update(normalized)
+        PLUGIN_MARKET_CONFIG.update(copy.deepcopy(disk_normalized))
+        PLUGIN_MARKET_CONFIG.update(preserved_locked)
+        return copy.deepcopy(disk_normalized)
 
 
 def read_private_key_pem(

@@ -84,7 +84,11 @@ export function pageKeyFromPath(pathname: string, nav: NavItem[]): string {
   return "dashboard";
 }
 
-export async function apiReq<T = Record<string, unknown>>(url: string, options?: RequestInit): Promise<T> {
+export async function apiReq<T = Record<string, unknown>>(
+  url: string,
+  options?: RequestInit,
+  acceptPartial?: (data: T) => boolean,
+): Promise<T> {
   const response = await fetch(adminUrl(url), {
     credentials: "include",
     cache: "no-store",
@@ -95,7 +99,7 @@ export async function apiReq<T = Record<string, unknown>>(url: string, options?:
     ...(options || {}),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok || data.ok === false) {
+  if (!response.ok || (data.ok === false && !acceptPartial?.(data))) {
     const detail = Array.isArray(data.errors) && data.errors.length > 0
       ? data.errors.join(" | ")
       : "";

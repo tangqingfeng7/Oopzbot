@@ -234,9 +234,11 @@ export function PluginsPage() {
   const [sourceErrors, setSourceErrors] = useState<MarketSourceError[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
+  const [sourceCatalog, setSourceCatalog] = useState<{ id: string; plugins: MarketPluginItem[] } | null>(null);
   const [marketFilter, setMarketFilter] = useState<MarketFilter>("all");
   const [busyIds, setBusyIds] = useState<Record<string, string>>({});
   const [updatingAll, setUpdatingAll] = useState(false);
+  const [batchResult, setBatchResult] = useState<MarketUpdateAllResponse | null>(null);
 
   // 配置编辑抽屉
   const [editName, setEditName] = useState<string | null>(null);
@@ -304,6 +306,25 @@ export function PluginsPage() {
     loadMarket(false);
   }, [loadInstalled, loadMarket]);
 
+  useEffect(() => {
+    if (!sourceFilter || tab !== "market") return;
+    const controller = new AbortController();
+    setSourceCatalog(null);
+    apiReq<MarketCatalogResponse>(
+      `/admin/api/plugins/market?source=${encodeURIComponent(sourceFilter)}`,
+      { signal: controller.signal },
+    ).then((data) => {
+      if (controller.signal.aborted) return;
+      setSourceCatalog({ id: sourceFilter, plugins: data.plugins || [] });
+      setSourceErrors(data.source_errors || []);
+    }).catch((e: unknown) => {
+      if (controller.signal.aborted) return;
+      setSourceCatalog({ id: sourceFilter, plugins: [] });
+      toast(errorMessage(e, "获取仓库目录失败"), "error");
+    });
+    return () => controller.abort();
+  }, [sourceFilter, tab, marketPlugins, toast]);
+
   const marketById = useMemo(() => {
     const map = new Map<string, MarketPluginItem>();
     for (const item of marketPlugins) {
@@ -325,8 +346,8 @@ export function PluginsPage() {
 
   const filteredMarket = useMemo(() => {
     const kw = searchQuery.trim().toLowerCase();
-    return marketPlugins.filter((item) => {
-      if (sourceFilter && item.source_id !== sourceFilter) return false;
+    const plugins = sourceFilter ? sourceCatalog?.plugins || [] : marketPlugins;
+    return plugins.filter((item) => {
       if (marketFilter === "updatable" && !item.update_available) return false;
       if (marketFilter === "uninstalled" && item.installed) return false;
       if (!kw) return true;
@@ -342,7 +363,7 @@ export function PluginsPage() {
         .toLowerCase();
       return haystack.includes(kw);
     });
-  }, [marketPlugins, searchQuery, sourceFilter, marketFilter]);
+  }, [marketPlugins, sourceCatalog, searchQuery, sourceFilter, marketFilter]);
 
   const loadOne = async (name: string) => {
     setPluginBusy(name, "启用中");
@@ -410,14 +431,14 @@ export function PluginsPage() {
     }
   };
 
-  const updateOne = async (pluginId: string, sourceId?: string) => {
+  const updateOne = async (pluginId: string) => {
     setPluginBusy(pluginId, "升级中");
     try {
       const res = await apiReq<MarketActionResponse>(
         `/admin/api/plugins/${encodeURIComponent(pluginId)}/update`,
         {
           method: "POST",
-          body: JSON.stringify({ source_id: sourceId || "" }),
+          body: JSON.stringify({}),
         },
       );
       toast(res.message || `已升级：${pluginId}`, "success");
@@ -439,17 +460,17 @@ export function PluginsPage() {
     );
     if (!ok) return;
     setUpdatingAll(true);
+    setBatchResult(null);
     try {
-      const res = await apiReq<MarketUpdateAllResponse>("/admin/api/plugins/market/update", {
-        method: "POST",
-        body: JSON.stringify({ all: true }),
-      });
-      const updated = res.updated ?? 0;
-      const failed = res.failed ?? 0;
-      toast(
-        failed > 0 ? `升级完成：成功 ${updated}，失败 ${failed}` : `全部 ${updated} 个插件已升级`,
-        failed > 0 ? "warning" : "success",
+      const res = await apiReq<MarketUpdateAllResponse>(
+        "/admin/api/plugins/market/update",
+        { method: "POST", body: JSON.stringify({ all: true }) },
+        (data) => Array.isArray(data.results) && Array.isArray(data.source_errors),
       );
+      setBatchResult(res);
+      if (res.ok) {
+        toast(res.updated ? `已升级 ${res.updated} 个插件` : `已检查 ${res.checked} 个插件，没有可用更新`, "success");
+      }
       await Promise.all([loadInstalled(), loadMarket(true), refreshPluginNav()]);
     } catch (e: unknown) {
       toast(errorMessage(e, "批量升级失败"), "error");
@@ -542,20 +563,21 @@ export function PluginsPage() {
     if (!marketSettings) return;
     setSettingsSaving(true);
     try {
+      const locked = marketSettings.env_locked || {};
+      const payload: Record<string, unknown> = {
+        cache_ttl_seconds: Number(marketSettings.cache_ttl_seconds) || 0,
+        sources: marketSettings.sources,
+      };
+      if (!locked.plugins_dir) payload.plugins_dir = marketSettings.plugins_dir;
+      if (!locked.proxy) payload.proxy = marketSettings.proxy;
+      if (!locked.github_mirror) payload.github_mirror = marketSettings.github_mirror;
+
       const res = await apiReq<MarketSettingsResponse>("/admin/api/plugins/market/settings", {
         method: "POST",
-        body: JSON.stringify({
-          settings: {
-            plugins_dir: marketSettings.plugins_dir,
-            proxy: marketSettings.proxy,
-            github_mirror: marketSettings.github_mirror,
-            cache_ttl_seconds: Number(marketSettings.cache_ttl_seconds) || 0,
-            sources: marketSettings.sources,
-          },
-        }),
+        body: JSON.stringify({ settings: payload }),
       });
       if (res.settings) setMarketSettings(res.settings);
-      toast("插件市场配置已保存", "success");
+      toast(res.message || "插件市场配置已保存", res.restart_required ? "warning" : "success");
       setSettingsOpen(false);
       await Promise.all([loadInstalled(), loadMarket(true)]);
     } catch (e: unknown) {
@@ -628,6 +650,21 @@ export function PluginsPage() {
           <EdButton size="sm" variant="ghost" onClick={refreshAll}>刷新</EdButton>
         </div>
       </div>
+
+      {batchResult && !batchResult.ok && (
+        <section className="ed-cell" role="status">
+          <strong>上次批量升级</strong>
+          <p>已检查 {batchResult.checked} 个插件，可更新 {batchResult.updatable}，已升级 {batchResult.updated}，失败 {batchResult.failed}</p>
+          <ul>
+            {batchResult.source_errors.map((source) => (
+              <li key={source.source_id}>仓库 {source.source_id} 获取失败（{source.error}）</li>
+            ))}
+            {batchResult.results.filter((item) => !item.ok).map((item) => (
+              <li key={`plugin-${item.plugin_id}`}>{item.plugin_id} · {item.message}</li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <div className="ed-grid ed-grid--3">
         <div className="ed-cell">
@@ -757,7 +794,7 @@ export function PluginsPage() {
                                     size="sm"
                                     variant="primary"
                                     disabled={!!busyLabel}
-                                    onClick={() => updateOne(p.name, marketItem.source_id)}
+                                    onClick={() => updateOne(p.name)}
                                   >
                                     {busyLabel === "升级中" ? "升级中" : "升级"}
                                   </EdButton>
@@ -867,7 +904,7 @@ export function PluginsPage() {
                                   size="sm"
                                   variant="ghost"
                                   disabled={!!busyLabel}
-                                  onClick={() => updateOne(name, marketItem.source_id)}
+                                  onClick={() => updateOne(name)}
                                 >
                                   升级
                                 </EdButton>
@@ -953,7 +990,7 @@ export function PluginsPage() {
                 }}
               >
                 <div style={{ fontSize: 12.5, color: "var(--ink)" }}>
-                  <strong>部分仓库源拉取失败：</strong>
+                  <strong>仓库源拉取失败　</strong>
                   {sourceErrors.map((e) => `${e.source_name || e.source_id} (${e.error})`).join(" · ")}
                 </div>
                 <EdButton size="sm" variant="ghost" onClick={openSettings}>
@@ -963,12 +1000,12 @@ export function PluginsPage() {
             )}
           </section>
 
-          {marketLoading && !marketLoadedOnce ? (
+          {(marketLoading && !marketLoadedOnce) || (sourceFilter && sourceCatalog?.id !== sourceFilter) ? (
             <MarketGridSkeleton />
           ) : filteredMarket.length === 0 ? (
             <section className="ed-cell">
               <div className="ed-empty">
-                {marketPlugins.length === 0
+                {!sourceFilter && marketPlugins.length === 0
                   ? "当前未能从云端仓库获取到插件列表，请检查仓库源地址或配置代理/加速镜像"
                   : "没有符合筛选条件的插件"}
               </div>
@@ -978,6 +1015,8 @@ export function PluginsPage() {
               {filteredMarket.map((item) => {
                 const busyLabel = busyIds[item.id];
                 const isLocalConflict = item.installed && item.install_origin === "local";
+                const fromOtherSource = item.install_origin === "market" && item.installed_source_id !== item.source_id;
+                const canManage = item.installed && !fromOtherSource;
                 return (
                   <article
                     key={`${item.source_id}:${item.id}`}
@@ -1005,7 +1044,7 @@ export function PluginsPage() {
                           {item.update_available && <span className="ed-tag ed-tag--gold">可更新</span>}
                           {item.installed && !item.update_available && (
                             <span className={`ed-tag ${isLocalConflict ? "ed-tag--muted" : "ed-tag--ok"}`}>
-                              {isLocalConflict ? "本地同名" : item.loaded ? "运行中" : "已安装"}
+                              {fromOtherSource ? `安装源 ${item.installed_source_id}` : isLocalConflict ? "本地同名" : item.loaded ? "运行中" : "已安装"}
                             </span>
                           )}
                         </div>
@@ -1053,22 +1092,22 @@ export function PluginsPage() {
                             size="sm"
                             variant="primary"
                             disabled={!item.compatible || !!busyLabel}
-                            onClick={() => updateOne(item.id, item.source_id)}
+                            onClick={() => updateOne(item.id)}
                           >
                             {busyLabel || `升级到 v${item.version}`}
                           </EdButton>
                         )}
-                        {item.installed && (
+                        {canManage && (
                           <EdButton size="sm" variant="default" disabled={!!busyLabel} onClick={() => openEditor(item.id)}>
                             配置
                           </EdButton>
                         )}
-                        {item.installed && !item.loaded && (
+                        {canManage && !item.loaded && (
                           <EdButton size="sm" variant="ghost" disabled={!!busyLabel} onClick={() => loadOne(item.id)}>
                             启用
                           </EdButton>
                         )}
-                        {item.installed && !isLocalConflict && (
+                        {canManage && !isLocalConflict && (
                           <EdButton
                             size="sm"
                             variant="danger"
@@ -1205,9 +1244,19 @@ export function PluginsPage() {
                   onChange={(e) => setMarketSettings({ ...marketSettings, plugins_dir: e.target.value })}
                   placeholder="data/plugins"
                 />
-                {marketSettings.resolved_plugins_dir && (
-                  <div style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 4 }}>
-                    实际路径：{marketSettings.resolved_plugins_dir}
+                {(marketSettings.active_plugins_dir || marketSettings.resolved_plugins_dir) && (
+                  <div style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 4, display: "grid", gap: 2 }}>
+                    <div>当前生效路径：{marketSettings.active_plugins_dir || marketSettings.resolved_plugins_dir}</div>
+                    {marketSettings.saved_plugins_dir && (
+                      <div
+                        style={{
+                          color: marketSettings.plugins_dir_restart_required ? "var(--gold)" : "var(--ink-faint)",
+                        }}
+                      >
+                        已保存路径：{marketSettings.saved_plugins_dir}
+                        {marketSettings.plugins_dir_restart_required ? "（重启后生效）" : ""}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

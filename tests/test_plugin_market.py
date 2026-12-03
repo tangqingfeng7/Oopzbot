@@ -6,6 +6,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -28,6 +29,7 @@ from infrastructure.runtime.plugin_runtime.market import (  # noqa: E402
     PluginMarketService,
     check_plugin_compatibility,
     check_python_dependencies,
+    read_install_meta,
     rewrite_github_url,
     validate_market_settings,
 )
@@ -130,6 +132,15 @@ class _MemoryFetcher:
         self.bytes_map = dict(bytes_map)
         self.json_calls: list[str] = []
         self.bytes_calls: list[str] = []
+
+    def publish(self, url: str, releases: dict[str, str], *, note: str = "") -> None:
+        entries = []
+        for name, version in releases.items():
+            package, sha = _make_plugin_zip(name, version, extra_files={f"{name}/release.txt": note})
+            download = f"{url.rsplit('/', 1)[0]}/{name}-{version}.zip"
+            self.bytes_map[download] = package
+            entries.append({"id": name, "version": version, "download_url": download, "sha256": sha})
+        self.json_map[url] = {"plugins": entries}
 
     async def fetch_json(self, url: str):
         self.json_calls.append(url)
@@ -464,6 +475,83 @@ class PluginMarketCoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(rm_purge.ok)
         self.assertFalse(cfg_file.exists())
 
+    def _market_with_sources(self, sources: dict[str, str]) -> tuple[PluginMarketService, PluginRuntime, _MemoryFetcher]:
+        self._configure_sources([{"id": name, "url": url} for name, url in sources.items()], cache_ttl=0)
+        fetcher = _MemoryFetcher({}, {})
+        market = PluginMarketService(plugins_dir=self.plugins_dir, project_root=str(self.root), http_fetcher=fetcher)
+        runtime = PluginRuntime(plugins_dir=str(self.plugins_dir), state_path=self.state_path, market=market)
+        self.addAsyncCleanup(runtime.stop)
+        return market, runtime, fetcher
+
+    async def _prepare_upgrade(self, *names: str) -> tuple[PluginMarketService, PluginRuntime]:
+        url = "https://registry.example.test/registry.json"
+        market, runtime, fetcher = self._market_with_sources({"official": url})
+        fetcher.publish(url, dict.fromkeys(names, "1.0.0"))
+        for name in names:
+            installed = await market.install(name, runtime=runtime, handler=SimpleNamespace())
+            self.assertTrue(installed.loaded, installed.message)
+        fetcher.publish(url, dict.fromkeys(names, "2.0.0"))
+        return market, runtime
+
+    async def test_catalog_and_bulk_upgrade_follow_installed_source(self) -> None:
+        first, origin = "https://a.test/index.json", "https://b.test/index.json"
+        market, runtime, fetcher = self._market_with_sources({"a": first, "b": origin})
+        fetcher.publish(first, {"demo_up": "9.0.0"})
+        fetcher.publish(origin, {"demo_up": "1.0.0"})
+        self.assertTrue((await market.install("demo_up", source_id="b", runtime=runtime)).ok)
+        for sources in ((first, origin), (origin, first)):
+            self._configure_sources([{"id": "a" if url == first else "b", "url": url} for url in sources])
+            item, = (await market.fetch_catalog(force_refresh=True))["plugins"]
+            self.assertEqual((item["source_id"], item["update_available"]), ("b", False))
+        other, = (await market.fetch_catalog(source_id="a"))["plugins"]
+        self.assertFalse(other["update_available"])
+        self.assertEqual((other["source_id"], other["installed_source_id"], other["version"]), ("a", "b", "9.0.0"))
+
+        result = await market.update_all(runtime=runtime)
+        self.assertEqual((result["checked"], result["updatable"], result["updated"]), (1, 0, 0))
+        self._configure_sources([{"id": "a", "url": first}, {"id": "b", "url": origin}], cache_ttl=0)
+        fetcher.publish(origin, {"demo_up": "1.1.0"})
+        fetcher.json_calls.clear()
+        fetcher.bytes_calls.clear()
+        result = await market.update_all(runtime=runtime)
+        self.assertEqual((result["ok"], result["updatable"], result["updated"]), (True, 1, 1))
+        self.assertCountEqual(fetcher.json_calls, [first, origin])
+        self.assertEqual(fetcher.bytes_calls, ["https://b.test/demo_up-1.1.0.zip"])
+        meta = read_install_meta(self.plugins_dir / "demo_up")
+        assert meta is not None
+        self.assertEqual((meta.source_id, meta.version), ("b", "1.1.0"))
+
+    async def test_busy_plugin_directory_restores_instance_and_continues_batch(self) -> None:
+        market, runtime = await self._prepare_upgrade("busy_plugin", "other_plugin")
+        target = self.plugins_dir / "busy_plugin"
+        replace = os.replace
+
+        def fail_backup(src, dst):
+            if src == target:
+                raise PermissionError("旧目录被占用")
+            return replace(src, dst)
+
+        with patch("os.replace", fail_backup):
+            summary = await market.update_all(runtime=runtime, handler=SimpleNamespace())
+
+        self.assertEqual((summary["failed"], summary["updated"]), (1, 1))
+        failed = next(r for r in summary["results"] if r["plugin_id"] == "busy_plugin")
+        self.assertTrue(failed["rolled_back"] and failed["installed"] and failed["loaded"])
+        self.assertIn("旧目录被占用", failed["message"])
+        self.assertEqual(self._installed_version(target), "1.0.0")
+        busy, other = runtime.registry.get("busy_plugin"), runtime.registry.get("other_plugin")
+        assert busy is not None and other is not None
+        self.assertEqual(busy.metadata.version, "1.0.0")
+        self.assertEqual(other.metadata.version, "2.0.0")
+        self.assertCountEqual(runtime.desired_plugin_names(), ["busy_plugin", "other_plugin"])
+        self.assertFalse(list(self.plugins_dir.glob(".staging_*")))
+
+    @staticmethod
+    def _installed_version(target: Path) -> str:
+        meta = read_install_meta(target)
+        assert meta is not None, f"缺少安装记录 {target}"
+        return meta.version
+
     async def test_admin_ui_asset_hosting_and_custom_admin_path_rewrite(self) -> None:
         from fastapi import APIRouter
         from fastapi.testclient import TestClient
@@ -557,6 +645,144 @@ class PluginMarketCoreTest(unittest.IsolatedAsyncioTestCase):
         # 验证 keyword_reply 的动态前端产物已一并解出且可安全解析
         self.assertIsNotNone(market.resolve_admin_ui_asset("keyword_reply", "index.mjs"))
         self.assertIsNotNone(get_plugin_config_schema("keyword_reply", registry=runtime.registry, plugins_dir=self.plugins_dir))
+
+    async def test_remove_failure_preserves_state_and_distinguishes_config_purge(self) -> None:
+        import shutil as shutil_mod
+
+        market, runtime = await self._prepare_upgrade("demo_rm")
+        self.assertIsNotNone(runtime.registry.get("demo_rm"))
+
+        # 1. 已启用插件删除失败：保留状态并恢复运行实例
+        with patch.object(shutil_mod, "rmtree", side_effect=PermissionError("locked")):
+            res = await market.remove("demo_rm", runtime=runtime)
+        self.assertFalse(res.ok)
+        self.assertTrue(res.installed)
+        self.assertTrue(res.loaded)
+        self.assertTrue(res.rolled_back)
+        self.assertIsNotNone(runtime.registry.get("demo_rm"))
+        self.assertIn("demo_rm", runtime.desired_plugin_names())
+
+        # 2. 手动停用后删除失败：重启 load_all 不能重新自动启用它
+        unload_res = await runtime.unload("demo_rm")
+        self.assertTrue(unload_res.ok)
+        with patch.object(shutil_mod, "rmtree", side_effect=PermissionError("locked")):
+            res_disabled = await market.remove("demo_rm", runtime=runtime)
+        self.assertFalse(res_disabled.ok)
+        self.assertTrue(res_disabled.installed)
+        self.assertFalse(res_disabled.loaded)
+        restarted = PluginRuntime(plugins_dir=str(self.plugins_dir), state_path=self.state_path)
+        self.addAsyncCleanup(restarted.stop)
+        loaded_after_restart = await restarted.load_all()
+        self.assertNotIn("demo_rm", loaded_after_restart)
+        self.assertNotIn("demo_rm", restarted.desired_plugin_names())
+
+        # 3. 插件文件删除成功，但清理配置目录失败：明确区分两个结果
+        cfg_dir = self.root / "config" / "plugins" / "demo_rm"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text('{"k": 1}\n', encoding="utf-8")
+        real_rmtree = shutil_mod.rmtree
+
+        def fail_on_config(path, *args, **kwargs):
+            if Path(path) == cfg_dir:
+                raise PermissionError("config locked")
+            return real_rmtree(path, *args, **kwargs)
+
+        with patch.object(shutil_mod, "rmtree", side_effect=fail_on_config):
+            res_partial = await market.remove("demo_rm", runtime=runtime, purge_config=True)
+        payload = res_partial.to_dict()
+        self.assertFalse(res_partial.ok)
+        self.assertFalse(res_partial.installed)
+        self.assertTrue(payload["plugin_removed"])
+        self.assertFalse(payload["config_purged"])
+        self.assertIn("config locked", payload["config_purge_error"])
+        self.assertFalse((self.plugins_dir / "demo_rm").exists())
+        self.assertTrue(cfg_dir.is_dir())
+
+        # 4. 正常删除后重装按全新安装自动加载
+        res_reinstall = await market.install("demo_rm", runtime=runtime)
+        self.assertTrue(res_reinstall.ok, res_reinstall.message)
+        self.assertTrue(res_reinstall.loaded)
+
+    async def test_update_settings_does_not_persist_env_locked_values_to_yaml(self) -> None:
+        import yaml
+
+        from application.runtime import apply_runtime_overrides
+
+        yaml_path = self.root / "settings.yaml"
+        yaml_path.write_text(
+            yaml.safe_dump(
+                {
+                    "plugin_market": {
+                        "plugins_dir": "disk/plugins",
+                        "proxy": "http://disk-proxy:8080",
+                        "github_mirror": "https://disk-mirror.test/",
+                        "cache_ttl_seconds": 300,
+                        "sources": [
+                            {
+                                "id": "official",
+                                "name": "官方源",
+                                "url": "https://example.test/registry.json",
+                                "enabled": True,
+                            }
+                        ],
+                    }
+                },
+                allow_unicode=True,
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        saved_locked = settings_store.get_env_locked_fields()
+        try:
+            settings_store.load_settings(path=str(yaml_path))
+            with patch.dict(
+                "os.environ",
+                {
+                    "BOT_PLUGINS_DIR": "runtime-dir",
+                    "BOT_PLUGIN_MARKET_PROXY": "http://env-proxy:7890",
+                },
+                clear=False,
+            ):
+                apply_runtime_overrides()
+                self.assertEqual(settings_store.PLUGIN_MARKET_CONFIG["plugins_dir"], "runtime-dir")
+                market = PluginMarketService(project_root=str(self.root), settings_path=str(yaml_path))
+
+                # 1. 仅修改缓存时间
+                updated = market.update_settings({"cache_ttl_seconds": 60})
+                self.assertEqual(updated["cache_ttl_seconds"], 60)
+                self.assertEqual(updated["plugins_dir"], "runtime-dir")
+                self.assertEqual(settings_store.PLUGIN_MARKET_CONFIG["plugins_dir"], "runtime-dir")
+
+                # 2. 提交含锁定字段的完整表单
+                full_form = {
+                    "plugins_dir": updated["plugins_dir"],
+                    "proxy": updated["proxy"],
+                    "github_mirror": updated["github_mirror"],
+                    "cache_ttl_seconds": 90,
+                    "sources": updated["sources"],
+                }
+                updated2 = market.update_settings(full_form)
+                self.assertEqual(updated2["cache_ttl_seconds"], 90)
+                self.assertEqual(settings_store.PLUGIN_MARKET_CONFIG["proxy"], "http://env-proxy:7890")
+
+                # 3. 修改锁定字段为不同值必须拒绝
+                with self.assertRaisesRegex(ValueError, "BOT_PLUGINS_DIR"):
+                    market.update_settings({"plugins_dir": "other-dir"})
+
+            # 移除环境变量后重新从磁盘加载：原目录、代理、镜像必须原样保留
+            disk_doc = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+            self.assertEqual(disk_doc["plugin_market"]["plugins_dir"], "disk/plugins")
+            self.assertEqual(disk_doc["plugin_market"]["proxy"], "http://disk-proxy:8080")
+            self.assertEqual(disk_doc["plugin_market"]["github_mirror"], "https://disk-mirror.test/")
+            self.assertEqual(disk_doc["plugin_market"]["cache_ttl_seconds"], 90)
+
+            settings_store.load_settings(path=str(yaml_path))
+            self.assertEqual(settings_store.PLUGIN_MARKET_CONFIG["plugins_dir"], "disk/plugins")
+            self.assertEqual(settings_store.PLUGIN_MARKET_CONFIG["proxy"], "http://disk-proxy:8080")
+            self.assertEqual(settings_store.PLUGIN_MARKET_CONFIG["cache_ttl_seconds"], 90)
+        finally:
+            settings_store.set_env_locked_fields(saved_locked)
 
 
 if __name__ == "__main__":

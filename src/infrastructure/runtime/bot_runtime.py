@@ -72,7 +72,10 @@ class PluginRuntime:
         state_path=None,
         market: PluginMarketService | None = None,
     ):
-        self._plugins_dir = plugins_dir
+        if plugins_dir is None and market is not None:
+            self._plugins_dir = market.plugins_dir
+        else:
+            self._plugins_dir = resolve_plugins_dir(plugins_dir)
         self._registry = PluginRegistry()
         self._state_path = os.fspath(state_path) if state_path else _DEFAULT_PLUGIN_STATE_PATH
         self._capabilities: dict[str, object] = {}
@@ -82,7 +85,7 @@ class PluginRuntime:
 
     @property
     def plugins_dir(self) -> str:
-        return resolve_plugins_dir(self._plugins_dir)
+        return self._plugins_dir
 
     @property
     def market(self) -> PluginMarketService:
