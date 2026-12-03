@@ -617,6 +617,7 @@ export interface LoadedPlugin {
 export interface PluginsListResponse {
   ok?: boolean;
   loaded?: LoadedPlugin[];
+  desired_plugins?: string[];
   available?: string[];
 }
 

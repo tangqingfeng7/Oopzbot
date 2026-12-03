@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from domain.plugins.base import PluginDescriptor, PluginHelpTopic
 from domain.plugins.plugin_operation import PluginOperationCode, PluginOperationResult
 from infrastructure.config.constants import PLUGINS_DIR_NAME
+from infrastructure.config.file_store import config_file_write_lock, replace_text_files_atomically
 from infrastructure.config.logger import get_logger
 from infrastructure.config.paths import DATA_DIR
 from infrastructure.oopz.sender_gateway import SenderGateway
@@ -89,8 +90,8 @@ class PluginRuntime:
         """按名称查询插件提供的可选运行时能力，插件未加载时返回 None。"""
         return self._capabilities.get(str(name or "").strip())
 
-    def list_help_topics(self) -> list[PluginHelpTopic]:
-        return self._registry.list_help_topics()
+    def list_help_topics(self, area: str = "") -> list[PluginHelpTopic]:
+        return self._registry.list_help_topics(area)
 
     async def notify_message_observed(
         self,
@@ -113,8 +114,8 @@ class PluginRuntime:
     def list_descriptors(self) -> list[PluginDescriptor]:
         return self._registry.list_descriptors()
 
-    def list_command_descriptors(self, public_only: bool = False) -> list[PluginDescriptor]:
-        return self._registry.list_command_descriptors(public_only=public_only)
+    def list_command_descriptors(self, public_only: bool = False, area: str = "") -> list[PluginDescriptor]:
+        return self._registry.list_command_descriptors(public_only=public_only, area=area)
 
     def has_public_mention_prefix(self, text: str, area: str = "") -> bool:
         return self._registry.has_public_mention_prefix(text, area)
@@ -167,7 +168,7 @@ class PluginRuntime:
         return list(self._desired)
 
     def _read_state_sync(self) -> tuple[list[str] | None, set[str]]:
-        """返回 (已启用插件, 曾成功加载过的插件)；状态文件缺失或损坏时启用列表为 None。"""
+        """返回 (已启用插件, 已加载或手动停用过的插件)；状态文件缺失或损坏时启用列表为 None。"""
         if not os.path.isfile(self._state_path):
             return None, set()
         try:
@@ -196,21 +197,20 @@ class PluginRuntime:
             self._desired = desired
         return self._desired
 
-    def _persist_enabled_plugins_sync(self) -> str | None:
+    def _persist_enabled_plugins_sync(self, *, enable: str = "", disable: str = "") -> str | None:
         try:
-            enabled = list(self._ensure_desired_sync())
-            # known 只记成功加载过的插件：从没加载成功的新插件下次仍按新插件处理。
-            known = self._read_state_sync()[1] | set(self.enabled_plugin_names())
-            directory = os.path.dirname(self._state_path)
-            if directory:
-                os.makedirs(directory, exist_ok=True)
-            with open(self._state_path, "w", encoding="utf-8") as file:
-                json.dump(
-                    {"enabled_plugins": enabled, "known_plugins": sorted(known)},
-                    file,
-                    ensure_ascii=False,
-                    indent=2,
-                )
+            with config_file_write_lock():
+                enabled = list(self._ensure_desired_sync())
+                known = self._read_state_sync()[1] | set(self.enabled_plugin_names())
+                if enable and enable not in enabled:
+                    enabled.append(enable)
+                if disable:
+                    known.add(disable)
+                    enabled = [name for name in enabled if name != disable]
+                payload = {"enabled_plugins": enabled, "known_plugins": sorted(known)}
+                os.makedirs(os.path.dirname(self._state_path) or ".", exist_ok=True)
+                replace_text_files_atomically([(self._state_path, json.dumps(payload, ensure_ascii=False, indent=2))])
+                self._desired = enabled
             return None
         except Exception as exc:
             return str(exc)
@@ -219,10 +219,7 @@ class PluginRuntime:
         result = await load_plugin(self._registry, plugin_name, self._plugins_dir, handler=handler)
         if not result.ok:
             return result
-        desired = await asyncio.to_thread(self._ensure_desired_sync)
-        if plugin_name not in desired:
-            desired.append(plugin_name)
-        error = await asyncio.to_thread(self._persist_enabled_plugins_sync)
+        error = await asyncio.to_thread(self._persist_enabled_plugins_sync, enable=plugin_name)
         if error:
             return PluginOperationResult.failure(
                 f"持久化失败: {error}",
@@ -233,12 +230,14 @@ class PluginRuntime:
 
     async def unload(self, plugin_name: str, handler=None) -> PluginOperationResult:
         result = await unload_plugin(self._registry, plugin_name, handler=handler)
-        if not result.ok:
+        if result.code == PluginOperationCode.NOT_LOADED:
+            desired = await asyncio.to_thread(self._ensure_desired_sync)
+            if plugin_name not in desired:
+                return result
+            result = PluginOperationResult.success(f"已取消插件 {plugin_name} 的下次启动", plugin_name)
+        elif not result.ok:
             return result
-        desired = await asyncio.to_thread(self._ensure_desired_sync)
-        if plugin_name in desired:
-            desired.remove(plugin_name)
-        error = await asyncio.to_thread(self._persist_enabled_plugins_sync)
+        error = await asyncio.to_thread(self._persist_enabled_plugins_sync, disable=plugin_name)
         if error:
             return PluginOperationResult.failure(
                 f"持久化失败: {error}",

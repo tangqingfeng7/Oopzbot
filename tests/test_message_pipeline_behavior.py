@@ -265,7 +265,12 @@ class MentionCommandRouterTest(unittest.IsolatedAsyncioTestCase):
 
 class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_plugin_in_area_receives_no_commands_or_observations(self) -> None:
-        from domain.plugins.base import BotModule, PluginCommandCapabilities, PluginMetadata
+        from domain.plugins.base import (
+            BotModule,
+            PluginCommandCapabilities,
+            PluginHelpTopic,
+            PluginMetadata,
+        )
         from infrastructure.config.area_config import get_area_registry
         from infrastructure.runtime.plugin_runtime.registry import PluginRegistry
 
@@ -273,6 +278,10 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
         handled: list[tuple[str, str]] = []
 
         class _DemoPlugin(BotModule):
+            @property
+            def help_topics(self):
+                return (PluginHelpTopic("demo", "演示", "演示插件", (), ("/demo",)),)
+
             @property
             def metadata(self) -> PluginMetadata:
                 return PluginMetadata(name="demo_plug", description="demo")
@@ -309,6 +318,10 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
         plugins = PluginRegistry()
         await plugins.register(_DemoPlugin())
 
+        self.assertEqual(plugins.list_help_topics("area-blocked"), [])
+        self.assertEqual([item.key for item in plugins.list_help_topics("area-allowed")], ["demo"])
+        self.assertEqual(plugins.list_command_descriptors(area="area-blocked"), [])
+        self.assertEqual([item.name for item in plugins.list_command_descriptors(area="area-allowed")], ["demo_plug"])
         self.assertFalse(plugins.has_public_slash_command("/demo", "area-blocked"))
         self.assertFalse(plugins.has_public_mention_prefix("演示 1", "area-blocked"))
         self.assertTrue(plugins.has_public_slash_command("/demo", "area-allowed"))

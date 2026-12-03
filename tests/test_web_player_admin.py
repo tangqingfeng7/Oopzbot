@@ -51,6 +51,9 @@ class _FakePlugins:
     def list_descriptors(self):
         return list(self._descriptors)
 
+    def desired_plugin_names(self):
+        return ["alpha", "beta"]
+
     def enabled_plugin_names(self):
         return ["alpha"]
 
@@ -234,6 +237,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         data = response.json()
         self.assertTrue(data["ok"])
         self.assertEqual(data["enabled_plugins"], ["alpha"])
+        self.assertEqual(data["desired_plugins"], ["alpha", "beta"])
         self.assertEqual(data["plugins"][0]["name"], "alpha")
 
     def test_plugin_load_rejects_invalid_name(self) -> None:

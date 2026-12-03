@@ -48,6 +48,7 @@ def admin_plugins_list():
         "loaded_count": len(loaded),
         "available_count": len(available),
         "enabled_plugins": [item["name"] for item in loaded],
+        "desired_plugins": runtime.desired_plugin_names(),
     })
 
 

@@ -208,7 +208,7 @@ class MentionCommandRouter:
                 text,
                 channel,
                 area,
-                suggestions=self._services.interaction.help.suggest_commands(text),
+                suggestions=self._services.interaction.help.suggest_commands(text, area=area),
             )
             return False
 

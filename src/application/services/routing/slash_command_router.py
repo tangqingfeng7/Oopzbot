@@ -201,5 +201,5 @@ class SlashCommandRouter:
             command,
             channel,
             area,
-            suggestions=self._services.interaction.help.suggest_commands(command),
+            suggestions=self._services.interaction.help.suggest_commands(command, area=area),
         )

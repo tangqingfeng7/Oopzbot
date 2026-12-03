@@ -119,10 +119,12 @@ class PluginRegistry:
                 result.append(descriptor)
         return result
 
-    def list_command_descriptors(self, public_only: bool = False) -> list[PluginDescriptor]:
+    def list_command_descriptors(self, public_only: bool = False, area: str = "") -> list[PluginDescriptor]:
         """返回带命令声明的插件描述对象。"""
         result: list[PluginDescriptor] = []
         for descriptor in self.list_descriptors():
+            if not _plugin_enabled_in_area(descriptor.name, area):
+                continue
             if public_only and not descriptor.capabilities.is_public_command:
                 continue
             if not descriptor.capabilities.mention_prefixes and not descriptor.capabilities.slash_commands:
@@ -237,10 +239,10 @@ class PluginRegistry:
                 logger.exception("PluginRegistry: 模块 %s handle_slash 异常: %s", name, e)
         return False
 
-    def list_help_topics(self) -> list[PluginHelpTopic]:
-        """收集所有已注册插件声明的帮助主题。"""
+    def list_help_topics(self, area: str = "") -> list[PluginHelpTopic]:
+        """收集当前域可用插件声明的帮助主题。"""
         topics: list[PluginHelpTopic] = []
-        for name in self._order:
+        for name in self._active_names(area):
             module = self._modules.get(name)
             if not module:
                 continue

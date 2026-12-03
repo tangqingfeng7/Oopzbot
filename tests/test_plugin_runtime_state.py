@@ -118,6 +118,18 @@ class PluginRuntimeStateTest(unittest.IsolatedAsyncioTestCase):
 
         payload = json.loads(self.state_path.read_text(encoding="utf-8"))
         self.assertEqual(payload["known_plugins"], ["beta"])
+        with patch.object(runtime, "_persist_enabled_plugins_sync", return_value="文件只读"):
+            self.assertFalse((await runtime.unload("alpha")).ok)
+        self.assertIn("alpha", runtime.desired_plugin_names())
+
+        self.assertTrue((await runtime.unload("alpha")).ok)
+        self.assertEqual(runtime.desired_plugin_names(), ["beta"])
+        restarted = PluginRuntime(state_path=self.state_path)
+        with (
+            patch.object(restarted, "discover", return_value=["alpha", "beta"]),
+            patch("infrastructure.runtime.bot_runtime.load_plugin", side_effect=self._load_side_effect),
+        ):
+            self.assertEqual(await restarted.load_all(), ["beta"])
 
     async def test_load_and_unload_refresh_state_file(self) -> None:
         from infrastructure.runtime.bot_runtime import PluginRuntime

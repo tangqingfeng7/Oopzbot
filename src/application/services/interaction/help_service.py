@@ -21,17 +21,17 @@ class HelpService:
         self._sender = sender_of(runtime)
         self._plugins = plugins_of(runtime)
 
-    def _plugin_help_topics(self) -> list[PluginHelpTopic]:
+    def _plugin_help_topics(self, area: str) -> list[PluginHelpTopic]:
         lister = getattr(self._plugins, "list_help_topics", None)
         if not callable(lister):
             return []
-        raw = lister()
+        raw = lister(area=area)
         if not isinstance(raw, (list, tuple)):
             return []
         return [item for item in raw if isinstance(item, PluginHelpTopic)]
 
-    def _merged_catalog(self) -> tuple[dict[str, HelpTopic], frozenset[str], list[PluginHelpTopic]]:
-        plugin_topics = self._plugin_help_topics()
+    def _merged_catalog(self, area: str = "") -> tuple[dict[str, HelpTopic], frozenset[str], list[PluginHelpTopic]]:
+        plugin_topics = self._plugin_help_topics(area)
         topics, _order, admin_only = merge_help_topics(plugin_topics)
         return topics, admin_only, plugin_topics
 
@@ -43,9 +43,9 @@ class HelpService:
         topics, _, _ = self._merged_catalog()
         return suggest_help_topics(raw_topic, limit=limit, topics=topics)
 
-    def suggest_commands(self, raw_text: str, limit: int = 3) -> list[str]:
+    def suggest_commands(self, raw_text: str, limit: int = 3, *, area: str = "") -> list[str]:
         suggestions = suggest_command_usages(raw_text, limit=limit)
-        for item in self._plugins.list_command_descriptors():
+        for item in self._plugins.list_command_descriptors(area=area):
             if len(suggestions) >= limit:
                 break
             if item.capabilities.mention_prefixes:
@@ -113,8 +113,8 @@ class HelpService:
     async def show_help(self, channel: str, area: str, user: str = "", topic: str = "") -> None:
         """发送当前用户可见的帮助命令列表。"""
         is_admin = self._runtime.services.routing.access.is_admin(user, area)
-        plugin_caps = self._plugins.list_command_descriptors(public_only=not is_admin)
-        topics, admin_only_topics, plugin_topics = self._merged_catalog()
+        plugin_caps = self._plugins.list_command_descriptors(public_only=not is_admin, area=area)
+        topics, admin_only_topics, plugin_topics = self._merged_catalog(area)
 
         topic_key = resolve_help_topic(topic, topics=topics)
         if topic and not topic_key:

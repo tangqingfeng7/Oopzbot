@@ -161,6 +161,7 @@ function SchemaFields({
 export function PluginsPage() {
   const { setStatus, toast, confirm, refreshPluginNav } = useApp();
   const [loaded, setLoaded] = useState<LoadedPlugin[]>([]);
+  const [desired, setDesired] = useState<string[]>([]);
   const [available, setAvailable] = useState<string[]>([]);
 
   const [editName, setEditName] = useState<string | null>(null);
@@ -173,6 +174,7 @@ export function PluginsPage() {
       const data = await apiReq<PluginsListResponse>("/admin/api/plugins");
       setLoaded(data.loaded || []);
       setAvailable(data.available || []);
+      setDesired(data.desired_plugins || []);
       setStatus("已同步", "success");
     } catch (e: unknown) {
       setStatus("加载失败", "error");
@@ -194,12 +196,12 @@ export function PluginsPage() {
     }
   };
 
-  const unloadOne = async (name: string) => {
-    const ok = await confirm("卸载插件", `确认卸载插件「${name}」？`, { okText: "确认卸载" });
+  const unloadOne = async (name: string, action = "卸载") => {
+    const ok = await confirm(`${action}插件`, `确认${action}「${name}」？`, { okText: `确认${action}` });
     if (!ok) return;
     try {
       await apiReq(`/admin/api/plugins/${encodeURIComponent(name)}/unload`, { method: "POST", body: "{}" });
-      toast(`已卸载：${name}`, "warning");
+      toast(`已${action}：${name}`, "warning");
       await Promise.all([loadPlugins(), refreshPluginNav()]);
     } catch (e: unknown) {
       toast(errorMessage(e, "卸载插件失败"), "error");
@@ -261,6 +263,8 @@ export function PluginsPage() {
     }
   };
 
+  const unloaded = [...new Set([...available, ...desired.filter((name) => !loaded.some((p) => p.name === name))])];
+
   return (
     <div className="ed-chapter">
       <div className="ed-chapter-bar">
@@ -295,13 +299,14 @@ export function PluginsPage() {
                 <th style={{ width: "25%" }}>描述</th>
                 <th style={{ width: "8%" }}>版本</th>
                 <th style={{ width: "8%" }}>类型</th>
+                <th>下次启动</th>
                 <th style={{ width: "19%" }}>命令</th>
                 <th style={{ width: "24%" }}>操作</th>
               </tr>
             </thead>
             <tbody>
               {loaded.length === 0 ? (
-                <tr><td colSpan={6} className="ed-empty">暂无已加载插件</td></tr>
+                <tr><td colSpan={7} className="ed-empty">暂无已加载插件</td></tr>
               ) : (
                 loaded.map((p) => {
                   const cmds = [
@@ -318,6 +323,7 @@ export function PluginsPage() {
                           {p.builtin ? "内置" : "扩展"}
                         </span>
                       </td>
+                      <td>{desired.includes(p.name) ? "启用" : "停用"}</td>
                       <td>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                           {cmds.length ? cmds.map((c) => <span key={c} className="ed-tag">{c}</span>) : "—"}
@@ -339,25 +345,28 @@ export function PluginsPage() {
         </div>
       </section>
 
-      {available.length > 0 && (
+      {unloaded.length > 0 && (
         <section className="ed-cell ed-cell--flush">
           <div className="ed-cell-head">
-            <div className="ed-label"><span>可加载插件</span></div>
+            <div className="ed-label"><span>未加载插件</span></div>
           </div>
           <div className="ed-table-wrap">
             <table className="ed-table">
               <thead>
                 <tr>
                   <th>插件名称</th>
-                  <th style={{ width: 160 }}>操作</th>
+                  <th>下次启动</th>
+                  <th>操作</th>
                 </tr>
               </thead>
               <tbody>
-                {available.map((name) => (
+                {unloaded.map((name) => (
                   <tr key={name}>
                     <td style={{ fontFamily: "var(--font-mono)", color: "var(--ink)" }}>{name}</td>
+                    <td>{desired.includes(name) ? "启用" : "停用"}</td>
                     <td>
-                      <EdButton size="sm" variant="primary" onClick={() => loadOne(name)}>加载</EdButton>
+                      {available.includes(name) && <EdButton size="sm" variant="primary" onClick={() => loadOne(name)}>加载</EdButton>}
+                      {desired.includes(name) && <EdButton size="sm" variant="danger" onClick={() => unloadOne(name, "取消自启")}>取消自启</EdButton>}
                     </td>
                   </tr>
                 ))}

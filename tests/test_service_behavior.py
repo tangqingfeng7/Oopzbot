@@ -696,7 +696,7 @@ class HelpServiceTest(unittest.IsolatedAsyncioTestCase):
         service = HelpService(self.handler)
         await service.show_help("channel-1", "area-1", user="user-1")
 
-        self.plugins.list_command_descriptors.assert_called_once_with(public_only=True)
+        self.plugins.list_command_descriptors.assert_called_once_with(public_only=True, area="area-1")
         message = self.sender.send_message.call_args.args[0]
         self.assertIn("普通用户", message)
         self.assertIn("demo", message)
@@ -712,7 +712,7 @@ class HelpServiceTest(unittest.IsolatedAsyncioTestCase):
         service = HelpService(self.handler)
         await service.show_help("channel-1", "area-1", user="admin-1")
 
-        self.plugins.list_command_descriptors.assert_called_once_with(public_only=False)
+        self.plugins.list_command_descriptors.assert_called_once_with(public_only=False, area="area-1")
         message = self.sender.send_message.call_args.args[0]
         self.assertIn("管理员", message)
         self.assertIn("插件扩展", message)
