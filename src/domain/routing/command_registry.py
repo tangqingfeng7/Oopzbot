@@ -36,6 +36,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec("plugin_unload", ("/unloadplugin",), ("卸载插件", "禁用插件", "unloadplugin"), admin=True, help_topic="plugin"),
     CommandSpec("plugin_reload", ("/reloadplugin",), ("重载插件", "刷新插件", "reloadplugin"), admin=True, help_topic="plugin"),
     CommandSpec("plugin_list", ("/plugins",), ("插件列表", "扩展列表", "插件"), admin=True, help_topic="plugin"),
+    CommandSpec("plugin_market", ("/pluginmarket",), ("插件市场", "云端插件", "pluginmarket"), admin=True, help_topic="plugin"),
+    CommandSpec("plugin_install", ("/installplugin",), ("安装插件", "下载插件", "installplugin"), admin=True, help_topic="plugin"),
+    CommandSpec("plugin_update", ("/updateplugin",), ("更新插件", "升级插件", "updateplugin"), admin=True, help_topic="plugin"),
+    CommandSpec("plugin_remove", ("/removeplugin",), ("删除插件", "移除插件", "removeplugin"), admin=True, help_topic="plugin"),
     # --- 审核 / 管理（管理员） ---
     CommandSpec("mute", ("/禁言", "/mute"), ("禁言",), admin=True, help_topic="admin"),
     CommandSpec("unmute", ("/解禁", "/unmute"), ("解除禁言", "解禁"), admin=True, help_topic="admin"),
@@ -125,7 +129,14 @@ def admin_only_help_topics() -> frozenset[str]:
 
 ADMIN_ONLY_COMMANDS = admin_slash_commands()
 ADMIN_ONLY_MENTION_PREFIXES = admin_mention_prefixes()
-_PLUGIN_MUTATIONS = ("plugin_load", "plugin_unload", "plugin_reload")
+_PLUGIN_MUTATIONS = (
+    "plugin_load",
+    "plugin_unload",
+    "plugin_reload",
+    "plugin_install",
+    "plugin_update",
+    "plugin_remove",
+)
 _GLOBAL_SLASH = frozenset(alias for name in _PLUGIN_MUTATIONS for alias in slash_of(name))
 _GLOBAL_MENTION = tuple(alias for name in _PLUGIN_MUTATIONS for alias in mention_of(name))
 

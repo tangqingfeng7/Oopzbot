@@ -36,7 +36,7 @@ def create_plugin_scaffold(
         raise ValueError(f"非法插件名: {plugin_name}")
 
     root_path = Path(project_root)
-    plugins_dir = root_path / "plugins"
+    plugins_dir = root_path / "data" / "plugins"
     config_dir = root_path / "config" / "plugins"
     module_dir = plugins_dir / normalized_name
     module_path = module_dir / "__init__.py"
@@ -62,6 +62,7 @@ def create_plugin_scaffold(
 
     plugin = build_plugin_instance(
         normalized_name,
+        plugins_dir=plugins_dir,
         project_root=str(root_path),
     )
     example_path, schema_path = write_plugin_config_assets(plugin, config_dir)
@@ -102,8 +103,7 @@ from domain.plugins.base import (
     PluginConfigSpec,
     PluginMetadata,
 )
-
-from plugins._shared.command_mixin import PluginCommandMixin
+from infrastructure.runtime.plugin_runtime.sdk import PluginCommandMixin
 
 
 class {class_name}(PluginCommandMixin, BotModule):

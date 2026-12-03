@@ -7,17 +7,18 @@ from typing import TYPE_CHECKING
 
 from domain.plugins.base import PluginDescriptor, PluginHelpTopic
 from domain.plugins.plugin_operation import PluginOperationCode, PluginOperationResult
-from infrastructure.config.constants import PLUGINS_DIR_NAME
 from infrastructure.config.file_store import config_file_write_lock, replace_text_files_atomically
 from infrastructure.config.logger import get_logger
 from infrastructure.config.paths import DATA_DIR
 from infrastructure.oopz.sender_gateway import SenderGateway
 
 from .plugin_runtime import (
+    PluginMarketService,
     PluginRegistry,
     discover_plugins,
     load_plugin,
     reload_plugin_config,
+    resolve_plugins_dir,
     unload_plugin,
 )
 
@@ -63,15 +64,31 @@ class MusicGateway:
 
 
 class PluginRuntime:
-    """插件注册、查询和动态装卸的运行时门面。"""
+    """插件注册、查询、动态装卸与云端市场门面。"""
 
-    def __init__(self, plugins_dir: str = PLUGINS_DIR_NAME, state_path=None):
+    def __init__(
+        self,
+        plugins_dir: str | None = None,
+        state_path=None,
+        market: PluginMarketService | None = None,
+    ):
         self._plugins_dir = plugins_dir
         self._registry = PluginRegistry()
         self._state_path = os.fspath(state_path) if state_path else _DEFAULT_PLUGIN_STATE_PATH
         self._capabilities: dict[str, object] = {}
         # 管理员希望启用的插件；None 表示还没从状态文件读过。
         self._desired: list[str] | None = None
+        self._market = market
+
+    @property
+    def plugins_dir(self) -> str:
+        return resolve_plugins_dir(self._plugins_dir)
+
+    @property
+    def market(self) -> PluginMarketService:
+        if self._market is None:
+            self._market = PluginMarketService(plugins_dir=self._plugins_dir)
+        return self._market
 
     def register_capability(self, name: str, provider: object) -> Callable[[], None]:
         """由插件注册命名的可选运行时能力（如 message_stats），返回注销函数。"""
@@ -156,6 +173,33 @@ class PluginRuntime:
 
     def discover(self) -> list[str]:
         return discover_plugins(self._plugins_dir)
+
+    def _forget_plugin_sync(self, plugin_name: str) -> str | None:
+        try:
+            with config_file_write_lock():
+                enabled = [name for name in self._ensure_desired_sync() if name != plugin_name]
+                known = (self._read_state_sync()[1] | set(self.enabled_plugin_names())) - {plugin_name}
+                payload = {"enabled_plugins": enabled, "known_plugins": sorted(known)}
+                os.makedirs(os.path.dirname(self._state_path) or ".", exist_ok=True)
+                replace_text_files_atomically(
+                    [(self._state_path, json.dumps(payload, ensure_ascii=False, indent=2))]
+                )
+                self._desired = enabled
+            return None
+        except Exception as exc:
+            return str(exc)
+
+    async def forget_plugin(self, plugin_name: str) -> str | None:
+        """插件从磁盘删除后，清理自启与已识别记录。"""
+        return await asyncio.to_thread(self._forget_plugin_sync, plugin_name)
+
+    async def unload_for_upgrade(self, plugin_name: str, handler=None) -> PluginOperationResult:
+        """升级前卸载运行实例，不修改自启持久化状态。"""
+        return await unload_plugin(self._registry, plugin_name, handler=handler)
+
+    async def load_for_upgrade(self, plugin_name: str, handler=None) -> PluginOperationResult:
+        """升级后重新加载实例，不修改自启持久化状态。"""
+        return await load_plugin(self._registry, plugin_name, self._plugins_dir, handler=handler)
 
     def enabled_plugin_names(self) -> list[str]:
         """本次运行实际加载成功的插件。"""

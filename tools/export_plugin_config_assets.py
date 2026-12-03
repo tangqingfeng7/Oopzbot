@@ -33,8 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--plugins-dir",
-        default="plugins",
-        help="插件源码目录，默认是 plugins。",
+        default="data/plugins",
+        help="插件目录，默认是 data/plugins。",
     )
     return parser
 

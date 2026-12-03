@@ -44,7 +44,7 @@ def export_plugin_config_assets(
     plugin_names: Iterable[str] | None = None,
     *,
     output_dir: str | Path = "config/plugins",
-    plugins_dir: str = "plugins",
+    plugins_dir: str | Path | None = None,
 ) -> list[tuple[str, Path, Path]]:
     """按插件名批量导出配置资产。"""
     names = list(dict.fromkeys(plugin_names or discover_plugins(plugins_dir)))

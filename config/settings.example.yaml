@@ -125,6 +125,18 @@ command_cooldown:
   default_seconds: 3
   exempt_admins: true           # 管理员免冷却
 
+# 云端插件仓库与本地存储位置
+plugin_market:
+  plugins_dir: "data/plugins"   # 插件存放目录，可改为任意绝对路径或由 BOT_PLUGINS_DIR 覆盖
+  proxy: ""                     # 留空继承 oopz.proxy；支持 direct / system / http://... / socks5://...
+  github_mirror: ""             # 可选 GitHub 加速前缀，如 https://gh-proxy.com/
+  cache_ttl_seconds: 300        # 云端索引缓存秒数（0 表示每次实时拉取）
+  sources:
+    - id: "official"
+      name: "官方插件仓库"
+      url: "https://github.com/tangqingfeng7/Oopzbot-plugins/releases/latest/download/registry.json"
+      enabled: true
+
 # 多域独立配置（也可直接在管理后台“域管理”里配置）
 # 键为域 ID，可覆盖 name / default_channel / welcome_message / leave_message /
 # auto_assign_role_id / admin_uids / plugins_enabled / plugins_disabled /

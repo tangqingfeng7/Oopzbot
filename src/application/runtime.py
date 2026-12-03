@@ -121,6 +121,25 @@ def apply_runtime_overrides(settings: Mapping[str, Any] | None = None) -> dict[s
             oopz_cfg["agora_app_id"] = ""
             mark_locked("oopz", "agora_app_id", "BOT_DISABLE_VOICE")
 
+    market_cfg = (
+        getattr(runtime_config, "PLUGIN_MARKET_CONFIG", None)
+        if settings is None
+        else settings.get("plugin_market")
+    )
+    if isinstance(market_cfg, dict):
+        plugins_dir_env = os.environ.get("BOT_PLUGINS_DIR")
+        if plugins_dir_env is not None and plugins_dir_env.strip():
+            market_cfg["plugins_dir"] = plugins_dir_env.strip()
+            mark_locked("plugin_market", "plugins_dir", "BOT_PLUGINS_DIR")
+        market_proxy = os.environ.get("BOT_PLUGIN_MARKET_PROXY")
+        if market_proxy is not None:
+            market_cfg["proxy"] = market_proxy.strip()
+            mark_locked("plugin_market", "proxy", "BOT_PLUGIN_MARKET_PROXY")
+        market_mirror = os.environ.get("BOT_PLUGIN_MARKET_MIRROR")
+        if market_mirror is not None:
+            market_cfg["github_mirror"] = market_mirror.strip()
+            mark_locked("plugin_market", "github_mirror", "BOT_PLUGIN_MARKET_MIRROR")
+
     setter = getattr(runtime_config, "set_env_locked_fields", None)
     if settings is None and callable(setter):
         setter(locked)
@@ -167,3 +186,14 @@ def validate_runtime_config(settings: Mapping[str, Any] | None = None) -> None:
             from interfaces.web.web_player_config import normalize_admin_path
 
             web_cfg["admin_path"] = normalize_admin_path(web_cfg.get("admin_path"))
+
+    market_cfg = (
+        getattr(runtime_config, "PLUGIN_MARKET_CONFIG", None)
+        if settings is None
+        else settings.get("plugin_market")
+    )
+    if isinstance(market_cfg, dict):
+        from infrastructure.runtime.plugin_runtime.market import validate_market_settings
+
+        validated = validate_market_settings(market_cfg)
+        market_cfg.update(validated)

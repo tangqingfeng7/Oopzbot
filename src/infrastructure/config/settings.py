@@ -12,6 +12,7 @@ import yaml
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 
+from infrastructure.config.constants import DEFAULT_PLUGIN_REGISTRY_URL, PLUGINS_DIR_NAME
 from infrastructure.config.file_store import config_file_write_lock, replace_text_files_atomically
 from infrastructure.config.logger import get_logger
 from infrastructure.config.paths import (
@@ -216,6 +217,20 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "default_seconds": 3,
         "exempt_admins": True,
     },
+    "plugin_market": {
+        "plugins_dir": PLUGINS_DIR_NAME,
+        "proxy": "",
+        "github_mirror": "",
+        "cache_ttl_seconds": 300,
+        "sources": [
+            {
+                "id": "official",
+                "name": "官方插件仓库",
+                "url": DEFAULT_PLUGIN_REGISTRY_URL,
+                "enabled": True,
+            }
+        ],
+    },
     "area_configs": {},
     "admin_uids": [],
     "name_map": {
@@ -244,6 +259,7 @@ AREA_JOIN_NOTIFY: dict[str, Any] = copy.deepcopy(DEFAULT_SETTINGS["area_join_not
 PLAYING_STATE_CONFIG: dict[str, Any] = copy.deepcopy(DEFAULT_SETTINGS["playing_state"])
 MUSIC_CONFIG: dict[str, Any] = copy.deepcopy(DEFAULT_SETTINGS["music"])
 COMMAND_COOLDOWN_CONFIG: dict[str, Any] = copy.deepcopy(DEFAULT_SETTINGS["command_cooldown"])
+PLUGIN_MARKET_CONFIG: dict[str, Any] = copy.deepcopy(DEFAULT_SETTINGS["plugin_market"])
 AREA_CONFIGS: dict[str, Any] = copy.deepcopy(DEFAULT_SETTINGS["area_configs"])
 ADMIN_UIDS: list[str] = copy.deepcopy(DEFAULT_SETTINGS["admin_uids"])
 NAME_MAP: dict[str, Any] = copy.deepcopy(DEFAULT_SETTINGS["name_map"])
@@ -263,6 +279,7 @@ SECTION_CONTAINERS: dict[str, dict[str, Any] | list[str]] = {
     "playing_state": PLAYING_STATE_CONFIG,
     "music": MUSIC_CONFIG,
     "command_cooldown": COMMAND_COOLDOWN_CONFIG,
+    "plugin_market": PLUGIN_MARKET_CONFIG,
     "area_configs": AREA_CONFIGS,
     "admin_uids": ADMIN_UIDS,
     "name_map": NAME_MAP,
@@ -325,6 +342,7 @@ _YAML_SECTION_HEADERS: dict[str, str] = {
     "auto_recall": "自动撤回",
     "area_join_notify": "新人进退域通知",
     "command_cooldown": "命令冷却",
+    "plugin_market": "云端插件仓库",
     "area_configs": "多域独立配置",
     "name_map": "名称映射",
     "onebot_v11": "OneBot v11 协议兼容层",
@@ -752,6 +770,22 @@ def persist_area_configs(area_configs: Mapping[str, Any], path: str | None = Non
         AREA_CONFIGS.update(normalized)
 
 
+def persist_plugin_market_config(
+    plugin_market: Mapping[str, Any],
+    path: str | None = None,
+) -> None:
+    """将云端插件仓库配置原子写入 config/settings.yaml，并同步内存 PLUGIN_MARKET_CONFIG。"""
+    target = path or SETTINGS_PATH
+    normalized = copy.deepcopy(dict(plugin_market))
+    with config_file_write_lock():
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        doc, _ = _read_disk_document_for_update(target)
+        doc["plugin_market"] = normalized
+        replace_text_files_atomically(((target, _format_settings_yaml(doc)),))
+        PLUGIN_MARKET_CONFIG.clear()
+        PLUGIN_MARKET_CONFIG.update(normalized)
+
+
 def read_private_key_pem(
     path: str | None = None,
     *,
@@ -836,6 +870,7 @@ __all__ = [
     "ONEBOT_V11_CONFIG",
     "OOPZ_CONFIG",
     "PLAYING_STATE_CONFIG",
+    "PLUGIN_MARKET_CONFIG",
     "PRIVATE_KEY_PATH",
     "PROXY_ALIAS_CONFIG",
     "QQ_MUSIC_CONFIG",
@@ -852,6 +887,7 @@ __all__ = [
     "migrate_legacy_config_files",
     "persist_admin_uids",
     "persist_area_configs",
+    "persist_plugin_market_config",
     "persist_settings_updates",
     "read_private_key_pem",
     "read_settings_dict",

@@ -5,12 +5,18 @@ from dataclasses import asdict, dataclass
 
 from fastapi import APIRouter, FastAPI
 
+from infrastructure.config.constants import PLUGIN_UI_API_VERSION
+
 
 @dataclass(frozen=True)
 class AdminNavItem:
     key: str
     href: str
     label: str
+    ui_module: str = ""
+    ui_api_version: int = PLUGIN_UI_API_VERSION
+    plugin_name: str = ""
+    plugin_version: str = ""
 
 
 def _nav_store(app: FastAPI) -> dict[object, AdminNavItem]:
@@ -33,7 +39,7 @@ def _resolve_target_app(app: FastAPI | None = None) -> FastAPI | None:
     return None
 
 
-def admin_navigation(app: FastAPI | None = None) -> list[dict[str, str]]:
+def admin_navigation(app: FastAPI | None = None) -> list[dict[str, object]]:
     target = _resolve_target_app(app)
     if target is None:
         return []
@@ -54,11 +60,21 @@ def admin_navigation_for_base(
     admin_base: str,
     *,
     app: FastAPI | None = None,
-) -> list[dict[str, str]]:
-    return [
-        {**item, "href": rewrite_admin_href(str(item.get("href", "")), admin_base)}
-        for item in admin_navigation(app)
-    ]
+) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    for item in admin_navigation(app):
+        entry = dict(item)
+        entry["href"] = rewrite_admin_href(str(entry.get("href", "")), admin_base)
+        ui_module = str(entry.get("ui_module") or "")
+        if ui_module:
+            rewritten = rewrite_admin_href(ui_module, admin_base)
+            plugin_version = str(entry.get("plugin_version") or "").strip()
+            if plugin_version and "v=" not in rewritten:
+                sep = "&" if "?" in rewritten else "?"
+                rewritten = f"{rewritten}{sep}v={plugin_version}"
+            entry["ui_module"] = rewritten
+        items.append(entry)
+    return items
 
 
 def register_web(

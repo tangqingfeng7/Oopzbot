@@ -3,20 +3,25 @@ from __future__ import annotations
 import inspect
 import json
 import os
-import sys
+from pathlib import Path
 from typing import Any
 
 from domain.plugins.plugin_config import PluginConfig, PluginConfigValidationError
 from domain.plugins.plugin_operation import PluginOperationCode, PluginOperationResult
 from infrastructure.config.logger import get_logger
 
+from .market import check_local_plugin_compatibility
 from .module_tools import (
     PROJECT_ROOT,
     discover_plugin_names,
     ensure_src_on_path,
     find_plugin_class,
     load_plugin_module,
+    plugin_dir_path,
     plugin_file_path,
+)
+from .module_tools import (
+    unload_plugin_sys_modules as purge_plugin_modules,
 )
 from .registry import PluginRegistry
 
@@ -33,6 +38,40 @@ def plugin_config_path(plugin_name: str, config_dir: str = DEFAULT_PLUGIN_CONFIG
 
 def plugin_config_schema_path(plugin_name: str, config_dir: str = DEFAULT_PLUGIN_CONFIG_DIR) -> str:
     return os.path.join(_PROJECT_ROOT, config_dir, plugin_name, "schema.json")
+
+
+def get_plugin_config_schema(
+    plugin_name: str,
+    *,
+    plugins_dir: str | os.PathLike[str] | None = None,
+    registry: PluginRegistry | None = None,
+    config_dir: str = DEFAULT_PLUGIN_CONFIG_DIR,
+) -> dict[str, Any] | None:
+    """优先从已加载插件的 config_spec 动态生成表单 schema，其次读插件包内的 schema.json。"""
+    if registry is not None:
+        loaded = registry.get(plugin_name)
+        if loaded is not None:
+            return loaded.config_spec.to_schema(loaded.metadata.name)
+
+    package_schema = Path(plugin_dir_path(plugin_name, plugins_dir, _PROJECT_ROOT)) / "schema.json"
+    if package_schema.is_file():
+        try:
+            data = json.loads(package_schema.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+
+    legacy_schema = Path(plugin_config_schema_path(plugin_name, config_dir))
+    if legacy_schema.is_file():
+        try:
+            data = json.loads(legacy_schema.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+
+    return None
 
 
 def load_plugin_config(
@@ -68,7 +107,7 @@ def get_plugin_config(
     return load_plugin_config(plugin_name, config_dir)
 
 
-def discover_plugins(plugins_dir: str) -> list[str]:
+def discover_plugins(plugins_dir: str | os.PathLike[str] | None = None) -> list[str]:
     """扫描目录中可加载的插件名。"""
     return discover_plugin_names(plugins_dir, _PROJECT_ROOT)
 
@@ -76,8 +115,14 @@ def discover_plugins(plugins_dir: str) -> list[str]:
 def _validate_async_plugin(plugin_class: type) -> str | None:
     """同步插件会阻塞主事件循环，因此在实例化前明确拒绝。"""
     required = (
-        "handle_mention", "handle_slash", "handle_message", "on_message_observed",
-        "on_load", "on_config_reload", "on_disable", "on_unload",
+        "handle_mention",
+        "handle_slash",
+        "handle_message",
+        "on_message_observed",
+        "on_load",
+        "on_config_reload",
+        "on_disable",
+        "on_unload",
     )
     invalid = [name for name in required if not inspect.iscoroutinefunction(getattr(plugin_class, name, None))]
     if invalid:
@@ -88,7 +133,7 @@ def _validate_async_plugin(plugin_class: type) -> str | None:
 async def load_plugin(
     registry: PluginRegistry,
     plugin_name: str,
-    plugins_dir: str = "plugins",
+    plugins_dir: str | os.PathLike[str] | None = None,
     handler: Any = None,
 ) -> PluginOperationResult:
     """加载单个插件并注册到注册表。"""
@@ -108,8 +153,18 @@ async def load_plugin(
             code=PluginOperationCode.ALREADY_LOADED,
         )
 
+    plugin_dir = plugin_dir_path(plugin_name, plugins_dir, _PROJECT_ROOT)
+    if os.path.isdir(plugin_dir):
+        compat_error, compat_code = check_local_plugin_compatibility(plugin_dir)
+        if compat_error:
+            return PluginOperationResult.failure(
+                compat_error,
+                plugin_name=plugin_name,
+                code=compat_code or PluginOperationCode.INCOMPATIBLE_VERSION,
+            )
+
     try:
-        module, module_name = load_plugin_module(plugin_name, plugins_dir, _PROJECT_ROOT)
+        module, _module_name = load_plugin_module(plugin_name, plugins_dir, _PROJECT_ROOT)
     except ImportError as exc:
         logger.warning("PluginLoader: 模块 spec 无效 %s: %s", plugin_name, exc)
         return PluginOperationResult.failure(
@@ -133,7 +188,7 @@ async def load_plugin(
 
     plugin_class = find_plugin_class(module)
     if not plugin_class:
-        sys.modules.pop(module_name, None)
+        purge_plugin_modules(plugin_name)
         return PluginOperationResult.failure(
             f"插件未定义 BotModule 子类: {plugin_name}",
             plugin_name=plugin_name,
@@ -142,7 +197,7 @@ async def load_plugin(
 
     async_error = _validate_async_plugin(plugin_class)
     if async_error:
-        sys.modules.pop(module_name, None)
+        purge_plugin_modules(plugin_name)
         return PluginOperationResult.failure(
             async_error,
             plugin_name=plugin_name,
@@ -153,7 +208,7 @@ async def load_plugin(
         instance = plugin_class()
         config = instance.config_spec.apply(load_plugin_config(plugin_name))
         if not await registry.register(instance, builtin=False):
-            sys.modules.pop(module_name, None)
+            purge_plugin_modules(plugin_name)
             return PluginOperationResult.failure(
                 f"注册失败: {plugin_name}",
                 plugin_name=plugin_name,
@@ -165,10 +220,10 @@ async def load_plugin(
             except PluginConfigValidationError as exc:
                 logger.warning("PluginLoader: %s 配置校验失败: %s", plugin_name, exc)
                 await registry.unregister(plugin_name)
-                sys.modules.pop(module_name, None)
-                for mod_name in tuple(getattr(instance, "private_modules", ()) or ()):
-                    if isinstance(mod_name, str) and mod_name:
-                        sys.modules.pop(mod_name, None)
+                purge_plugin_modules(
+                    plugin_name,
+                    tuple(getattr(instance, "private_modules", ()) or ()),
+                )
                 return PluginOperationResult.failure(
                     f"插件配置无效: {exc}",
                     plugin_name=plugin_name,
@@ -177,10 +232,10 @@ async def load_plugin(
             except Exception as exc:
                 logger.exception("PluginLoader: %s on_load 异常", plugin_name)
                 await registry.unregister(plugin_name)
-                sys.modules.pop(module_name, None)
-                for mod_name in tuple(getattr(instance, "private_modules", ()) or ()):
-                    if isinstance(mod_name, str) and mod_name:
-                        sys.modules.pop(mod_name, None)
+                purge_plugin_modules(
+                    plugin_name,
+                    tuple(getattr(instance, "private_modules", ()) or ()),
+                )
                 return PluginOperationResult.failure(
                     f"on_load 失败: {exc!s}",
                     plugin_name=plugin_name,
@@ -193,7 +248,7 @@ async def load_plugin(
         )
     except PluginConfigValidationError as exc:
         logger.warning("PluginLoader: %s 配置校验失败: %s", plugin_name, exc)
-        sys.modules.pop(module_name, None)
+        purge_plugin_modules(plugin_name)
         return PluginOperationResult.failure(
             f"插件配置无效: {exc}",
             plugin_name=plugin_name,
@@ -201,7 +256,7 @@ async def load_plugin(
         )
     except Exception as exc:
         logger.exception("PluginLoader: 实例化 %s 失败", plugin_name)
-        sys.modules.pop(module_name, None)
+        purge_plugin_modules(plugin_name)
         return PluginOperationResult.failure(
             f"实例化失败: {exc!s}",
             plugin_name=plugin_name,
@@ -295,10 +350,7 @@ async def unload_plugin(
 
     private_modules = tuple(getattr(module, "private_modules", ()) or ())
     await registry.unregister(plugin_name, handler)
-    sys.modules.pop(f"plugins.{plugin_name}", None)
-    for mod_name in private_modules:
-        if isinstance(mod_name, str) and mod_name:
-            sys.modules.pop(mod_name, None)
+    purge_plugin_modules(plugin_name, private_modules)
 
     return PluginOperationResult.success(
         f"已卸载: {plugin_name}",
@@ -308,7 +360,7 @@ async def unload_plugin(
 
 async def load_plugins_dir(
     registry: PluginRegistry,
-    plugins_dir: str = "plugins",
+    plugins_dir: str | os.PathLike[str] | None = None,
     handler: Any = None,
 ) -> list[str]:
     """扫描目录并加载所有可用插件。"""

@@ -85,8 +85,8 @@ class HelpService:
                 "@bot 清理历史  清理历史日志  |  /clear history",
                 "",
                 "**插件扩展**",
-                "@bot 插件列表  已加载/可加载  |  @bot 加载插件 <名>  @bot 卸载插件 <名>",
-                "/plugins  |  /loadplugin <名>  /unloadplugin <名>",
+                "@bot 插件列表  @bot 插件市场 [关键词]  |  @bot 安装插件 <名>  @bot 更新插件 <名|all>",
+                "/plugins  /pluginmarket  /installplugin <名>  /loadplugin <名>  /unloadplugin <名>",
             ]
         return lines
 

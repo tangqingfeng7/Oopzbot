@@ -103,6 +103,9 @@ class MentionCommandRouter:
             (mention_of("plugin_load"), lambda name: self._actions.plugins.load_plugin(name, channel, area), "用法: @bot 加载插件 <名>"),
             (mention_of("plugin_unload"), lambda name: self._actions.plugins.unload_plugin(name, channel, area), "用法: @bot 卸载插件 <名>"),
             (mention_of("plugin_reload"), lambda name: self._actions.plugins.reload_plugin_config(name, channel, area), "用法: @bot 重载插件 <名>"),
+            (mention_of("plugin_install"), lambda raw: self._actions.plugins.install_plugin(raw, channel, area), "用法: @bot 安装插件 <名> [源ID]"),
+            (mention_of("plugin_update"), lambda raw: self._actions.plugins.update_plugin(raw, channel, area), "用法: @bot 更新插件 <名|all>"),
+            (mention_of("plugin_remove"), lambda raw: self._actions.plugins.remove_plugin(raw, channel, area), "用法: @bot 删除插件 <名> [--purge]"),
         )
 
     def _pair_rules(self, channel: str, area: str):
@@ -143,6 +146,7 @@ class MentionCommandRouter:
             (mention_of("playing_state"), lambda raw: self._actions.interaction.configure_playing_state(raw, channel, area)),
             (mention_of("pick"), lambda raw: self._actions.interaction.handle_pick(raw, channel, area, user, "用法: @bot 选择 <编号>")),
             (mention_of("songsearch"), lambda raw: self._services.interaction.music.search_candidates(raw, channel, area, user)),
+            (mention_of("plugin_market"), lambda raw: self._actions.plugins.show_plugin_market(raw, channel, area)),
         )
 
     def _should_treat_as_unknown_command(self, text: str) -> bool:

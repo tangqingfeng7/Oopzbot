@@ -53,8 +53,13 @@ USER_AGENT = (
 # 插件
 # ---------------------------------------------------------------------------
 
-PLUGINS_DIR_NAME = "plugins"
+BOT_VERSION = "1.0.0"
+PLUGIN_UI_API_VERSION = 1
+PLUGINS_DIR_NAME = "data/plugins"
 DEFAULT_PLUGIN_CONFIG_FILENAME = "config.json"
+DEFAULT_PLUGIN_REGISTRY_URL = (
+    "https://github.com/tangqingfeng7/Oopzbot-plugins/releases/latest/download/registry.json"
+)
 
 
 # ---------------------------------------------------------------------------

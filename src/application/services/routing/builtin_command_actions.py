@@ -180,6 +180,18 @@ class PluginCommandActions:
     async def reload_plugin_config(self, name: str, channel: str, area: str) -> None:
         await self._services.plugins.management.reload_config(name, channel, area)
 
+    async def show_plugin_market(self, keyword: str, channel: str, area: str) -> None:
+        await self._services.plugins.management.show_market(keyword, channel, area)
+
+    async def install_plugin(self, raw_arg: str, channel: str, area: str) -> None:
+        await self._services.plugins.management.install(raw_arg, channel, area)
+
+    async def update_plugin(self, raw_arg: str, channel: str, area: str) -> None:
+        await self._services.plugins.management.update(raw_arg, channel, area)
+
+    async def remove_plugin(self, raw_arg: str, channel: str, area: str) -> None:
+        await self._services.plugins.management.remove(raw_arg, channel, area)
+
 
 @dataclass(frozen=True)
 class BuiltinCommandActions:

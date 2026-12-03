@@ -66,6 +66,9 @@ class SlashCommandRouter:
             (slash_of("plugin_load"), lambda name: self._actions.plugins.load_plugin(name, channel, area), "用法: /loadplugin <名>"),
             (slash_of("plugin_unload"), lambda name: self._actions.plugins.unload_plugin(name, channel, area), "用法: /unloadplugin <名>"),
             (slash_of("plugin_reload"), lambda name: self._actions.plugins.reload_plugin_config(name, channel, area), "用法: /reloadplugin <名>"),
+            (slash_of("plugin_install"), lambda raw: self._actions.plugins.install_plugin(raw, channel, area), "用法: /installplugin <名> [源ID]"),
+            (slash_of("plugin_update"), lambda raw: self._actions.plugins.update_plugin(raw, channel, area), "用法: /updateplugin <名|all>"),
+            (slash_of("plugin_remove"), lambda raw: self._actions.plugins.remove_plugin(raw, channel, area), "用法: /removeplugin <名> [--purge]"),
         )
 
     def _exact_rules(self, channel: str, area: str, user: str, raw: str):
@@ -94,6 +97,7 @@ class SlashCommandRouter:
             (slash_of("autorecall"), lambda: self._actions.recall.configure_auto_recall(raw, channel, area)),
             (slash_of("recall"), lambda: self._actions.recall.recall(raw or None, channel, area)),
             (slash_of("playing_state"), lambda: self._actions.interaction.configure_playing_state(raw, channel, area)),
+            (slash_of("plugin_market"), lambda: self._actions.plugins.show_plugin_market(raw, channel, area)),
         )
 
     def _arg_rules(self, channel: str, area: str, user: str):

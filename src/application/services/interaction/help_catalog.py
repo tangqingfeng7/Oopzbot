@@ -101,8 +101,9 @@ HELP_TOPICS: dict[str, HelpTopic] = {
         lines=(
             "@bot 插件列表",
             "@bot 加载插件 <名> / 卸载插件 <名> / 重载插件 <名>",
-            "/plugins  /loadplugin <名>",
-            "/unloadplugin <名>  /reloadplugin <名>",
+            "@bot 插件市场 [关键词] / 安装插件 <名> / 更新插件 <名|all> / 删除插件 <名>",
+            "/plugins  /loadplugin <名>  /unloadplugin <名>  /reloadplugin <名>",
+            "/pluginmarket [关键词]  /installplugin <名>  /updateplugin <名|all>  /removeplugin <名>",
             "提示: 已加载插件的扩展命令会出现在帮助末尾",
         ),
     ),
@@ -213,6 +214,10 @@ COMMAND_SUGGESTIONS: tuple[tuple[str, str], ...] = (
     ("搜索", "@bot 搜索 <关键词>"),
     ("选择", "@bot 选择 <编号>"),
     ("插件列表", "@bot 插件列表"),
+    ("插件市场", "@bot 插件市场 [关键词]"),
+    ("安装插件", "@bot 安装插件 <名>"),
+    ("更新插件", "@bot 更新插件 <名|all>"),
+    ("删除插件", "@bot 删除插件 <名>"),
     ("体检", "@bot 体检"),
     ("首启向导", "@bot 首启向导"),
     ("禁言", "@bot 禁言 <用户> [分钟]"),
@@ -224,6 +229,10 @@ COMMAND_SUGGESTIONS: tuple[tuple[str, str], ...] = (
     ("/pick", "/pick <编号>"),
     ("/search", "/search <关键词>"),
     ("/plugins", "/plugins"),
+    ("/pluginmarket", "/pluginmarket [关键词]"),
+    ("/installplugin", "/installplugin <名>"),
+    ("/updateplugin", "/updateplugin <名|all>"),
+    ("/removeplugin", "/removeplugin <名>"),
 )
 
 

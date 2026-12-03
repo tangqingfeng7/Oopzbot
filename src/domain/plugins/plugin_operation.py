@@ -18,6 +18,12 @@ class PluginOperationCode(str, Enum):
     NOT_LOADED = "not_loaded"
     UNLOAD_FAILED = "unload_failed"
     LOAD_FAILED = "load_failed"
+    MISSING_DEPENDENCY = "missing_dependency"
+    INCOMPATIBLE_VERSION = "incompatible_version"
+    MARKET_ERROR = "market_error"
+    CHECKSUM_MISMATCH = "checksum_mismatch"
+    LOCAL_CONFLICT = "local_conflict"
+    ROLLBACK_FAILED = "rollback_failed"
 
     def __str__(self) -> str:
         """保持 Python 3.10 下与字符串枚举一致的序列化语义。"""

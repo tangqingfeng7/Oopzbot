@@ -15,6 +15,12 @@ _CODE_TEMPLATES: dict[PluginOperationCode, tuple[str, str]] = {
     PluginOperationCode.BUILTIN_FORBIDDEN: (Msg.ERR, "内置插件不允许动态卸载: {plugin_name}"),
     PluginOperationCode.NOT_LOADED: (Msg.ERR, "插件未加载: {plugin_name}"),
     PluginOperationCode.LOAD_FAILED: (Msg.ERR, "{message}"),
+    PluginOperationCode.MISSING_DEPENDENCY: (Msg.ERR, "{message}"),
+    PluginOperationCode.INCOMPATIBLE_VERSION: (Msg.ERR, "{message}"),
+    PluginOperationCode.MARKET_ERROR: (Msg.ERR, "{message}"),
+    PluginOperationCode.CHECKSUM_MISMATCH: (Msg.ERR, "{message}"),
+    PluginOperationCode.LOCAL_CONFLICT: (Msg.ERR, "{message}"),
+    PluginOperationCode.ROLLBACK_FAILED: (Msg.ERR, "{message}"),
 }
 
 
