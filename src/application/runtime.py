@@ -2,6 +2,8 @@ import contextlib
 import ipaddress
 import math
 import os
+from collections.abc import Mapping
+from typing import Any
 
 import infrastructure.config.settings as runtime_config
 
@@ -11,14 +13,14 @@ def env_flag(name: str) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
-def apply_runtime_overrides() -> dict[str, dict[str, str]]:
+def apply_runtime_overrides(settings: Mapping[str, Any] | None = None) -> dict[str, dict[str, str]]:
     """使用环境变量覆盖部分运行时配置，并返回被环境变量锁定的字段映射。"""
     locked: dict[str, dict[str, str]] = {}
 
     def mark_locked(group: str, field: str, env_name: str) -> None:
         locked.setdefault(group, {})[field] = env_name
 
-    redis_cfg = getattr(runtime_config, "REDIS_CONFIG", None)
+    redis_cfg = runtime_config.REDIS_CONFIG if settings is None else settings["redis"]
     if isinstance(redis_cfg, dict):
         redis_host = os.environ.get("BOT_REDIS_HOST")
         redis_port = os.environ.get("BOT_REDIS_PORT")
@@ -60,7 +62,7 @@ def apply_runtime_overrides() -> dict[str, dict[str, str]]:
             except ValueError as exc:
                 raise ValueError("BOT_REDIS_HEALTH_CHECK_INTERVAL 必须是整数") from exc
 
-    netease_cfg = getattr(runtime_config, "NETEASE_CLOUD", None)
+    netease_cfg = runtime_config.NETEASE_CLOUD if settings is None else settings["netease"]
     if isinstance(netease_cfg, dict):
         netease_base_url = os.environ.get("BOT_NETEASE_BASE_URL")
         if netease_base_url:
@@ -70,7 +72,7 @@ def apply_runtime_overrides() -> dict[str, dict[str, str]]:
             netease_cfg["auto_start_path"] = ""
             mark_locked("netease", "auto_start_path", "BOT_DISABLE_AUTO_START_NETEASE")
 
-    web_cfg = getattr(runtime_config, "WEB_PLAYER_CONFIG", None)
+    web_cfg = runtime_config.WEB_PLAYER_CONFIG if settings is None else settings["web_player"]
     if isinstance(web_cfg, dict):
         web_host = os.environ.get("BOT_WEB_HOST")
         web_port = os.environ.get("BOT_WEB_PORT")
@@ -100,7 +102,7 @@ def apply_runtime_overrides() -> dict[str, dict[str, str]]:
             ]
             mark_locked("web_player", "trusted_proxy_cidrs", "BOT_WEB_TRUSTED_PROXY_CIDRS")
 
-    oopz_cfg = getattr(runtime_config, "OOPZ_CONFIG", None)
+    oopz_cfg = runtime_config.OOPZ_CONFIG if settings is None else settings["oopz"]
     if isinstance(oopz_cfg, dict):
         base_url = os.environ.get("BOT_OOPZ_BASE_URL", "").strip()
         if base_url:
@@ -120,14 +122,14 @@ def apply_runtime_overrides() -> dict[str, dict[str, str]]:
             mark_locked("oopz", "agora_app_id", "BOT_DISABLE_VOICE")
 
     setter = getattr(runtime_config, "set_env_locked_fields", None)
-    if callable(setter):
+    if settings is None and callable(setter):
         setter(locked)
     return locked
 
 
-def validate_runtime_config() -> None:
+def validate_runtime_config(settings: Mapping[str, Any] | None = None) -> None:
     """在启动业务线程前验证不能安全降级的运行时配置。"""
-    redis_cfg = getattr(runtime_config, "REDIS_CONFIG", None)
+    redis_cfg = runtime_config.REDIS_CONFIG if settings is None else settings["redis"]
     if isinstance(redis_cfg, dict):
         numeric_fields = {
             "socket_connect_timeout": 3.0,
@@ -143,7 +145,7 @@ def validate_runtime_config() -> None:
             if not math.isfinite(parsed) or parsed <= 0:
                 raise ValueError(f"REDIS_CONFIG.{field} 必须是正数")
 
-    web_cfg = getattr(runtime_config, "WEB_PLAYER_CONFIG", None)
+    web_cfg = runtime_config.WEB_PLAYER_CONFIG if settings is None else settings["web_player"]
     if isinstance(web_cfg, dict):
         if "trust_proxy_header" in web_cfg:
             raise ValueError(

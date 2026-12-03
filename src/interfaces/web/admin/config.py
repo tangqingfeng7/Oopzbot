@@ -121,7 +121,14 @@ async def admin_update_config(
 
     playing_state = _playing_state_snapshot(manager)
     sync_warning = "" if synced else playing_state["sync_summary"]
-    message = f"配置已保存到 {cfg.CONFIG_SOURCE_NAME}" if persisted else "配置已应用到当前进程"
+    if errors and not applied and not persisted:
+        message = "配置更新失败"
+    elif persisted:
+        message = f"配置已保存到 {cfg.CONFIG_SOURCE_NAME}"
+    elif persist:
+        message = f"配置已与 {cfg.CONFIG_SOURCE_NAME} 同步"
+    else:
+        message = "配置已应用到当前进程"
     response = JSONResponse({
         "ok": len(errors) == 0,
         "applied": applied,
@@ -486,18 +493,19 @@ async def admin_bilibili_account():
 @router.post("/admin/api/config/reset")
 async def admin_reset_config_overrides(runtime: WebRuntimeDep):
     try:
-        await asyncio.to_thread(cfg.reload_config_from_file)
+        changed = await asyncio.to_thread(cfg.reload_config_from_file)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"重新加载 {cfg.CONFIG_SOURCE_NAME} 失败: {exc}"}, status_code=500)
 
-    await runtime.reset_redis(force=True)
+    if "redis" in changed:
+        await runtime.reset_redis(force=True)
     _set_liked_ids_cache([])
     try:
         music_runtime = await runtime.refresh_music_platforms()
     except Exception as exc:
         logger.debug("重置配置后刷新音乐平台失败: %s", exc)
         music_runtime = {"available": False, "error": str(exc)}
-    cfg.refresh_runtime_dependents({"redis", "web_player"})
+    cfg.refresh_runtime_dependents(changed)
     _sync_sdk_announcement_style()
     manager = _playing_state_manager()
     synced = await manager.apply_config(force=True)

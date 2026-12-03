@@ -60,8 +60,11 @@ def _admin_client() -> TestClient:
 class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self._orig_cfg = copy.deepcopy(cfg.PLAYING_STATE_CONFIG)
-        self.addCleanup(cfg.CONFIG_BASELINES.__setitem__, "playing_state", cfg.CONFIG_BASELINES["playing_state"])
-        cfg.CONFIG_BASELINES["playing_state"] = cfg.group_defaults("playing_state")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        config_path = patch.object(cfg, "CONFIG_FILE_PATH", str(Path(directory.name) / "settings.yaml"))
+        config_path.start()
+        self.addCleanup(config_path.stop)
         cfg.PLAYING_STATE_CONFIG.clear()
         cfg.PLAYING_STATE_CONFIG.update(cfg.group_defaults("playing_state"))
 
@@ -225,7 +228,10 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             _admin_client() as client,
             patch("interfaces.web.admin.config._get_sender", return_value=sender),
             patch("interfaces.web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
-            patch.object(cfg, "persist_config_updates") as write,
+            patch.object(
+                cfg.settings_store, "replace_text_files_atomically",
+                wraps=cfg.settings_store.replace_text_files_atomically,
+            ) as write,
         ):
             request.return_value = _response(ok=False)
             data = client.post("/admin/api/config", json={"updates": patch_body}).json()
@@ -236,6 +242,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             request.return_value = _response()
             retried = client.post("/admin/api/config", json={"updates": patch_body}).json()
             self.assertTrue(retried["runtime"]["playing_state"]["synced"])
+            self.assertFalse(retried["persisted"])
             write.assert_called_once()
 
     def test_offline_admin_validates_whole_patch_before_saving(self) -> None:

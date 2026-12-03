@@ -28,6 +28,67 @@ class WebPlayerConfigPersistTest(unittest.TestCase):
             (REPO_ROOT / "config" / "settings.example.yaml").read_text(encoding="utf-8")
         )
 
+    def test_save_retries_disk_failure_and_persists_runtime_only_values(self) -> None:
+        updates = {"music": {"default_volume": 37}}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.dict(cfg.MUSIC_CONFIG, default_volume=50),
+        ):
+            path = Path(directory) / "settings.yaml"
+            path.write_text("music: {default_volume: 50}\n", encoding="utf-8")
+            with mock.patch.object(cfg, "CONFIG_FILE_PATH", str(path)):
+                with mock.patch.object(settings_store, "replace_text_files_atomically", side_effect=OSError("只读")):
+                    applied, errors, written = cfg.apply_config_updates(updates, persist=True)
+                self.assertTrue(errors)
+                self.assertEqual((applied, written, cfg.default_music_volume()), ({}, {}, 50))
+                self.assertEqual(cfg.apply_config_updates(updates, persist=True), (updates, [], updates))
+                self.assertEqual(settings_store.read_settings_dict(str(path))["music"]["default_volume"], 37)
+
+                temporary = {"music": {"default_volume": 21}}
+                cfg.apply_config_updates(temporary, persist=False)
+                self.assertEqual(cfg.apply_config_updates(temporary, persist=True), ({}, [], temporary))
+                self.assertEqual(settings_store.read_settings_dict(str(path))["music"]["default_volume"], 21)
+                with mock.patch.object(settings_store, "replace_text_files_atomically") as write:
+                    self.assertEqual(cfg.apply_config_updates(temporary, persist=True), ({}, [], {}))
+                    write.assert_not_called()
+
+    def test_saving_default_value_creates_missing_settings_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.yaml"
+            updates = {"music": {"default_volume": 50}}
+            self.assertEqual(cfg.persist_config_updates(updates, str(path)), updates)
+            self.assertEqual(yaml.safe_load(path.read_text(encoding="utf-8"))["music"]["default_volume"], 50)
+
+    def test_invalid_patch_and_file_reload_leave_all_live_settings_intact(self) -> None:
+        from infrastructure.config.area_config import get_area_registry
+
+        before = copy.deepcopy(settings_store.SECTION_CONTAINERS)
+        locked = settings_store.get_env_locked_fields()
+        registry = get_area_registry()
+        areas = registry.export_all()
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True):
+            path = Path(directory) / "settings.yaml"
+            path.write_text("{}\n", encoding="utf-8")
+            with mock.patch.object(cfg, "CONFIG_FILE_PATH", str(path)):
+                valid = {"music": {"default_volume": 63}, "area_configs": {"new": {"name": "新域"}}}
+                applied, errors, written = cfg.apply_config_updates(
+                    {"music": valid["music"], "redis": {"socket_timeout": 0}}, persist=True,
+                )
+                self.assertTrue(errors)
+                self.assertEqual((applied, written, path.read_text(encoding="utf-8")), ({}, {}, "{}\n"))
+                for invalid in (
+                    {"redis": {"socket_timeout": 0}},
+                    {"command_cooldown": {"default_seconds": -1}},
+                    {"area_configs": {"bad": {"admin_uids": 123}}},
+                ):
+                    with self.subTest(invalid=invalid):
+                        path.write_text(yaml.safe_dump({**valid, **invalid}), encoding="utf-8")
+                        with self.assertRaises((TypeError, ValueError)):
+                            cfg.reload_config_from_file()
+                        self.assertEqual(settings_store.SECTION_CONTAINERS, before)
+                        self.assertEqual(registry.export_all(), areas)
+                        self.assertEqual(settings_store.get_env_locked_fields(), locked)
+
     def test_schema_defaults_match_settings_example_and_core_defaults(self) -> None:
         """CONFIG_FIELD_SCHEMA 的默认值必须与 settings.example.yaml 及 core.settings 一致。"""
         example = self._config_example_dicts()

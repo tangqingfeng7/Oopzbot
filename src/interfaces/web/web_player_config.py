@@ -185,12 +185,6 @@ CONFIG_GROUPS: dict[str, dict] = {
     for group in CONFIG_FIELD_SCHEMA
 }
 
-CONFIG_BASELINES: dict[str, dict] = {
-    group: copy.deepcopy(CONFIG_GROUPS[group]["target"])
-    for group in CONFIG_GROUPS
-    if isinstance(CONFIG_GROUPS[group].get("target"), dict)
-}
-
 
 def config_field_schema() -> dict:
     """供前端表单下发的字段规范：每字段的 type / default / 数值边界。"""
@@ -489,13 +483,13 @@ def _validate_config_patch(group_name: str, patch: object) -> tuple[dict, list[s
 def apply_config_updates(updates: dict, *, persist: bool = False) -> tuple[dict, list[str], dict]:
     with config_file_write_lock():
         changes: dict[str, dict] = {}
-        persist_payload: dict[str, dict] = {}
+        requested: dict[str, dict] = {}
         errors: list[str] = []
         locked_fields = env_locked_fields()
         for name, patch in (updates or {}).items():
             values, invalid = _validate_config_patch(name, patch)
             errors.extend(invalid)
-            if not values or (name == "playing_state" and invalid):
+            if not values:
                 continue
             target = CONFIG_GROUPS[name]["target"]
             changed = {
@@ -512,27 +506,19 @@ def apply_config_updates(updates: dict, *, persist: bool = False) -> tuple[dict,
                         )
             if changed:
                 changes[name] = changed
-            to_write = changed
-            if name == "playing_state" and persist:
-                baseline = CONFIG_BASELINES[name]
-                to_write = {
-                    key: value
-                    for key, value in values.items()
-                    if key not in locked_group and baseline.get(key) != value
-                }
-            if to_write:
-                persist_payload[name] = to_write
+            writable = {key: value for key, value in values.items() if key not in locked_group}
+            if writable:
+                requested[name] = writable
 
-        if persist and persist_payload:
+        if errors:
+            return {}, errors, {}
+        persist_payload = {}
+        if persist and requested:
             try:
-                persist_config_updates(persist_payload)
+                persist_payload = persist_config_updates(requested)
             except Exception as exc:
                 logger.warning("保存配置到 %s 失败: %s", CONFIG_SOURCE_NAME, exc)
-                errors.append(f"保存 {CONFIG_SOURCE_NAME} 失败: {exc}")
-                changes.pop("playing_state", None)
-                persist_payload = {}
-            else:
-                CONFIG_BASELINES["playing_state"].update(persist_payload.get("playing_state", {}))
+                return {}, [f"保存 {CONFIG_SOURCE_NAME} 失败: {exc}"], {}
 
         applied = {}
         for name, fields in changes.items():
@@ -545,12 +531,10 @@ def apply_config_updates(updates: dict, *, persist: bool = False) -> tuple[dict,
         return applied, errors, persist_payload
 
 
-def persist_config_updates(updates: dict, path: str | None = None) -> None:
+def persist_config_updates(updates: dict, path: str | None = None) -> dict:
     """把后台保存的配置原子写入 config/settings.yaml。"""
-    if not updates:
-        return
     with config_file_write_lock():
-        settings_store.persist_settings_updates(updates, path=path or CONFIG_FILE_PATH)
+        return settings_store.persist_settings_updates(updates, path=path or CONFIG_FILE_PATH)
 
 
 def persist_admin_uids(uids: list, path: str | None = None) -> None:
@@ -559,20 +543,29 @@ def persist_admin_uids(uids: list, path: str | None = None) -> None:
         settings_store.persist_admin_uids(uids, path=path or CONFIG_FILE_PATH)
 
 
-def reload_config_from_file(path: str | None = None) -> None:
-    """重新读取 config/settings.yaml 并原地刷新内存容器，随后重跑环境变量覆盖与校验。"""
+def reload_config_from_file(path: str | None = None) -> set[str]:
+    """发布通过环境覆盖和校验的文件配置，返回实际变化的分组。"""
     from application.runtime import apply_runtime_overrides, validate_runtime_config
     from infrastructure.config.area_config import get_area_registry
 
     with config_file_write_lock():
-        settings_store.load_settings(path=path or CONFIG_FILE_PATH)
-        apply_runtime_overrides()
-        validate_runtime_config()
-        get_area_registry().reload()
-        for group_name, group in CONFIG_GROUPS.items():
-            target = group.get("target")
-            if isinstance(target, dict):
-                CONFIG_BASELINES[group_name] = copy.deepcopy(target)
+        candidate = settings_store.read_settings_dict(path=path or CONFIG_FILE_PATH)
+        locked = apply_runtime_overrides(candidate)
+        validate_runtime_config(candidate)
+        for name, schema in CONFIG_FIELD_SCHEMA.items():
+            section = candidate[name]
+            values, errors = _validate_config_patch(name, {field: section[field] for field in schema})
+            if errors:
+                raise ValueError("，".join(errors))
+            section.update(values)
+        changed = {
+            name for name, value in settings_store.SECTION_CONTAINERS.items()
+            if candidate[name] != value
+        }
+        get_area_registry().reload(candidate)
+        settings_store.apply_settings(candidate)
+        settings_store.set_env_locked_fields(locked)
+        return changed
 
 
 def config_snapshot() -> dict:

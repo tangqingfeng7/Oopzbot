@@ -108,10 +108,9 @@ class AreaConfigRegistry:
         self._global_admin_uids: tuple[str, ...] = ()
         self._load()
 
-    def reload(self) -> None:
-        """按内存里最新的 AREA_CONFIGS 重建，供从文件重载配置后调用。"""
-        self._configs = {}
-        self._load()
+    def reload(self, settings: Mapping[str, Any] | None = None) -> None:
+        """解析整份域配置后替换注册表。"""
+        self._load(settings)
 
     def is_plugin_enabled(self, area_id: str, plugin_name: str) -> bool:
         """插件在该域是否可用；没有域（如私信）或未单独配置的域不做限制。"""
@@ -120,25 +119,25 @@ class AreaConfigRegistry:
             return True
         return self._configs[area_id].allows_plugin(plugin_name)
 
-    def _load(self) -> None:
-        try:
-            import infrastructure.config.settings as _cfg
-            self._global_default_area = str(getattr(_cfg, "OOPZ_CONFIG", {}).get("default_area", "") or "")
-            self._global_default_channel = str(getattr(_cfg, "OOPZ_CONFIG", {}).get("default_channel", "") or "")
-            self._global_admin_uids = tuple(
-                str(u) for u in (getattr(_cfg, "ADMIN_UIDS", None) or [])
-            )
-            raw_configs: dict = getattr(_cfg, "AREA_CONFIGS", None) or {}
-        except Exception:
-            raw_configs = {}
+    def _load(self, settings: Mapping[str, Any] | None = None) -> None:
+        from infrastructure.config.settings import ADMIN_UIDS, AREA_CONFIGS, OOPZ_CONFIG
 
+        raw_configs = AREA_CONFIGS if settings is None else settings["area_configs"]
+        oopz = OOPZ_CONFIG if settings is None else settings["oopz"]
+        admins = ADMIN_UIDS if settings is None else settings["admin_uids"]
+        configs = {}
         for area_id, raw in raw_configs.items():
             area_id = str(area_id).strip()
             if not area_id:
                 continue
             if not isinstance(raw, dict):
                 continue
-            self._configs[area_id] = AreaConfig.from_dict(area_id, raw)
+            configs[area_id] = AreaConfig.from_dict(area_id, raw)
+
+        self._global_default_area = str(oopz.get("default_area") or "")
+        self._global_default_channel = str(oopz.get("default_channel") or "")
+        self._global_admin_uids = tuple(str(uid) for uid in admins)
+        self._configs = configs
 
         if self._configs:
             logger.info("已加载 %d 个域配置: %s", len(self._configs), ", ".join(self._configs))
@@ -187,9 +186,12 @@ class AreaConfigRegistry:
         if not area_id:
             raise ValueError("area_id 不能为空")
         cfg = AreaConfig.from_dict(area_id, raw)
-        self._configs[area_id] = cfg
-        logger.info("域配置已更新: %s", area_id)
+        self.set_config(cfg)
         return cfg
+
+    def set_config(self, cfg: AreaConfig) -> None:
+        self._configs[cfg.area_id] = cfg
+        logger.info("域配置已更新: %s", cfg.area_id)
 
     def remove_config(self, area_id: str) -> bool:
         """删除域的独立配置，返回是否存在并已删除。"""

@@ -616,7 +616,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
 
         import interfaces.web.web_player_config as cfg
 
-        baseline = copy.deepcopy(cfg.CONFIG_BASELINES["web_player"])
+        baseline = copy.deepcopy(cfg.WEB_PLAYER_CONFIG)
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "settings.yaml"
             config_path.write_text(
@@ -647,6 +647,31 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 cfg.WEB_PLAYER_CONFIG.clear()
                 cfg.WEB_PLAYER_CONFIG.update(copy.deepcopy(baseline))
+
+    def test_failed_area_config_save_and_delete_leave_registry_and_file_intact(self) -> None:
+        from infrastructure.config.area_config import AreaConfigRegistry
+        from interfaces.web.admin.members import _area_configs as routes
+
+        registry = AreaConfigRegistry()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(routes.cfg.settings_store.AREA_CONFIGS),
+            patch.object(routes, "get_area_registry", return_value=registry),
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
+        ):
+            path = Path(directory) / "settings.yaml"
+            url = "/admin/api/area-configs/test-A"
+            with patch.object(routes.cfg, "CONFIG_FILE_PATH", str(path)):
+                self.assertTrue(self.client.post(url, json={"name": "原域"}).json()["ok"])
+                original = path.read_bytes()
+                with patch.object(routes.cfg, "write_area_overrides", side_effect=OSError("只读")):
+                    self.assertEqual(self.client.post(url, json={"name": "修改"}).status_code, 500)
+                    self.assertEqual(self.client.delete(url).status_code, 500)
+                self.assertEqual(self.client.get(url).json()["config"]["name"], "原域")
+                self.assertEqual(path.read_bytes(), original)
+                self.assertTrue(self.client.delete(url).json()["removed"])
+                self.assertFalse(registry.is_configured("test-A"))
 
     def test_config_update_syncs_announcement_style_to_runtime_and_sdk(self) -> None:
         import yaml

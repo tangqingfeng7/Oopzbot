@@ -406,7 +406,8 @@ def _merge_with_defaults(raw: Mapping[str, Any]) -> dict[str, Any]:
     return merged
 
 
-def _apply_merged_to_containers(merged: Mapping[str, Any]) -> None:
+def apply_settings(merged: Mapping[str, Any]) -> None:
+    """原地发布已读取的配置，保留业务模块持有的容器引用。"""
     for section, container in SECTION_CONTAINERS.items():
         value = merged.get(section)
         if isinstance(container, dict) and isinstance(value, Mapping):
@@ -578,7 +579,7 @@ def read_settings_dict(
 def load_settings(path: str | None = None) -> dict[str, Any]:
     """读取配置并原地刷新所有运行时容器。"""
     merged = read_settings_dict(path=path)
-    _apply_merged_to_containers(merged)
+    apply_settings(merged)
     return merged
 
 
@@ -680,31 +681,38 @@ def migrate_legacy_config_files(
     return migrated
 
 
-def _read_disk_document_for_update(path: str) -> dict[str, Any]:
-    """读取待更新的 YAML 文档；主配置文件尚不存在时先兼容读取旧 config.py，避免局部写入冲掉旧配置。"""
+def _read_disk_document_for_update(path: str) -> tuple[dict[str, Any], bool]:
+    """返回待更新的文档和 YAML 是否存在，首次保存时沿用旧配置或默认值。"""
     if os.path.isfile(path):
-        return _read_settings_file(path)
+        return _read_settings_file(path), True
     if _is_default_settings_target(path):
-        return read_settings_dict(path=path)
-    return _default_settings_copy()
+        return read_settings_dict(path=path), False
+    return _default_settings_copy(), False
 
 
 def persist_settings_updates(
     updates: Mapping[str, Mapping[str, Any]],
     path: str | None = None,
-) -> None:
-    """将部分配置分组变更原子写入 config/settings.yaml。"""
+) -> dict[str, dict[str, Any]]:
+    """按磁盘配置比较，只写入有变化的字段并返回本次写入内容。"""
     if not updates:
-        return
+        return {}
     target = path or SETTINGS_PATH
     with config_file_write_lock():
         Path(target).parent.mkdir(parents=True, exist_ok=True)
-        doc = _read_disk_document_for_update(target)
-        changed = False
+        doc, from_disk = _read_disk_document_for_update(target)
+        changed: dict[str, dict[str, Any]] = {}
         for group_name, values in updates.items():
             if not isinstance(values, Mapping) or not values:
                 continue
             section = doc.get(group_name)
+            existing = section if from_disk and isinstance(section, dict) else {}
+            fields = {
+                field: value for field, value in values.items()
+                if field not in existing or type(existing[field]) is not type(value) or existing[field] != value
+            }
+            if not fields:
+                continue
             if not isinstance(section, dict):
                 default_section = DEFAULT_SETTINGS.get(group_name)
                 section = (
@@ -713,11 +721,11 @@ def persist_settings_updates(
                     else {}
                 )
                 doc[group_name] = section
-            for field, value in values.items():
-                section[str(field)] = copy.deepcopy(value)
-                changed = True
+            section.update(fields)
+            changed[group_name] = fields
         if changed:
             replace_text_files_atomically(((target, _format_settings_yaml(doc)),))
+        return changed
 
 
 def persist_admin_uids(uids: list[str] | tuple[str, ...], path: str | None = None) -> None:
@@ -726,7 +734,7 @@ def persist_admin_uids(uids: list[str] | tuple[str, ...], path: str | None = Non
     normalized = [str(uid).strip() for uid in uids if str(uid).strip()]
     with config_file_write_lock():
         Path(target).parent.mkdir(parents=True, exist_ok=True)
-        doc = _read_disk_document_for_update(target)
+        doc, _ = _read_disk_document_for_update(target)
         doc["admin_uids"] = normalized
         replace_text_files_atomically(((target, _format_settings_yaml(doc)),))
 
@@ -737,11 +745,11 @@ def persist_area_configs(area_configs: Mapping[str, Any], path: str | None = Non
     normalized = copy.deepcopy(dict(area_configs))
     with config_file_write_lock():
         Path(target).parent.mkdir(parents=True, exist_ok=True)
-        doc = _read_disk_document_for_update(target)
+        doc, _ = _read_disk_document_for_update(target)
         doc["area_configs"] = normalized
         replace_text_files_atomically(((target, _format_settings_yaml(doc)),))
-    AREA_CONFIGS.clear()
-    AREA_CONFIGS.update(normalized)
+        AREA_CONFIGS.clear()
+        AREA_CONFIGS.update(normalized)
 
 
 def read_private_key_pem(
@@ -783,7 +791,7 @@ def build_updated_settings_yaml(
 ) -> str:
     """在已持有写锁的前提下读取并生成合并后的 settings.yaml 文本（供多文件事务复用）。"""
     target = path or SETTINGS_PATH
-    doc = _read_disk_document_for_update(target)
+    doc, _ = _read_disk_document_for_update(target)
     for group_name, values in updates.items():
         if not isinstance(values, Mapping) or not values:
             continue
@@ -835,6 +843,7 @@ __all__ = [
     "SECTION_CONTAINERS",
     "SETTINGS_PATH",
     "WEB_PLAYER_CONFIG",
+    "apply_settings",
     "build_updated_settings_yaml",
     "get_env_locked_fields",
     "load_private_key",
