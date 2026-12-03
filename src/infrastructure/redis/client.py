@@ -16,6 +16,7 @@ from infrastructure.redis.protocol import RedisDataStore
 logger = get_logger("RedisClient")
 
 _redis_client: RedisDataStore | None = None
+_redis_database: tuple | None = None
 _redis_condition = asyncio.Condition()
 _redis_condition_loop: asyncio.AbstractEventLoop | None = None
 # 处于内存降级状态时，每隔该秒数尝试重连一次真实 Redis。
@@ -107,9 +108,9 @@ async def _reconcile_fallback_before_switch(
     await merge_fallback_queues(fallback, target)
 
 
-async def get_redis_client(force_reset: bool = False) -> RedisDataStore:
+async def get_redis_client(force_reset: bool = False, *, preserve_same_database: bool = False) -> RedisDataStore:
     """返回全局共享 Redis 客户端；连接失败时统一回退到内存实现。"""
-    global _redis_client, _last_redis_retry, _redis_generation
+    global _redis_client, _redis_database, _last_redis_retry, _redis_generation
     global _redis_probe_in_flight, _redis_probe_token, _redis_probe_client
     probe_kind = ""
     probe_generation = 0
@@ -125,14 +126,18 @@ async def get_redis_client(force_reset: bool = False) -> RedisDataStore:
         _cond = _condition()
         async with _cond:
             client_replaced = False
-            if reset_pending:
+            if reset_pending or _redis_client is None:
+                database = (REDIS_CONFIG["host"], REDIS_CONFIG["port"], REDIS_CONFIG["db"])
+                keep_fallback = preserve_same_database and database == _redis_database
+                _redis_database = database
                 previous_client = _redis_client
                 previous_is_probed = (
                     _redis_probe_token is not None
                     and _redis_probe_client is previous_client
                 )
                 _redis_generation += 1
-                _redis_client = _InMemoryRedis()
+                if not (keep_fallback and isinstance(previous_client, _InMemoryRedis)):
+                    _redis_client = _InMemoryRedis()
                 _last_redis_retry = 0.0
                 reset_pending = False
                 client_replaced = True
@@ -142,11 +147,6 @@ async def get_redis_client(force_reset: bool = False) -> RedisDataStore:
                     and not previous_is_probed
                 ):
                     retired_clients.append((previous_client, _redis_generation))
-            if _redis_client is None:
-                _redis_generation += 1
-                _redis_client = _InMemoryRedis()
-                _last_redis_retry = 0.0
-                client_replaced = True
 
             if _redis_client is None:
                 raise RuntimeError("Redis 客户端状态异常")

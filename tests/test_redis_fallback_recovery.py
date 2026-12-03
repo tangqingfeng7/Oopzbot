@@ -559,10 +559,19 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
                 self.assertTrue(json.loads(bytes(response.body))["ok"])
                 runtime.reset_redis.assert_not_awaited()
                 self.assertEqual(await queue.get_queue(), [{"name": "离线歌曲"}])
+            fallback = qm._redis_client
+            path.write_text("redis: {socket_timeout: 10}\n", encoding="utf-8")
+            response = await config.admin_reset_config_overrides(runtime)
+            self.assertTrue(json.loads(bytes(response.body))["ok"])
+            runtime.reset_redis.assert_awaited_once_with(force=True)
+            self.assertIs(qm._redis_client, fallback)
+            self.assertEqual(await queue.get_queue(), [{"name": "离线歌曲"}])
+            runtime.reset_redis.reset_mock()
             path.write_text("redis: {db: 1}\n", encoding="utf-8")
             response = await config.admin_reset_config_overrides(runtime)
             self.assertTrue(json.loads(bytes(response.body))["ok"])
             runtime.reset_redis.assert_awaited_once_with(force=True)
+            self.assertEqual(await queue.get_queue(), [])
 
     async def test_partial_merge_keeps_all_areas_usable_and_retries_latest_queues(self) -> None:
         from infrastructure.redis.keys import QUEUE, area_key

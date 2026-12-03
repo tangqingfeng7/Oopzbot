@@ -137,7 +137,7 @@ class WebRuntimeState:
     async def reset_redis(self, force: bool = False) -> None:
         if self.redis_override is not None:
             return
-        self.redis = await get_redis_client(force_reset=True) if force else None
+        self.redis = await get_redis_client(force_reset=True, preserve_same_database=True) if force else None
 
     # ------------------------------------------------------------------
     # 音乐平台共享注册表
