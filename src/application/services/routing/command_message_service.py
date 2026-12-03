@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from application.services.runtime import CommandRuntimeView
+from domain.routing.command_registry import requires_global_admin
 from infrastructure.config.constants import Msg
 from infrastructure.config.logger import get_logger
 
@@ -46,6 +47,10 @@ class MessageContext:
             return ""
         return self.content.replace(bot_mention, "").strip()
 
+    def requires_global_admin(self, bot_mention: str) -> bool:
+        text = self.mention_text(bot_mention) if self.is_mention_command(bot_mention) else self.content
+        return requires_global_admin(text)
+
 
 class CommandMessageService:
     # 冷却记录超过这个数量时顺手清掉已过期的，防止长期运行越积越多。
@@ -81,15 +86,16 @@ class CommandMessageService:
         if not ctx.is_command(self._runtime.bot_mention):
             return False
 
+        global_only = ctx.requires_global_admin(self._runtime.bot_mention)
         if (
-            self._runtime.services.routing.access.is_admin(ctx.user, ctx.area)
+            self._runtime.services.routing.access.is_admin(ctx.user, "" if global_only else ctx.area)
             or self._runtime.services.routing.access.is_public_command(ctx.content, ctx.area)
         ):
             return False
 
         logger.info("Non-admin user %s attempted command: %s", ctx.user, ctx.content[:40])
         await self._sender.send_message(
-            f"{Msg.ERR} 无权限，仅管理员可使用该指令",
+            f"{Msg.ERR} 无权限，仅{'全局' if global_only else ''}管理员可使用该指令",
             channel=ctx.channel,
             area=ctx.area,
         )
@@ -124,7 +130,8 @@ class CommandMessageService:
         enabled, seconds, exempt_admins = self._cooldown_settings()
         if not enabled or seconds <= 0:
             return False
-        if exempt_admins and self._runtime.services.routing.access.is_admin(ctx.user, ctx.area):
+        admin_area = "" if ctx.requires_global_admin(bot_mention) else ctx.area
+        if exempt_admins and self._runtime.services.routing.access.is_admin(ctx.user, admin_area):
             return False
 
         now = self._clock()

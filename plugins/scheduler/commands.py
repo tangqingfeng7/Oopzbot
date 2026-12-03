@@ -90,7 +90,7 @@ class SchedulerCommands:
     # ------------------------------------------------------------------
 
     async def list_scheduled(self, channel: str, area: str) -> None:
-        tasks = await ScheduledMessageDB.get_all()
+        tasks = await ScheduledMessageDB.get_all(in_area=area)
         if not tasks:
             await self._reply("暂无定时消息", channel, area)
             return
@@ -139,7 +139,7 @@ class SchedulerCommands:
         if not task_id.isdigit():
             await self._reply("用法: 删除定时消息 <ID>", channel, area)
             return
-        if await ScheduledMessageDB.delete(int(task_id)):
+        if await ScheduledMessageDB.delete(int(task_id), in_area=area):
             await self._reply(f"定时消息 {task_id} 已删除", channel, area)
         else:
             await self._reply(f"未找到定时消息 {task_id}", channel, area)
@@ -149,8 +149,7 @@ class SchedulerCommands:
         if not task_id.isdigit():
             await self._reply("用法: 开启/关闭定时消息 <ID>", channel, area)
             return
-        if not await ScheduledMessageDB.get_by_id(int(task_id)):
+        if not await ScheduledMessageDB.update(int(task_id), in_area=area, enabled=int(enable)):
             await self._reply(f"未找到定时消息 {task_id}", channel, area)
             return
-        await ScheduledMessageDB.update(int(task_id), enabled=1 if enable else 0)
         await self._reply(f"定时消息 {task_id} {'已启用' if enable else '已停用'}", channel, area)

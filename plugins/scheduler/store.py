@@ -80,27 +80,29 @@ class ScheduledMessageDB:
         return required_database_id(row_id, operation="创建定时消息")
 
     @staticmethod
-    async def update(task_id: int, **fields) -> bool:
+    async def update(task_id: int, *, in_area: str | None = None, **fields) -> bool:
         allowed = {"name", "cron_hour", "cron_minute", "weekdays", "channel_id", "area_id", "message_text", "enabled"}
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
             return False
         updates["updated_at"] = cn_now()
         set_clause = ", ".join(f"{k}=?" for k in updates)
-        values = [*updates.values(), task_id]
+        values = [*updates.values(), task_id, in_area, in_area]
         async with db_connection() as conn:
             cursor = await conn.execute(
-                f"UPDATE scheduled_messages SET {set_clause} WHERE id=?", values
+                f"UPDATE scheduled_messages SET {set_clause} WHERE id=? AND (? IS NULL OR area_id=?)",
+                values,
             )
             updated = cursor.rowcount > 0
             await cursor.close()
         return updated
 
     @staticmethod
-    async def delete(task_id: int) -> bool:
+    async def delete(task_id: int, *, in_area: str | None = None) -> bool:
         async with db_connection() as conn:
             cursor = await conn.execute(
-                "DELETE FROM scheduled_messages WHERE id=?", (task_id,)
+                "DELETE FROM scheduled_messages WHERE id=? AND (? IS NULL OR area_id=?)",
+                (task_id, in_area, in_area),
             )
             deleted = cursor.rowcount > 0
             await cursor.close()
@@ -124,11 +126,12 @@ class ScheduledMessageDB:
         return bool(new_value)
 
     @staticmethod
-    async def get_all() -> list[dict]:
+    async def get_all(*, in_area: str | None = None) -> list[dict]:
         async with db_connection() as conn:
             rows = await fetchall(
                 conn,
-                "SELECT * FROM scheduled_messages ORDER BY cron_hour, cron_minute",
+                "SELECT * FROM scheduled_messages WHERE (? IS NULL OR area_id=?) ORDER BY cron_hour, cron_minute",
+                (in_area, in_area),
             )
         return [dict(row) for row in rows]
 

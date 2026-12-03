@@ -125,6 +125,16 @@ def admin_only_help_topics() -> frozenset[str]:
 
 ADMIN_ONLY_COMMANDS = admin_slash_commands()
 ADMIN_ONLY_MENTION_PREFIXES = admin_mention_prefixes()
+_PLUGIN_MUTATIONS = ("plugin_load", "plugin_unload", "plugin_reload")
+_GLOBAL_SLASH = frozenset(alias for name in _PLUGIN_MUTATIONS for alias in slash_of(name))
+_GLOBAL_MENTION = tuple(alias for name in _PLUGIN_MUTATIONS for alias in mention_of(name))
+
+
+def requires_global_admin(text: str) -> bool:
+    """插件装卸和配置重载影响整个 Bot，使用全局管理员名单。"""
+    if text.startswith("/"):
+        return text.split(maxsplit=1)[0].lower() in _GLOBAL_SLASH
+    return text.startswith(_GLOBAL_MENTION)
 
 
 def is_public_mention_text(text: str) -> bool:

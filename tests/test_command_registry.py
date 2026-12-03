@@ -490,6 +490,52 @@ class SlashAdminGateGuardTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("无权限", call.args[0] if call.args else "")
 
 
+class PluginAdminScopeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_plugin_mutations_use_global_admins_at_both_chat_gates(self) -> None:
+        from unittest.mock import AsyncMock, Mock, patch
+
+        from application.services.routing import command_access_service as access
+        from application.services.routing.command_message_service import CommandMessageService
+        from application.services.routing.mention_command_router import MentionCommandRouter
+        from application.services.routing.slash_command_router import SlashCommandRouter
+
+        runtime = AsyncMock()
+        runtime.bot_mention = "(met)bot(met)"
+        runtime.services.routing.access = access.CommandAccessService(runtime)
+        runtime.plugins.try_dispatch_mention.return_value = False
+        runtime.plugins.try_dispatch_slash.return_value = False
+        runtime.services.interaction.music.handle_mention.return_value = False
+        for kind in ("slash_command", "mention_prefix"):
+            for scope in ("public", "admin_only"):
+                setattr(runtime.plugins, f"has_{scope}_{kind}", Mock(return_value=False))
+        message = CommandMessageService(runtime)
+        slash, mention = SlashCommandRouter(runtime), MentionCommandRouter(runtime)
+        management = runtime.services.plugins.management
+        with (
+            patch.object(access, "ADMIN_UIDS", ["global"]),
+            patch.object(access, "get_area_registry") as registry,
+        ):
+            registry.return_value.get.return_value.admin_uids = ("local",)
+            for name, alias, action in (
+                ("/loadplugin", "启用插件", management.load),
+                ("/unloadplugin", "禁用插件", management.unload),
+                ("/reloadplugin", "重载插件", management.reload_config),
+            ):
+                for router, command in ((slash, name), (mention, alias)):
+                    text = f"{command} scheduler"
+                    content = text if router is slash else f"{runtime.bot_mention} {text}"
+                    for user in ("local", "global"):
+                        with self.subTest(command=command, user=user):
+                            ctx = message.build_context({"content": content, "area": "A", "person": user})
+                            self.assertEqual(await message.reject_unauthorized_command(ctx), user == "local")
+                            action.reset_mock()
+                            await router.dispatch(text, "channel", "A", user)
+                            if user == "global":
+                                action.assert_awaited_once_with("scheduler", "channel", "A")
+                            else:
+                                action.assert_not_awaited()
+
+
 class SlashRouterIdentityIsolationTest(unittest.IsolatedAsyncioTestCase):
     """守卫：slash 路由不得把调用者身份挂在实例字段上。
 

@@ -1,5 +1,5 @@
 from application.services.runtime import CommandRuntimeView, plugins_of, sender_of
-from domain.routing.command_registry import is_public_slash_command, slash_of
+from domain.routing.command_registry import is_public_slash_command, requires_global_admin, slash_of
 from infrastructure.config.constants import Msg
 
 from .builtin_command_actions import build_builtin_command_actions
@@ -134,10 +134,11 @@ class SlashCommandRouter:
         """插件未处理后，在进入任何内置路由前再次校验管理员身份。"""
         if is_public_slash_command(command):
             return False
-        if self._services.routing.access.is_admin(user, area):
+        global_only = requires_global_admin(command)
+        if self._services.routing.access.is_admin(user, "" if global_only else area):
             return False
         await self._sender.send_message(
-            f"{Msg.ERR} 无权限，仅管理员可使用该指令",
+            f"{Msg.ERR} 无权限，仅{'全局' if global_only else ''}管理员可使用该指令",
             channel=channel,
             area=area,
         )
@@ -169,12 +170,11 @@ class SlashCommandRouter:
         if await self._reject_admin_only(command, channel, area, user):
             return
 
-        if self._services.routing.access.is_admin(user, area):
-            for aliases, callback, usage in self._admin_rules(channel, area):
-                if usage is None and await self._dispatch_exact(command, aliases, callback):
-                    return
-                if usage is not None and await self._dispatch_required_arg(command, aliases, raw, callback, usage, channel, area):
-                    return
+        for aliases, callback, usage in self._admin_rules(channel, area):
+            if usage is None and await self._dispatch_exact(command, aliases, callback):
+                return
+            if usage is not None and await self._dispatch_required_arg(command, aliases, raw, callback, usage, channel, area):
+                return
 
         if not raw and await self._dispatch_exact(command, slash_of("help"), lambda: self._actions.interaction.show_help(channel, area, user)):
             return

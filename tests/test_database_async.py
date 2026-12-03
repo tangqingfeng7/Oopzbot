@@ -194,6 +194,29 @@ class ScheduledMessageFlowTest(AsyncDatabaseTestCase):
             [task_id],
         )
 
+    async def test_chat_manages_only_tasks_owned_by_current_area(self) -> None:
+        from plugins.scheduler.commands import SchedulerCommands
+
+        local = await ScheduledMessageDB.create("本域早报", 8, 0, "a1", "A", "早上好")
+        other = await ScheduledMessageDB.create("隔壁晚报", 20, 0, "b1", "B", "晚上好")
+        host = mock.Mock()
+        host.services.routing.access.is_admin.return_value = True
+        host.sender.send_message = mock.AsyncMock()
+        commands = SchedulerCommands(host, mock.Mock())
+        await commands.run("schedule", "list", "", "a2", "A", "admin-a")
+        listing = host.sender.send_message.await_args_list[-1].args[0]
+        self.assertIn("本域早报", listing)
+        self.assertNotIn("隔壁晚报", listing)
+        for action in ("off", "on", "del"):
+            await commands.run("schedule", action, str(other), "a2", "A", "admin-a")
+            self.assertIn("未找到", host.sender.send_message.await_args_list[-1].args[0])
+        self.assertEqual([(r["id"], r["enabled"]) for r in await ScheduledMessageDB.get_all(in_area="B")], [(other, 1)])
+        for action, enabled in (("off", 0), ("on", 1)):
+            await commands.run("schedule", action, str(local), "a2", "A", "admin-a")
+            self.assertEqual((await ScheduledMessageDB.get_all(in_area="A"))[0]["enabled"], enabled)
+        await commands.run("schedule", "del", str(local), "a2", "A", "admin-a")
+        self.assertEqual([r["id"] for r in await ScheduledMessageDB.get_all()], [other])
+
     async def test_weekday_filter_excludes_other_days(self) -> None:
         await ScheduledMessageDB.create(
             "周一提醒", 8, 0, "channel-1", "area-1", "周一了", "0"

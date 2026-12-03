@@ -1,7 +1,11 @@
 import re
 
 from application.services.runtime import CommandRuntimeView, plugins_of, sender_of
-from domain.routing.command_registry import is_public_mention_text, mention_of
+from domain.routing.command_registry import (
+    is_public_mention_text,
+    mention_of,
+    requires_global_admin,
+)
 from infrastructure.config.constants import Msg
 
 from .builtin_command_actions import build_builtin_command_actions
@@ -148,10 +152,11 @@ class MentionCommandRouter:
     async def _reject_admin_only(self, text: str, channel: str, area: str, user: str) -> bool:
         if is_public_mention_text(text):
             return False
-        if self._services.routing.access.is_admin(user, area):
+        global_only = requires_global_admin(text)
+        if self._services.routing.access.is_admin(user, "" if global_only else area):
             return False
         await self._sender.send_message(
-            f"{Msg.ERR} 无权限，仅管理员可使用该指令",
+            f"{Msg.ERR} 无权限，仅{'全局' if global_only else ''}管理员可使用该指令",
             channel=channel,
             area=area,
         )
