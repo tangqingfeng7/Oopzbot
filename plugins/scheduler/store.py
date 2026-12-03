@@ -157,8 +157,9 @@ class ScheduledMessageDB:
                 """SELECT * FROM scheduled_messages
                    WHERE enabled=1
                      AND (cron_hour * 60 + cron_minute) <= ?
+                     AND created_at <= printf('%s %02d:%02d:00', ?, cron_hour, cron_minute)
                      AND last_fired_date != ?""",
-                (current_minutes, today_str),
+                (current_minutes, today_str, today_str),
             )
         weekday_text = str(weekday)
         return [

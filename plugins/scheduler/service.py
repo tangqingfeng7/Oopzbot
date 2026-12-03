@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
+from infrastructure.config.area_config import get_area_registry
 from infrastructure.config.constants import build_mention
 from infrastructure.storage.database import CN_TZ, cn_now
 from plugins._shared.background import IntervalWorker
@@ -48,6 +49,8 @@ class ScheduledMessageService(IntervalWorker):
         for task in tasks:
             if self.stopping:
                 return
+            if not get_area_registry().is_plugin_enabled(task["area_id"], "scheduler"):
+                continue
             try:
                 await self._sender.send_message(
                     task["message_text"],
@@ -85,6 +88,8 @@ class ReminderService(IntervalWorker):
         for r in pending:
             if self.stopping:
                 return
+            if not get_area_registry().is_plugin_enabled(r["area_id"], "scheduler"):
+                continue
             try:
                 uid = r["user_id"]
                 await self._sender.send_message(

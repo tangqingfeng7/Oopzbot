@@ -59,7 +59,7 @@
 | `@bot steam 关注 <游戏名>` | 关注游戏，价格达到史低时自动提醒 |
 | `@bot steam 取关 <ID>` | 取消关注 |
 | `@bot steam 关注列表` | 查看已关注的游戏列表 |
-| `@bot steam 开启推送` / `@bot steam 关闭推送` | 开启/关闭当前频道的 Steam 特惠推送（管理员） |
+| `@bot steam 开启推送` / `@bot steam 关闭推送` | 开启/关闭当前频道的 Steam 特惠推送，候选来自全 Bot 已关注的游戏（管理员） |
 | `@bot steam 帮助` | 查看 Steam 价格插件帮助 |
 | `@bot 个人信息` | 查看个人详细信息 |
 | `@bot 我的资料` | 查看自身详细资料 |
@@ -208,7 +208,7 @@
 | `/steam watch <游戏名>` | 关注游戏，史低时自动提醒 |
 | `/steam unwatch <ID>` | 取消关注 |
 | `/steam watchlist` | 查看已关注的游戏列表 |
-| `/steam push on` / `/steam push off` | 开启/关闭频道 Steam 特惠推送（管理员） |
+| `/steam push on` / `/steam push off` | 开启/关闭频道 Steam 特惠推送，候选来自全 Bot 已关注的游戏（管理员） |
 | `/steam help` | 查看 Steam 价格插件帮助 |
 | `/me` | 查看个人信息 |
 | `/myinfo` | 自身详细资料 |

@@ -61,10 +61,14 @@ class SteamPriceStore:
                 """
             )
             cursor = await connection.execute("PRAGMA table_info(steam_price_log)")
-            if not any(row["name"] == "kind" for row in await cursor.fetchall()):
+            columns = {row["name"] for row in await cursor.fetchall()}
+            await cursor.close()
+            if "kind" not in columns:
                 await connection.execute(
                     "ALTER TABLE steam_price_log ADD COLUMN kind TEXT NOT NULL DEFAULT ''"
                 )
+            if "subscription_id" not in columns:
+                await connection.execute("ALTER TABLE steam_price_log ADD COLUMN subscription_id INTEGER")
             await connection.commit()
 
     async def add_personal_watch(
@@ -189,20 +193,28 @@ class SteamPriceStore:
             )
             return await cursor.fetchone() is not None
 
-    async def has_notified(self, itad_id: str, price: float, kind: str) -> bool:
-        # kind='' 是加列前的旧记录，对两类推送都视为已推送。
+    async def has_watch_candidates(self) -> bool:
+        async with (
+            self._connect() as connection,
+            connection.execute("SELECT 1 FROM steam_watch_personal WHERE itad_id != '' LIMIT 1") as cursor,
+        ):
+            return await cursor.fetchone() is not None
+
+    async def has_notified(self, itad_id: str, price: float, kind: str, subscription_id: int) -> bool:
         async with self._connect() as connection:
             cursor = await connection.execute(
-                "SELECT 1 FROM steam_price_log WHERE itad_id=? AND price=? AND kind IN (?, '')",
-                (itad_id, price, kind),
+                "SELECT 1 FROM steam_price_log WHERE itad_id=? AND price=? AND kind=? AND subscription_id=?",
+                (itad_id, price, kind, subscription_id),
             )
             return await cursor.fetchone() is not None
 
-    async def mark_notified(self, itad_id: str, price: float, discount: int, kind: str) -> None:
+    async def mark_notified(self, kind: str, subscription_id: int, prices: list[tuple[str, float, int]]) -> None:
+        now = cn_now()
         async with self._connect() as connection:
-            await connection.execute(
-                "INSERT INTO steam_price_log (itad_id, price, discount, kind, recorded_at) VALUES (?, ?, ?, ?, ?)",
-                (itad_id, price, discount, kind, cn_now()),
+            await connection.executemany(
+                "INSERT INTO steam_price_log (itad_id, price, discount, kind, subscription_id, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [(game, price, cut, kind, subscription_id, now) for game, price, cut in prices],
             )
             await connection.commit()
 

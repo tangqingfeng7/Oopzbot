@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from infrastructure.config.area_config import get_area_registry
 from infrastructure.config.logger import get_logger
 from plugins._shared.background import IntervalWorker
 
@@ -55,6 +56,8 @@ class DeltaForcePlacePushManager(IntervalWorker):
         area_id = str(sub.get("area_id") or "")
         if not user_id or not channel_id or not area_id:
             return
+        if not get_area_registry().is_plugin_enabled(area_id, "delta_force"):
+            return
         if user_id not in status_by_user:
             token = await self._store.get_active_token(user_id)
             status_by_user[user_id] = await self._api.get_place_status(token) if token else None
@@ -68,11 +71,11 @@ class DeltaForcePlacePushManager(IntervalWorker):
             if isinstance(raw_previous_tasks, list)
             else []
         )
-        for text in self.find_completed_messages(previous_tasks, current_tasks):
-            try:
-                await self._handler.sender.send_message(text, channel=channel_id, area=area_id)
-            except Exception as exc:
-                logger.warning("DeltaForcePlacePush: send completion failed: %s", exc)
+        if not get_area_registry().is_plugin_enabled(area_id, "delta_force"):
+            return
+        messages = self.find_completed_messages(previous_tasks, current_tasks)
+        if messages:
+            await self._handler.sender.send_message("\n".join(messages), channel=channel_id, area=area_id)
         await self._store.update_place_push_snapshot(user_id, channel_id, area_id, current_tasks)
 
     @staticmethod
@@ -121,6 +124,8 @@ class DeltaForcePlacePushManager(IntervalWorker):
         for key, prev in previous_map.items():
             curr = current_map.get(key)
             if curr is None:
+                if int(prev.get("left_time") or 0) == 0:
+                    continue
                 messages.append(
                     f"【三角洲特勤处】{prev.get('place_name') or '设施'} Lv.{prev.get('level') or 0} 的 "
                     f"{prev.get('object_name') or '物品'} 已制造完成。"

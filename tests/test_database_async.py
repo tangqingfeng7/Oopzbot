@@ -181,9 +181,8 @@ class ScheduledMessageFlowTest(AsyncDatabaseTestCase):
         self.assertEqual(await ScheduledMessageDB.get_all(), [])
 
     async def test_due_task_is_returned_once_per_day(self) -> None:
-        task_id = await ScheduledMessageDB.create(
-            "整点播报", 8, 0, "channel-1", "area-1", "整点了", "0,1,2,3,4,5,6"
-        )
+        with mock.patch("plugins.scheduler.store.cn_now", return_value="2026-01-01 08:00:00"):
+            task_id = await ScheduledMessageDB.create("整点播报", 8, 0, "channel-1", "area-1", "整点了")
         due = await ScheduledMessageDB.get_due_tasks(9, 0, 0, "2026-01-01")
         self.assertEqual([t["id"] for t in due], [task_id])
 
@@ -193,6 +192,14 @@ class ScheduledMessageFlowTest(AsyncDatabaseTestCase):
             [t["id"] for t in await ScheduledMessageDB.get_due_tasks(9, 0, 1, "2026-01-02")],
             [task_id],
         )
+
+    async def test_evening_creation_waits_until_next_morning(self) -> None:
+        with mock.patch("plugins.scheduler.store.cn_now", return_value="2026-01-01 20:00:00"):
+            task_id = await ScheduledMessageDB.create("早安", 8, 0, "c", "A", "早上好")
+        self.assertEqual(await ScheduledMessageDB.get_due_tasks(20, 1, 3, "2026-01-01"), [])
+        self.assertEqual(await ScheduledMessageDB.get_due_tasks(7, 59, 4, "2026-01-02"), [])
+        due = await ScheduledMessageDB.get_due_tasks(10, 15, 4, "2026-01-02")
+        self.assertEqual([task["id"] for task in due], [task_id])
 
     async def test_chat_manages_only_tasks_owned_by_current_area(self) -> None:
         from plugins.scheduler.commands import SchedulerCommands
@@ -218,10 +225,98 @@ class ScheduledMessageFlowTest(AsyncDatabaseTestCase):
         self.assertEqual([r["id"] for r in await ScheduledMessageDB.get_all()], [other])
 
     async def test_weekday_filter_excludes_other_days(self) -> None:
-        await ScheduledMessageDB.create(
-            "周一提醒", 8, 0, "channel-1", "area-1", "周一了", "0"
-        )
+        with mock.patch("plugins.scheduler.store.cn_now", return_value="2025-12-31 20:00:00"):
+            await ScheduledMessageDB.create("周一提醒", 8, 0, "channel-1", "area-1", "周一了", "0")
         self.assertEqual(await ScheduledMessageDB.get_due_tasks(9, 0, 3, "2026-01-01"), [])
+
+
+class PushDeliveryTest(AsyncDatabaseTestCase):
+    async def test_steam_retries_only_failed_subscriptions(self) -> None:
+        from plugins.steam_price import SteamPricePlugin
+        from plugins.steam_price.monitor import SteamPriceMonitor
+        from plugins.steam_price.store import SteamPriceStore
+
+        store = SteamPriceStore()
+        await store.setup()
+        handler = mock.Mock()
+        handler.sender.send_message = mock.AsyncMock()
+        plugin = SteamPricePlugin()
+        plugin._store = store
+        await plugin._toggle_channel_push(True, "admin", handler, "offers", "A")
+        reply = handler.sender.send_message.await_args
+        assert reply is not None
+        self.assertIn("目前没有已关注的游戏", reply.args[0])
+        for area in ("A", "B", "C"):
+            await store.add_personal_watch(area, "game", 1, "游戏", 1, 1, "personal", area)
+            await store.subscribe_channel("offers", area)
+        api = mock.AsyncMock()
+        api.itad_price_overview.return_value = {"game": {"current_price": 1, "current_cut": 80}}
+        api.itad_history_low.return_value = {"game": {"price": 1}}
+        monitor = SteamPriceMonitor({}, api, store)
+        monitor._handler = handler
+        delivered = []
+
+        async def send(_text, *, channel, area):
+            if area == "B" and offline:
+                raise ConnectionError("频道暂不可用")
+            delivered.append((area, channel))
+
+        handler.sender.send_message.side_effect = send
+        offline = True
+        with mock.patch("infrastructure.config.area_config.AreaConfigRegistry.is_plugin_enabled",
+                        side_effect=lambda area, name: area != "C"):
+            await monitor._tick()
+            self.assertCountEqual(delivered, [("A", "personal"), ("A", "offers")])
+            offline = False
+            await monitor._tick()
+            await monitor._tick()
+        self.assertCountEqual(delivered, [(a, c) for a in ("A", "B") for c in ("personal", "offers")])
+        await monitor._tick()
+        self.assertCountEqual(delivered, [(a, c) for a in ("A", "B", "C") for c in ("personal", "offers")])
+
+    async def test_delta_push_preserves_disabled_and_failed_targets(self) -> None:
+        from plugins.delta_force.daily_push import DeltaForceDailyKeywordPushManager
+        from plugins.delta_force.place_push import DeltaForcePlacePushManager
+        from plugins.delta_force.store import DeltaForceStore
+
+        store = DeltaForceStore()
+        await store.setup()
+        await store.set_active_token("user", "token")
+        tasks = [{"key": key, "object_name": key, "left_time": 1} for key in ("物品一", "物品二")]
+        for area in ("A", "B", "C"):
+            await store.upsert_place_push_subscription("user", "place", area, tasks)
+            await store.upsert_daily_keyword_push_subscription("daily", area)
+        api = mock.AsyncMock()
+        api.get_place_status.return_value = {"data": {"places": []}}
+        api.get_daily_keyword.return_value = {"data": {"list": [{"secret": "1234"}]}}
+        handler = mock.Mock()
+        delivered = []
+
+        async def send(text, *, channel, area):
+            if area == "B" and offline:
+                raise ConnectionError("暂不可用")
+            if channel == "place":
+                self.assertIn("物品一", text)
+                self.assertIn("物品二", text)
+            delivered.append((area, channel))
+
+        handler.sender.send_message = mock.AsyncMock(side_effect=send)
+        place = DeltaForcePlacePushManager({}, api, store)
+        daily = DeltaForceDailyKeywordPushManager({"daily_keyword_push_time": "00:00"}, api, store)
+        place._handler = daily._handler = handler
+        offline = True
+        with mock.patch("infrastructure.config.area_config.AreaConfigRegistry.is_plugin_enabled",
+                        side_effect=lambda area, name: area != "C"):
+            await place._tick()
+            await daily._tick()
+            remaining = {s["area_id"]: s["last_snapshot"] for s in await store.list_place_push_subscriptions()}
+            self.assertEqual(remaining, {"A": [], "B": tasks, "C": tasks})
+            offline = False
+            await place._tick()
+            await daily._tick()
+        await place._tick()
+        await daily._tick()
+        self.assertCountEqual(delivered, [(a, c) for a in ("A", "B", "C") for c in ("daily", "place")])
 
 
 class ReminderFlowTest(AsyncDatabaseTestCase):
@@ -355,11 +450,15 @@ class MigratedCallSiteTest(AsyncDatabaseTestCase):
     async def test_scheduler_service_tick_marks_task_fired(self) -> None:
         from plugins.scheduler.service import ScheduledMessageService
 
-        task_id = await ScheduledMessageDB.create(
-            "整点播报", 0, 0, "channel-1", "area-1", "整点了", "0,1,2,3,4,5,6"
-        )
+        with mock.patch("plugins.scheduler.store.cn_now", return_value="2020-01-01 00:00:00"):
+            task_id = await ScheduledMessageDB.create("整点播报", 0, 0, "channel-1", "area-1", "整点了")
         sender = mock.AsyncMock()
-        await ScheduledMessageService(sender)._tick()
+        service = ScheduledMessageService(sender)
+        with mock.patch("infrastructure.config.area_config.AreaConfigRegistry.is_plugin_enabled", return_value=False):
+            await service._tick()
+        sender.send_message.assert_not_awaited()
+        self.assertEqual((await ScheduledMessageDB.get_all())[0]["last_fired_date"], "")
+        await service._tick()
 
         sender.send_message.assert_awaited_once()
         task = await ScheduledMessageDB.get_by_id(task_id)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from infrastructure.config.area_config import get_area_registry
 from infrastructure.config.logger import get_logger
 from plugins._shared.background import IntervalWorker
 
@@ -81,13 +82,11 @@ class SteamPriceMonitor(IntervalWorker):
         overviews: dict[str, dict],
         history_lows: dict[str, dict],
     ) -> None:
-        # 同一游戏同一价格只判定一次，本轮所有关注者都收到提醒后再统一落库。
-        already_notified: dict[str, bool] = {}
         for watch in watches:
             if self.stopping:
                 break
             itad_id = watch.get("itad_id") or ""
-            if not itad_id:
+            if not itad_id or not get_area_registry().is_plugin_enabled(watch["area"], "steam_price"):
                 continue
             overview = overviews.get(itad_id, {})
             current_price = overview.get("current_price")
@@ -103,24 +102,24 @@ class SteamPriceMonitor(IntervalWorker):
             trigger_price = history_low if history_low is not None else lowest
             if trigger_price is None or current_price > trigger_price:
                 continue
-            if itad_id not in already_notified:
-                already_notified[itad_id] = await self._store.has_notified(itad_id, current_price, "personal")
-            if not already_notified[itad_id]:
+            watch_id = int(watch["id"])
+            if await self._store.has_notified(itad_id, current_price, "personal", watch_id):
+                continue
+            if not watch.get("channel") or not watch.get("area"):
+                continue
+            if not get_area_registry().is_plugin_enabled(watch["area"], "steam_price"):
+                continue
+            try:
                 await self._send_personal_alert(watch, overview, history)
-
-        for itad_id, notified in already_notified.items():
-            if not notified:
-                overview = overviews[itad_id]
-                await self._store.mark_notified(
-                    itad_id, overview["current_price"], overview.get("current_cut", 0), "personal"
-                )
+            except Exception as exc:
+                logger.warning("Steam 关注 %s 提醒发送失败: %s", watch_id, exc)
+                continue
+            await self._store.mark_notified("personal", watch_id, [(itad_id, current_price, overview.get("current_cut", 0))])
 
     async def _send_personal_alert(self, watch: dict, overview: dict, history: dict) -> None:
         channel = watch.get("channel") or ""
         area = watch.get("area") or ""
         user_id = watch.get("user_id") or ""
-        if not channel or not area:
-            return
 
         name = watch.get("game_name") or "Unknown"
         current = overview.get("current_price")
@@ -160,10 +159,7 @@ class SteamPriceMonitor(IntervalWorker):
         if user_id:
             lines.append(f"@{user_id}")
 
-        try:
-            await self._handler.sender.send_message("\n".join(lines), channel=channel, area=area)
-        except Exception as exc:
-            logger.warning("SteamPriceMonitor: 个人提醒发送失败: %s", exc)
+        await self._handler.sender.send_message("\n".join(lines), channel=channel, area=area)
 
     # ------------------------------------------------------------------
     # 频道特惠推送
@@ -182,21 +178,18 @@ class SteamPriceMonitor(IntervalWorker):
         for itad_id, detail in overviews.items():
             cut = detail.get("current_cut", 0)
             current_price = detail.get("current_price")
-            if (
-                cut >= self._min_discount
-                and current_price is not None
-                and not await self._store.has_notified(itad_id, current_price, "channel")
-            ):
-                detail["_itad_id"] = itad_id
-                detail["_game_name"] = game_names.get(itad_id, "")
-                detail["_appid"] = appid_map.get(itad_id)
-                deals.append(detail)
+            if cut >= self._min_discount and current_price is not None:
+                deals.append({
+                    **detail,
+                    "_itad_id": itad_id,
+                    "_game_name": game_names.get(itad_id, ""),
+                    "_appid": appid_map.get(itad_id),
+                })
 
         if not deals:
             return
 
         deals.sort(key=lambda d: d.get("current_cut", 0), reverse=True)
-        top_deals = deals[:10]
 
         for sub in subs:
             if self.stopping:
@@ -206,19 +199,26 @@ class SteamPriceMonitor(IntervalWorker):
             sub_min = sub.get("min_discount")
             if sub_min is None:
                 sub_min = self._min_discount
-            if not channel or not area:
+            if not channel or not area or not get_area_registry().is_plugin_enabled(area, "steam_price"):
                 continue
-            filtered = [d for d in top_deals if d.get("current_cut", 0) >= sub_min]
-            if filtered:
-                await self._send_channel_deals(filtered, channel, area)
-
-        for deal in top_deals:
-            await self._store.mark_notified(
-                deal.get("_itad_id", ""),
-                deal.get("current_price", 0),
-                deal.get("current_cut", 0),
-                "channel",
-            )
+            sub_id = int(sub["id"])
+            pending = []
+            for deal in deals:
+                if deal["current_cut"] < sub_min:
+                    break
+                if not await self._store.has_notified(deal["_itad_id"], deal["current_price"], "channel", sub_id):
+                    pending.append(deal)
+                    if len(pending) == 10:
+                        break
+            if not pending or not get_area_registry().is_plugin_enabled(area, "steam_price"):
+                continue
+            try:
+                await self._send_channel_deals(pending, channel, area)
+            except Exception as exc:
+                logger.warning("Steam 频道 %s 推送发送失败: %s", channel, exc)
+                continue
+            prices = [(deal["_itad_id"], deal["current_price"], deal["current_cut"]) for deal in pending]
+            await self._store.mark_notified("channel", sub_id, prices)
 
     async def _send_channel_deals(self, deals: list[dict], channel: str, area: str) -> None:
         lines = ["**Steam 特惠推送**", ""]
@@ -253,7 +253,4 @@ class SteamPriceMonitor(IntervalWorker):
                 lines.append("  ".join(link_parts))
             lines.append("")
 
-        try:
-            await self._handler.sender.send_message("\n".join(lines).rstrip(), channel=channel, area=area)
-        except Exception as exc:
-            logger.warning("SteamPriceMonitor: 频道推送发送失败: %s", exc)
+        await self._handler.sender.send_message("\n".join(lines).rstrip(), channel=channel, area=area)

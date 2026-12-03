@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from infrastructure.config.area_config import get_area_registry
 from infrastructure.config.logger import get_logger
 from plugins._shared.background import IntervalWorker
 
@@ -49,6 +50,7 @@ class DeltaForceDailyKeywordPushManager(IntervalWorker):
             sub
             for sub in await self._store.list_daily_keyword_push_subscriptions()
             if str(sub.get("last_push_date") or "") != today and sub.get("channel_id") and sub.get("area_id")
+            and get_area_registry().is_plugin_enabled(sub["area_id"], "delta_force")
         ]
         if not pending:
             return
@@ -62,6 +64,8 @@ class DeltaForceDailyKeywordPushManager(IntervalWorker):
                 return
             channel_id = str(sub["channel_id"])
             area_id = str(sub["area_id"])
+            if not get_area_registry().is_plugin_enabled(area_id, "delta_force"):
+                continue
             try:
                 await self._handler.sender.send_message(text, channel=channel_id, area=area_id)
                 await self._store.mark_daily_keyword_pushed(channel_id, area_id, today)

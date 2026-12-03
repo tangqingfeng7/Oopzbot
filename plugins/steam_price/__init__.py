@@ -34,6 +34,7 @@ _HELP_TEXT = (
     "  @bot steam 关注列表        |  /steam watchlist\n"
     "\n"
     "**频道推送 (管理员)**\n"
+    "  推送全 Bot 已关注游戏的特惠。\n"
     "  @bot steam 开启推送  |  /steam push on\n"
     "  @bot steam 关闭推送  |  /steam push off\n"
     "\n"
@@ -467,11 +468,10 @@ class SteamPricePlugin(PluginCommandMixin, BotModule):
             await self._store.subscribe_channel(channel, area, min_discount)
             if self._monitor and self._api and self._api.configured:
                 self._monitor.ensure_started(self._handler or handler)
-            await self._send(
-                handler,
-                f"已开启当前频道的 Steam 特惠推送 (折扣 >= {min_discount}% 时推送)。",
-                channel, area,
-            )
+            message = f"已开启当前频道的 Steam 推送，全 Bot 已关注的游戏折扣达到 {min_discount}% 时会推送。"
+            if not await self._store.has_watch_candidates():
+                message += "\n目前没有已关注的游戏，可用「@bot steam 关注 <游戏名>」添加。"
+            await self._send(handler, message, channel, area)
         else:
             if not await self._store.is_channel_subscribed(channel, area):
                 await self._send(handler, "当前频道尚未开启 Steam 特惠推送。", channel, area)
