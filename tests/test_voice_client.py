@@ -36,6 +36,23 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
         if not self.controller._closed:
             await self.controller.destroy()
 
+    async def test_rejected_web_controls_leave_playback_unchanged(self) -> None:
+        from domain.playback import AreaId, AreaWebCommand
+
+        handler = Mock(voice=self.controller, _playback_lock=asyncio.Lock())
+        handler._playback_snapshot_locked.return_value.area = AreaId("A")
+        handler._update_play_state_redis = AsyncMock()
+        executor = WebControlExecutor(handler)
+        for action in ("pause", "resume", "seek"):
+            operation = getattr(self.voice, action)
+            operation.return_value = False
+            command = AreaWebCommand(AreaId("A"), action, {"time": 30} if action == "seek" else {})
+            self.assertFalse(await executor.execute(command, Mock()))
+            operation.assert_awaited_once()
+        handler._update_play_state_redis.assert_not_awaited()
+        handler.playback.notify_playing_state_paused.assert_not_called()
+        handler.playback.notify_playing_state_resumed.assert_not_called()
+
     async def test_web_pause_resume_and_stop_update_playback_state(self) -> None:
         handler = Mock(voice=self.controller)
         handler._play_start_time = 0

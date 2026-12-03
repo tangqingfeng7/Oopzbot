@@ -144,7 +144,7 @@ class PlaybackControlService:
             return {"ok": False, "error": "音乐播放服务未就绪"}
         applied = await self._command_dispatcher(command)
         if not applied:
-            return {"ok": False, "error": "当前域未连接语音频道，无法执行播放控制"}
+            return {"ok": False, "error": "播放控制未执行，请检查当前域的语音连接和播放状态"}
         self._notify_change(area_id.value)
         return {"ok": True}
 

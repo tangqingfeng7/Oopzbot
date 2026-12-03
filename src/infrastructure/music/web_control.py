@@ -33,11 +33,11 @@ class WebControlExecutor:
                 elif command.action == "stop":
                     await self._handle_stop(queue)
                 elif command.action == "pause":
-                    await self._handle_pause(queue)
+                    return await self._handle_pause(queue)
                 elif command.action == "resume":
-                    await self._handle_resume(queue)
+                    return await self._handle_resume(queue)
                 elif command.action == "seek":
-                    await self._handle_seek(queue, cast(float, command.payload["time"]))
+                    return await self._handle_seek(queue, cast(float, command.payload["time"]))
                 elif command.action == "notify":
                     await self._handle_notify(queue, command.payload, command.area.value)
                 else:
@@ -143,7 +143,7 @@ class WebControlExecutor:
         await self.h._leave_current_voice_channel()
         self.h.playback.notify_playing_state_stopped()
 
-    async def _handle_pause(self, queue):
+    async def _handle_pause(self, queue) -> bool:
         if self.h.voice and self.h.voice.available and await self.h.voice.service.pause():
             self.h.voice.set_playing(False)
             elapsed = time.time() - self.h._play_start_time
@@ -153,16 +153,18 @@ class WebControlExecutor:
                 pause_elapsed=elapsed,
             )
             self.h.playback.notify_playing_state_paused()
+            return True
+        return False
 
-    async def _handle_resume(self, queue):
+    async def _handle_resume(self, queue) -> bool:
         if not (self.h.voice and self.h.voice.available and await self.h.voice.service.resume()):
-            return
+            return False
         self.h.voice.set_playing(True)
         self.h.playback.notify_playing_state_resumed()
         try:
             ps = await queue.get_play_state()
             if not ps:
-                return
+                return True
             elapsed = ps.get("pause_elapsed", 0)
             self.h._play_start_time = time.time() - elapsed
             await self.h._update_play_state_redis(
@@ -173,12 +175,13 @@ class WebControlExecutor:
             )
         except Exception as e:
             logger.debug(f"执行 resume 时读取 play_state 失败: {e}")
+        return True
 
-    async def _handle_seek(self, queue, seek_time: float):
+    async def _handle_seek(self, queue, seek_time: float) -> bool:
         if not (self.h.voice and self.h.voice.available):
-            return
+            return False
         if not await self.h.voice.service.seek(seek_time):
-            return
+            return False
         was_paused = False
         try:
             ps = await queue.get_play_state()
@@ -193,6 +196,7 @@ class WebControlExecutor:
             paused=was_paused,
             pause_elapsed=seek_time if was_paused else None,
         )
+        return True
 
     async def _handle_volume(self, vol: int):
         redis_client = await get_redis_client()

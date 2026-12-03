@@ -282,15 +282,19 @@ export function PlayerApp() {
     if (!status?.playing) return;
     const nextPaused = !status.paused;
     const action = nextPaused ? "pause" : "resume";
-    setStatus((prev) => (prev ? { ...prev, paused: nextPaused } : prev));
     try {
       const res = await sendControl({ action });
-      if (res.ok) toast(nextPaused ? "已暂停" : "继续播放");
-      else toast(res.error || "操作失败");
+      if (res.ok) {
+        setStatus((prev) => (prev ? { ...prev, paused: nextPaused } : prev));
+        toast(nextPaused ? "已暂停" : "继续播放");
+      } else {
+        toast(res.error || "操作失败");
+      }
     } catch {
       toast("操作失败：网络错误");
     }
-  }, [status?.playing, status?.paused, toast]);
+    await syncStatus();
+  }, [status?.playing, status?.paused, syncStatus, toast]);
 
   const handleControl = useCallback(
     async (action: "next" | "clear") => {
@@ -331,14 +335,20 @@ export function PlayerApp() {
   }, [playMode, toast]);
 
   const handleSeek = useCallback(async (sec: number) => {
-    progressBaseRef.current = { sec, ts: Date.now() };
-    setProgress(sec);
     try {
-      await sendControl({ action: "seek", time: Math.round(sec) });
+      const time = Math.round(sec);
+      const res = await sendControl({ action: "seek", time });
+      if (res.ok) {
+        progressBaseRef.current = { sec: time, ts: Date.now() };
+        setProgress(time);
+      } else {
+        toast(res.error || "调整进度失败");
+      }
     } catch {
-      // ignore
+      toast("调整进度失败：网络错误");
     }
-  }, []);
+    await syncStatus();
+  }, [syncStatus, toast]);
 
   const handleVolumeChange = useCallback((val: number) => {
     const clamped = clampVolume(val, 50);
