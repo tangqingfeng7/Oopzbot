@@ -4,12 +4,20 @@ export interface NavItem {
   label: string;
   code: string;
   isPlugin?: boolean;
+  ui_module?: string;
+  ui_api_version?: number;
+  plugin_name?: string;
+  plugin_version?: string;
 }
 
 export interface PluginNavSeed {
   key: string;
   href: string;
   label: string;
+  ui_module?: string;
+  ui_api_version?: number;
+  plugin_name?: string;
+  plugin_version?: string;
 }
 
 export function getAdminBase(): string {
@@ -59,6 +67,10 @@ export function buildNavItems(plugins: PluginNavSeed[]): NavItem[] {
     label: p.label,
     code: p.key.toUpperCase().replace(/[^A-Z0-9]+/g, " "),
     isPlugin: true,
+    ui_module: p.ui_module ? adminUrl(p.ui_module) : "",
+    ui_api_version: typeof p.ui_api_version === "number" ? p.ui_api_version : 1,
+    plugin_name: p.plugin_name || "",
+    plugin_version: p.plugin_version || "",
   }));
   return [...core, ...mapped];
 }

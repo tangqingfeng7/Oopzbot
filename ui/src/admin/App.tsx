@@ -17,6 +17,7 @@ import {
   type PluginNavSeed,
 } from "./lib/api";
 import { AppContext, type StatusKind } from "./lib/context";
+import { DynamicPluginPage } from "./lib/pluginHost";
 import { errorMessage, type AdminAuthMeResponse, type AdminNavResponse } from "./lib/types";
 import { OverviewPage } from "./pages/OverviewPage";
 import { MusicPage } from "./pages/MusicPage";
@@ -27,12 +28,6 @@ import { AreasPage } from "./pages/AreasPage";
 import { ArticlesPage } from "./pages/ArticlesPage";
 import { PluginsPage } from "./pages/PluginsPage";
 import { SystemPage } from "./pages/SystemPage";
-import {
-  ActivityPage,
-  KeywordReplyPage,
-  SchedulerPage,
-  ScreenSharePage,
-} from "./pages/PluginPages";
 
 const BUILTIN_PAGE_KEYS = new Set([
   "dashboard",
@@ -44,10 +39,6 @@ const BUILTIN_PAGE_KEYS = new Set([
   "articles",
   "plugins",
   "system",
-  "keyword-reply",
-  "scheduler",
-  "screen-share",
-  "activity",
 ]);
 
 const pageVariants = {
@@ -146,8 +137,8 @@ export function App() {
     (nextKey: string, push = true) => {
       const target = navItems.find((n) => n.key === nextKey);
       if (!target) return;
-      // 主前端没有内置组件的插件页面，直接跳到插件注册的独立地址
-      if (!BUILTIN_PAGE_KEYS.has(target.key)) {
+      // 既非内置页也未声明动态前端模块的外部插件，直接跳到其独立地址
+      if (!BUILTIN_PAGE_KEYS.has(target.key) && !target.ui_module) {
         window.location.assign(target.href);
         return;
       }
@@ -241,21 +232,10 @@ export function App() {
       case "articles": return <ArticlesPage />;
       case "plugins": return <PluginsPage />;
       case "system": return <SystemPage />;
-      case "keyword-reply": return <KeywordReplyPage />;
-      case "scheduler": return <SchedulerPage />;
-      case "screen-share": return <ScreenSharePage />;
-      case "activity": return <ActivityPage />;
       default: {
         const externalPlugin = navItems.find((n) => n.key === activeKey && n.isPlugin);
         if (externalPlugin) {
-          return (
-            <div className="ed-empty" style={{ margin: "auto", display: "grid", gap: 12, justifyItems: "center" }}>
-              <div>「{externalPlugin.label}」页面由插件独立提供</div>
-              <EdButton variant="primary" onClick={() => window.location.assign(externalPlugin.href)}>
-                打开插件页面
-              </EdButton>
-            </div>
-          );
+          return <DynamicPluginPage item={externalPlugin} />;
         }
         return <OverviewPage />;
       }

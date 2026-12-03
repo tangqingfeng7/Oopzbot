@@ -602,16 +602,43 @@ export interface ClearHistoryResponse {
 }
 
 /* ============================================================================
-   Plugins & Plugin Pages
+   Plugins & Cloud Market
    ============================================================================ */
 
 export interface LoadedPlugin {
   name: string;
   description?: string;
   version?: string;
+  author?: string;
   builtin?: boolean;
   mention_prefixes?: string[];
   slash_commands?: string[];
+  origin?: "market" | "local" | string;
+  source_id?: string;
+  installed_at?: string;
+  updated_at?: string;
+  has_admin_ui?: boolean;
+}
+
+export interface InstalledPluginItem {
+  id?: string;
+  name: string;
+  origin: "market" | "local" | string;
+  version?: string;
+  description?: string;
+  author?: string;
+  source_id?: string;
+  installed_at?: string;
+  updated_at?: string;
+  loaded: boolean;
+  desired: boolean;
+  builtin?: boolean;
+  mention_prefixes?: string[];
+  slash_commands?: string[];
+  compatible?: boolean;
+  compatibility_error?: string;
+  missing_dependencies?: string[];
+  has_admin_ui?: boolean;
 }
 
 export interface PluginsListResponse {
@@ -619,6 +646,101 @@ export interface PluginsListResponse {
   loaded?: LoadedPlugin[];
   desired_plugins?: string[];
   available?: string[];
+  installed?: InstalledPluginItem[];
+  plugins_dir?: string;
+  bot_version?: string;
+  ui_api_version?: number;
+}
+
+export interface MarketSourceItem {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+}
+
+export interface MarketSourceError {
+  source_id: string;
+  source_name?: string;
+  url?: string;
+  error: string;
+}
+
+export interface MarketPluginItem {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  source_id: string;
+  source_name: string;
+  download_url: string;
+  sha256: string;
+  size: number;
+  min_bot_version?: string;
+  ui_api_version?: number | null;
+  python_dependencies?: string[];
+  tags?: string[];
+  commands?: string[];
+  has_admin_ui?: boolean;
+  homepage?: string;
+  changelog?: string;
+  compatible: boolean;
+  compatibility_error?: string;
+  missing_dependencies?: string[];
+  installed: boolean;
+  install_origin?: "market" | "local" | "";
+  installed_version?: string;
+  loaded?: boolean;
+  update_available?: boolean;
+}
+
+export interface MarketCatalogResponse {
+  ok?: boolean;
+  plugins?: MarketPluginItem[];
+  sources?: MarketSourceItem[];
+  source_errors?: MarketSourceError[];
+  fetched_at?: string;
+  bot_version?: string;
+  ui_api_version?: number;
+}
+
+export interface MarketSettings {
+  plugins_dir: string;
+  resolved_plugins_dir?: string;
+  proxy: string;
+  effective_proxy?: string;
+  github_mirror: string;
+  cache_ttl_seconds: number;
+  sources: MarketSourceItem[];
+  bot_version?: string;
+  ui_api_version?: number;
+  env_locked?: Record<string, string>;
+}
+
+export interface MarketSettingsResponse {
+  ok?: boolean;
+  settings?: MarketSettings;
+}
+
+export interface MarketActionResponse extends ApiMessageResponse {
+  code?: string;
+  plugin_id?: string;
+  version?: string;
+  previous_version?: string;
+  installed?: boolean;
+  loaded?: boolean;
+  load_error?: string;
+  rolled_back?: boolean;
+  config_purged?: boolean;
+}
+
+export interface MarketUpdateAllResponse {
+  ok?: boolean;
+  checked?: number;
+  updated?: number;
+  failed?: number;
+  results?: MarketActionResponse[];
 }
 
 export interface SchemaFieldDef {
@@ -646,97 +768,6 @@ export interface PluginConfigResponse {
 
 export interface PluginConfigSaveResponse extends ApiMessageResponse {
   reload?: string;
-}
-
-export interface KeywordRepliesResponse {
-  ok?: boolean;
-  keyword_replies?: Record<string, string>;
-}
-
-export interface ScheduledMessageItem {
-  id: number | string;
-  name: string;
-  cron_hour: number;
-  cron_minute: number;
-  weekdays: string;
-  message_text?: string;
-  enabled?: boolean;
-}
-
-export interface ScheduledMessageTemplate {
-  key: string;
-  name: string;
-  cron_hour: number;
-  cron_minute: number;
-  weekdays: string;
-  message_text?: string;
-}
-
-export interface ReminderItem {
-  id: number | string;
-  user_id?: string;
-  fire_at?: string;
-  message_text?: string;
-}
-
-export interface ScheduledMessagesResponse {
-  ok?: boolean;
-  items?: ScheduledMessageItem[];
-}
-
-export interface ScheduledMessageTemplatesResponse {
-  ok?: boolean;
-  items?: ScheduledMessageTemplate[];
-}
-
-export interface RemindersResponse {
-  ok?: boolean;
-  items?: ReminderItem[];
-}
-
-export interface ScreenShareItem {
-  id: string;
-  channel: string;
-  channel_name?: string;
-  area: string;
-  area_name?: string;
-  presenter_uid: string;
-  presenter_name?: string;
-  ready_at?: number | string;
-  viewer_url?: string;
-}
-
-export interface ScreenSharesResponse {
-  ok?: boolean;
-  shares?: ScreenShareItem[];
-}
-
-export interface MessageStatsOverviewResponse {
-  ok?: boolean;
-  today_messages?: number;
-  week_messages?: number;
-  active_users_today?: number;
-}
-
-export interface DailyStatPoint {
-  date: string;
-  total: number;
-}
-
-export interface MessageStatsDailyResponse {
-  ok?: boolean;
-  daily?: DailyStatPoint[];
-}
-
-export interface RankingItem {
-  user_id?: string;
-  display_name?: string;
-  total: number;
-}
-
-export interface MessageStatsRankingResponse {
-  ok?: boolean;
-  ranking?: RankingItem[];
 }
 
 /* ============================================================================
