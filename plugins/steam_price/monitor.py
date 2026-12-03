@@ -97,9 +97,8 @@ class SteamPriceMonitor(IntervalWorker):
             history_low = history.get("price")
             lowest = overview.get("lowest_price")
 
-            await self._store.update_watch_price(int(watch["id"]), current_price, history_low or lowest)
-
             trigger_price = history_low if history_low is not None else lowest
+            await self._store.update_watch_price(int(watch["id"]), current_price, trigger_price)
             if trigger_price is None or current_price > trigger_price:
                 continue
             watch_id = int(watch["id"])

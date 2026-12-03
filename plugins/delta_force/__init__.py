@@ -627,7 +627,9 @@ class DeltaForcePlugin(PluginCommandMixin, BotModule):
             await self._send(handler, f"开启失败：{err}", channel, area)
             return
         snapshot = self._push.extract_active_tasks(payload)
-        await self._push.subscribe(user, channel, area, snapshot)
+        if not await self._push.subscribe(user, channel, area, snapshot, token=token):
+            await self._send(handler, "当前账号已变更，请重新开启特勤处推送。", channel, area)
+            return
         self._push.ensure_started(self._handler or handler)
         await self._send(handler, "已开启当前频道的特勤处制造完成推送。", channel, area)
 

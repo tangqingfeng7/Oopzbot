@@ -49,13 +49,18 @@ class ScheduledMessageService(IntervalWorker):
         for task in tasks:
             if self.stopping:
                 return
-            if not get_area_registry().is_plugin_enabled(task["area_id"], "scheduler"):
+            channel = task["channel_id"].strip()
+            area = task["area_id"].strip()
+            if not channel or not area:
+                self._logger.warning("定时消息缺少频道或域，已跳过: id=%s", task["id"])
+                continue
+            if not get_area_registry().is_plugin_enabled(area, "scheduler"):
                 continue
             try:
                 await self._sender.send_message(
                     task["message_text"],
-                    channel=task["channel_id"],
-                    area=task["area_id"],
+                    channel=channel,
+                    area=area,
                 )
                 self._logger.info("定时消息已发送: [%s] %s", task["name"], task["message_text"][:40])
                 await ScheduledMessageDB.mark_fired(task["id"], today)

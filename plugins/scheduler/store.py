@@ -15,6 +15,20 @@ from infrastructure.storage.database import (
 )
 
 
+def normalize_weekdays(value: str) -> str:
+    days = {part.strip() for part in str(value).split(",")}
+    if not days.issubset({"0", "1", "2", "3", "4", "5", "6"}):
+        raise ValueError("星期需填写 0 至 6 的数字，用逗号分隔")
+    return ",".join(sorted(days))
+
+
+def _target_id(value: str) -> str:
+    target = str(value or "").strip()
+    if not target:
+        raise ValueError("channel_id/area_id 不能为空")
+    return target
+
+
 async def init_scheduler_tables() -> None:
     """初始化定时消息与提醒表及索引（幂等）。"""
     async with db_connection() as conn:
@@ -66,6 +80,9 @@ class ScheduledMessageDB:
         message_text: str,
         weekdays: str = "0,1,2,3,4,5,6",
     ) -> int:
+        channel_id = _target_id(channel_id)
+        area_id = _target_id(area_id)
+        weekdays = normalize_weekdays(weekdays)
         now = cn_now()
         async with db_connection() as conn:
             cursor = await conn.execute(
@@ -85,10 +102,21 @@ class ScheduledMessageDB:
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
             return False
-        updates["updated_at"] = cn_now()
-        set_clause = ", ".join(f"{k}=?" for k in updates)
-        values = [*updates.values(), task_id, in_area, in_area]
         async with db_connection() as conn:
+            row = await fetchone(
+                conn,
+                "SELECT channel_id, area_id FROM scheduled_messages WHERE id=? AND (? IS NULL OR area_id=?)",
+                (task_id, in_area, in_area),
+            )
+            if not row:
+                return False
+            for key in ("channel_id", "area_id"):
+                updates[key] = _target_id(updates.get(key, row[key]))
+            if "weekdays" in updates:
+                updates["weekdays"] = normalize_weekdays(updates["weekdays"])
+            updates["updated_at"] = cn_now()
+            set_clause = ", ".join(f"{k}=?" for k in updates)
+            values = [*updates.values(), task_id, in_area, in_area]
             cursor = await conn.execute(
                 f"UPDATE scheduled_messages SET {set_clause} WHERE id=? AND (? IS NULL OR area_id=?)",
                 values,
@@ -161,12 +189,15 @@ class ScheduledMessageDB:
                      AND last_fired_date != ?""",
                 (current_minutes, today_str, today_str),
             )
-        weekday_text = str(weekday)
-        return [
-            task
-            for task in (dict(row) for row in rows)
-            if weekday_text in task["weekdays"].split(",")
-        ]
+        due = []
+        for row in rows:
+            try:
+                weekdays = normalize_weekdays(row["weekdays"])
+            except ValueError:
+                continue
+            if str(weekday) in weekdays.split(","):
+                due.append(dict(row))
+        return due
 
     @staticmethod
     async def mark_fired(task_id: int, date_str: str) -> None:

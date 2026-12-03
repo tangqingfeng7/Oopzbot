@@ -51,7 +51,7 @@ async def admin_scheduled_message_template_apply(template_key: str, request: Req
         return JSONResponse({"ok": False, "error": "channel_id/area_id 不能为空"}, status_code=400)
     name = str(body.get("name") or template["name"]).strip()
     message_text = str(body.get("message_text") or template["message_text"]).strip()
-    weekdays = str(body.get("weekdays") or template["weekdays"]).strip()
+    weekdays = str(body.get("weekdays", template["weekdays"]))
     try:
         cron_hour = int(body.get("cron_hour", template["cron_hour"]))
         cron_minute = int(body.get("cron_minute", template["cron_minute"]))
@@ -62,15 +62,18 @@ async def admin_scheduled_message_template_apply(template_key: str, request: Req
         return cron_error
     if not name or not message_text:
         return JSONResponse({"ok": False, "error": "name/message_text 不能为空"}, status_code=400)
-    task_id = await ScheduledMessageDB.create(
-        name=name,
-        cron_hour=cron_hour,
-        cron_minute=cron_minute,
-        channel_id=channel_id,
-        area_id=area_id,
-        message_text=message_text,
-        weekdays=weekdays,
-    )
+    try:
+        task_id = await ScheduledMessageDB.create(
+            name=name,
+            cron_hour=cron_hour,
+            cron_minute=cron_minute,
+            channel_id=channel_id,
+            area_id=area_id,
+            message_text=message_text,
+            weekdays=weekdays,
+        )
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "id": task_id, "template": template["key"]})
 
 
@@ -92,11 +95,14 @@ async def admin_scheduled_messages_create(request: Request):
     message_text = str(body.get("message_text") or "").strip()
     if not name or not channel_id or not area_id or not message_text:
         return JSONResponse({"ok": False, "error": "name/channel_id/area_id/message_text 不能为空"}, status_code=400)
-    task_id = await ScheduledMessageDB.create(
-        name=name, cron_hour=hour, cron_minute=minute,
-        channel_id=channel_id, area_id=area_id, message_text=message_text,
-        weekdays=weekdays,
-    )
+    try:
+        task_id = await ScheduledMessageDB.create(
+            name=name, cron_hour=hour, cron_minute=minute,
+            channel_id=channel_id, area_id=area_id, message_text=message_text,
+            weekdays=weekdays,
+        )
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, "id": task_id})
 
 
@@ -112,7 +118,10 @@ async def admin_scheduled_messages_update(task_id: int, request: Request):
         cron_error = _cron_range_error(hour, minute)
         if cron_error:
             return cron_error
-    updated = await ScheduledMessageDB.update(task_id, **body)
+    try:
+        updated = await ScheduledMessageDB.update(task_id, **body)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     if not updated:
         return JSONResponse({"ok": False, "error": "未找到或无变更"}, status_code=404)
     return JSONResponse({"ok": True})

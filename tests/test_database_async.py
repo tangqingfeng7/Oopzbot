@@ -224,6 +224,45 @@ class ScheduledMessageFlowTest(AsyncDatabaseTestCase):
         await commands.run("schedule", "del", str(local), "a2", "A", "admin-a")
         self.assertEqual([r["id"] for r in await ScheduledMessageDB.get_all()], [other])
 
+    async def test_scheduler_validates_effective_target_and_skips_incomplete_rows(self) -> None:
+        from plugins.scheduler import admin
+        from plugins.scheduler.service import ScheduledMessageService
+
+        with mock.patch("plugins.scheduler.store.cn_now", return_value="2020-01-01 00:00:00"):
+            task_id = await ScheduledMessageDB.create("早报", 0, 0, "c", "A", "早上好")
+        for fields in ({"area_id": " "}, {"channel_id": None}, {"weekdays": "1,7"}):
+            with mock.patch.object(admin, "read_json_body", return_value=fields):
+                response = await admin.admin_scheduled_messages_update(task_id, mock.Mock())
+                self.assertEqual(response.status_code, 400)
+        task = (await ScheduledMessageDB.get_all())[0]
+        self.assertEqual((task["channel_id"], task["area_id"]), ("c", "A"))
+        async with db_connection() as conn:
+            await conn.execute("UPDATE scheduled_messages SET channel_id=' '")
+        with self.assertRaises(ValueError):
+            await ScheduledMessageDB.update(task_id, area_id="B")
+        sender = mock.AsyncMock()
+        await ScheduledMessageService(sender)._tick()
+        sender.send_message.assert_not_awaited()
+        self.assertEqual((await ScheduledMessageDB.get_all())[0]["last_fired_date"], "")
+        await ScheduledMessageDB.update(task_id, channel_id=" c2 ")
+        self.assertEqual((await ScheduledMessageDB.get_all())[0]["channel_id"], "c2")
+
+    async def test_schedule_weekdays_match_chat_and_existing_rows(self) -> None:
+        from plugins.scheduler.commands import SchedulerCommands
+
+        host = mock.Mock()
+        host.sender.send_message = mock.AsyncMock()
+        commands = SchedulerCommands(host, mock.Mock())
+        with mock.patch("plugins.scheduler.store.cn_now", return_value="2020-01-01 00:00:00"):
+            await commands.add_scheduled("08:00 [0, 1, 2, 1] 早上好", "c", "A")
+            await commands.add_scheduled("08:00 [0,7] 错误星期", "c", "A")
+        tasks = await ScheduledMessageDB.get_all()
+        self.assertEqual([(t["weekdays"], t["message_text"]) for t in tasks], [("0,1,2", "早上好")])
+        async with db_connection() as conn:
+            await conn.execute("UPDATE scheduled_messages SET weekdays='0, 1, 2'")
+        due = await ScheduledMessageDB.get_due_tasks(9, 0, 1, "2026-01-06")
+        self.assertEqual([t["id"] for t in due], [tasks[0]["id"]])
+
     async def test_weekday_filter_excludes_other_days(self) -> None:
         with mock.patch("plugins.scheduler.store.cn_now", return_value="2025-12-31 20:00:00"):
             await ScheduledMessageDB.create("周一提醒", 8, 0, "channel-1", "area-1", "周一了", "0")
@@ -274,6 +313,85 @@ class PushDeliveryTest(AsyncDatabaseTestCase):
         await monitor._tick()
         self.assertCountEqual(delivered, [(a, c) for a in ("A", "B", "C") for c in ("personal", "offers")])
 
+    async def test_steam_keeps_zero_history_low(self) -> None:
+        from plugins.steam_price.monitor import SteamPriceMonitor
+        from plugins.steam_price.store import SteamPriceStore
+
+        store = SteamPriceStore()
+        await store.setup()
+        await store.add_personal_watch("u", "game", 1, "游戏", 10, 5, "c", "A")
+        monitor = SteamPriceMonitor({}, mock.AsyncMock(), store)
+        await monitor._check_personal_alerts(
+            await store.get_all_personal_watches(),
+            {"game": {"current_price": 8, "lowest_price": 5}},
+            {"game": {"price": 0.0}},
+        )
+        self.assertEqual((await store.get_all_personal_watches())[0]["lowest_price"], 0.0)
+
+    async def test_delta_existing_subscriptions_keep_snapshot_on_upgrade(self) -> None:
+        from plugins.delta_force.store import DeltaForceStore
+
+        async with db_connection() as conn:
+            await conn.executescript(
+                """
+                CREATE TABLE delta_force_place_push (
+                    user_id TEXT, channel_id TEXT, area_id TEXT, last_snapshot TEXT, updated_at TEXT,
+                    PRIMARY KEY (user_id, channel_id, area_id)
+                );
+                INSERT INTO delta_force_place_push VALUES ('user','c','A','[{"key":"item"}]','2026-01-01');
+                """
+            )
+        store = DeltaForceStore()
+        await store.setup()
+        await store.setup()
+        row = (await store.list_place_push_subscriptions())[0]
+        self.assertEqual(row["last_snapshot"], [{"key": "item"}])
+        self.assertEqual(row["pending_messages"], [])
+
+    async def test_delta_retry_survives_restart_and_account_switch_resets_observations(self) -> None:
+        from plugins.delta_force.place_push import DeltaForcePlacePushManager
+        from plugins.delta_force.store import DeltaForceStore
+
+        store = DeltaForceStore()
+        await store.setup()
+        await store.set_active_token("user", "first")
+        active = {"data": {"places": [
+            {"placeName": "工作台", "level": 1, "objectDetail": {"name": "工具"}, "leftTime": 60}
+        ]}}
+        empty = {"data": {"places": []}}
+        tasks = DeltaForcePlacePushManager.extract_active_tasks(active)
+        await store.upsert_place_push_subscription("user", "c", "A", tasks, token="first")
+        api = mock.AsyncMock()
+        api.get_place_status.return_value = empty
+        handler = mock.Mock()
+        handler.sender.send_message = mock.AsyncMock(side_effect=ConnectionError())
+        worker = DeltaForcePlacePushManager({}, api, store)
+        worker._handler = handler
+        await worker._tick()
+        await store.set_active_token("user", "first")
+        api.get_place_status.return_value = active
+        handler.sender.send_message = mock.AsyncMock()
+        worker = DeltaForcePlacePushManager({}, api, DeltaForceStore())
+        worker._handler = handler
+        await worker._tick()
+        await worker._tick()
+        handler.sender.send_message.assert_awaited_once()
+
+        async def switch_during_request(token):
+            await store.set_active_token("user", "second")
+            return empty
+
+        api.get_place_status.side_effect = switch_during_request
+        await worker._tick()
+        api.get_place_status.side_effect = None
+        api.get_place_status.return_value = empty
+        await worker._tick()
+        handler.sender.send_message.assert_awaited_once()
+        api.get_place_status.assert_awaited_with("second")
+        self.assertFalse(await worker.subscribe("user", "c", "A", tasks, token="first"))
+        row = (await store.list_place_push_subscriptions())[0]
+        self.assertEqual((row["last_snapshot"], row["pending_messages"]), ([], []))
+
     async def test_delta_push_preserves_disabled_and_failed_targets(self) -> None:
         from plugins.delta_force.daily_push import DeltaForceDailyKeywordPushManager
         from plugins.delta_force.place_push import DeltaForcePlacePushManager
@@ -284,7 +402,7 @@ class PushDeliveryTest(AsyncDatabaseTestCase):
         await store.set_active_token("user", "token")
         tasks = [{"key": key, "object_name": key, "left_time": 1} for key in ("物品一", "物品二")]
         for area in ("A", "B", "C"):
-            await store.upsert_place_push_subscription("user", "place", area, tasks)
+            await store.upsert_place_push_subscription("user", "place", area, tasks, token="token")
             await store.upsert_daily_keyword_push_subscription("daily", area)
         api = mock.AsyncMock()
         api.get_place_status.return_value = {"data": {"places": []}}
@@ -309,8 +427,11 @@ class PushDeliveryTest(AsyncDatabaseTestCase):
                         side_effect=lambda area, name: area != "C"):
             await place._tick()
             await daily._tick()
-            remaining = {s["area_id"]: s["last_snapshot"] for s in await store.list_place_push_subscriptions()}
-            self.assertEqual(remaining, {"A": [], "B": tasks, "C": tasks})
+            remaining = {s["area_id"]: s for s in await store.list_place_push_subscriptions()}
+            self.assertEqual(remaining["A"]["pending_messages"], [])
+            self.assertEqual(remaining["B"]["last_snapshot"], [])
+            self.assertEqual(len(remaining["B"]["pending_messages"]), 2)
+            self.assertEqual(remaining["C"]["last_snapshot"], tasks)
             offline = False
             await place._tick()
             await daily._tick()

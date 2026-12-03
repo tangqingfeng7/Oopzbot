@@ -114,7 +114,9 @@ export function KeywordReplyPage() {
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 function fmtWeekdays(wd: string) {
   if (!wd) return "-";
-  const nums = String(wd).split(",").map(Number);
+  const days = wd.split(",").map((day) => day.trim());
+  if (days.some((day) => !/^[0-6]$/.test(day))) return "星期格式有误";
+  const nums = Array.from(new Set(days.map(Number))).sort();
   if (nums.length === 7) return "每天";
   return nums.map((n) => "周" + (WEEKDAYS[n] || n)).join(" · ");
 }
@@ -156,7 +158,7 @@ export function SchedulerPage() {
           name: form.name.trim(),
           cron_hour: parseInt(form.hour || "0", 10),
           cron_minute: parseInt(form.minute || "0", 10),
-          weekdays: form.weekdays.trim() || "0,1,2,3,4,5,6",
+          weekdays: form.weekdays.trim(),
           channel_id: form.channel.trim(),
           area_id: form.area.trim(),
           message_text: form.text.trim(),

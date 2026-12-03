@@ -8,7 +8,7 @@ from typing import Any
 from infrastructure.config.constants import Msg
 
 from .service import ReminderService
-from .store import ReminderDB, ScheduledMessageDB
+from .store import ReminderDB, ScheduledMessageDB, normalize_weekdays
 
 REMIND_USAGE = "用法:\n/remind 30分钟后 提醒内容\n/remind list  查看我的提醒\n/remind del <ID>  删除提醒"
 SCHEDULE_USAGE = "用法: /schedule list | add | del | on | off"
@@ -119,16 +119,21 @@ class SchedulerCommands:
         rest = m.group(3).strip()
 
         weekdays = "0,1,2,3,4,5,6"
-        wm = re.match(r"\[([0-6,]+)\]\s+(.+)", rest, re.DOTALL)
+        wm = re.match(r"\[([\d,\s+-]*)\](?:\s+(.+))?$", rest, re.DOTALL)
         if wm:
             weekdays = wm.group(1)
-            rest = wm.group(2).strip()
+            rest = (wm.group(2) or "").strip()
 
         if not rest:
             await self._reply("请提供消息内容", channel, area)
             return
 
-        task_id = await ScheduledMessageDB.create(rest[:20], hour, minute, channel, area, rest, weekdays)
+        try:
+            weekdays = normalize_weekdays(weekdays)
+            task_id = await ScheduledMessageDB.create(rest[:20], hour, minute, channel, area, rest, weekdays)
+        except ValueError as exc:
+            await self._reply(str(exc), channel, area)
+            return
         await self._reply(
             f"定时消息已创建 (ID: {task_id})\n时间: {hour:02d}:{minute:02d} | 星期: {weekdays}\n内容: {rest[:50]}",
             channel, area,
