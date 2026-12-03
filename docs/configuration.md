@@ -232,7 +232,7 @@ HTTP 返回 401/428 时仍应检查凭据或在后台重新登录。
 | `admin_path` | 管理后台访问路径前缀（默认 `/admin`）；改为随机路径（如 `/ops-9f3k2m`）后，原 `/admin` 与后台前端产物均返回 `404`，不依赖 Nginx 即可隐藏后台入口 |
 | `trusted_proxy_cidrs` | 允许提供 `X-Forwarded-For` / `X-Real-IP` 的 TCP 对端网段；默认仅回环 |
 
-> **注意**：长期配置只认 `config/settings.yaml`。管理后台 `/admin` -> 配置页面保存时会原子写回 `config/settings.yaml`，并同步更新当前进程，不需要重启。
+> **注意**：长期配置只认 `config/settings.yaml`。管理后台 `/admin` -> 配置页面保存时会原子写回 `config/settings.yaml`，并同步更新当前进程；其中 `web_player.host`、`web_player.port` 与插件根目录修改会在重启服务后生效，页面会区分显示当前生效值与已保存值。
 > `trust_proxy_header` 不再兼容；检测到该旧项时启动会失败，并提示迁移到 `trusted_proxy_cidrs`。
 
 ### 网页屏幕共享插件 (`config/plugins/screen_share/config.json`)

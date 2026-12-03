@@ -19,6 +19,7 @@ import {
   type QrCheckResponse,
   type QrStartResponse,
   type QrState,
+  type WebListenStatus,
 } from "../lib/types";
 import { BasicConfigTab } from "./config/BasicConfigTab";
 import { BotConfigTab } from "./config/BotConfigTab";
@@ -62,6 +63,7 @@ export function ConfigPage() {
   const [configured, setConfigured] = useState<ConfiguredSecrets>(INITIAL_SECRETS);
   const [proxy, setProxy] = useState<ProxyFormState>({ mode: "direct", scheme: "http", host: "127.0.0.1", port: "7890" });
   const [areaHint, setAreaHint] = useState("");
+  const [webListen, setWebListen] = useState<WebListenStatus | null>(null);
   const [playingState, setPlayingState] = useState<PlayingStateSnapshot | null>(null);
   const gameIcons = playingState?.game_icons ?? [];
   const [iconPreview, setIconPreview] = useState<(GameIcon & { found: boolean }) | null>(null);
@@ -206,6 +208,7 @@ export function ConfigPage() {
       setAreaHint(
         `音乐域：${ma.area || "-"} · 来源：${ma.source_text || "未解析"} · 活跃域：${ma.active_area || "-"} · 默认域：${ma.default_area || "-"}`
       );
+      setWebListen(data.runtime?.web_listen ?? null);
       const ps = data.runtime?.playing_state ?? null;
       setPlayingState(ps);
       const savedGid = Number(next["playing_state.default_game_id"]) || 0;
@@ -302,7 +305,7 @@ export function ConfigPage() {
       },
       netease: {
         base_url: str("netease.base_url"),
-        audio_download_timeout: num("netease.audio_download_timeout", 30),
+        audio_download_timeout: num("netease.audio_download_timeout", 120),
         audio_download_retries: num("netease.audio_download_retries", 2),
         audio_quality: str("netease.audio_quality") || String(schema.netease?.audio_quality?.default || "standard"),
       },
@@ -349,7 +352,10 @@ export function ConfigPage() {
       if (Array.isArray(data.errors) && data.errors.length > 0) {
         toast(`部分失败：${data.errors.join(" | ")}`, "error");
       } else {
-        toast(data.message || "配置已保存", data.sync_warning ? "warning" : "success");
+        toast(
+          data.message || "配置已保存",
+          data.sync_warning || data.restart_required ? "warning" : "success"
+        );
       }
       if (redirectIfAdminPathChanged(data)) return;
       await loadConfig();
@@ -363,7 +369,10 @@ export function ConfigPage() {
     if (!ok) return;
     try {
       const data = await apiReq<ConfigSaveResponse>("/admin/api/config/reset", { method: "POST", body: "{}" });
-      toast(data.message || "已恢复 config/settings.yaml", data.sync_warning ? "warning" : "success");
+      toast(
+        data.message || "已恢复 config/settings.yaml",
+        data.sync_warning || data.restart_required ? "warning" : "success"
+      );
       if (redirectIfAdminPathChanged(data)) return;
       await loadConfig();
     } catch (e: unknown) {
@@ -566,7 +575,12 @@ export function ConfigPage() {
               style={{ display: "grid", gap: 16 }}
             >
               {tab === "basic" && (
-                <BasicConfigTab vals={vals} configured={configured} setField={setField} />
+                <BasicConfigTab
+                  vals={vals}
+                  configured={configured}
+                  webListen={webListen}
+                  setField={setField}
+                />
               )}
 
               {tab === "bot" && (

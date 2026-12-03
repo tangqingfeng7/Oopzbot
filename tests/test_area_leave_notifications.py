@@ -63,6 +63,38 @@ class LeaveNotificationTest(unittest.IsolatedAsyncioTestCase):
                 stop_event=stop,
             )
 
+    async def test_join_templates_use_global_default_and_explicit_area_override(self):
+        for configured, expected in (("", "欢迎 小明"), ("本域欢迎 {uid}", "本域欢迎 u1")):
+            with self.subTest(configured=configured):
+                self.registry.update_config("area-1", {
+                    "default_channel": "text-1", "welcome_message": configured,
+                })
+                self.sender.send_message.reset_mock()
+                self.sender.bot.areas.get_area_members.side_effect = [
+                    AreaMembersPage.from_api({"members": [{"uid": "bot"}]}),
+                    AreaMembersPage.from_api({"members": [{"uid": "bot"}, {"uid": "u1"}]}),
+                ]
+                await self.run_poll(rounds=2)
+                handler = make_ws_handler(self.sender, "欢迎 {name}", "")
+                await handler(99, {"body": {"area": "area-1", "person": "u1", "action": "join"}})
+                messages = [call.args[0] for call in self.sender.send_message.await_args_list]
+                self.assertEqual(len(messages), 2)
+                for text in messages:
+                    self.assertEqual(text.split("\n", 1)[1], expected)
+
+    async def test_ws_handler_follows_global_channel_changes_without_restart(self):
+        self.registry.update_config("area-1", {"name": "A"})
+        handler = make_ws_handler(self.sender, "欢迎 {name}", "再见 {name}")
+        for channel in ("old", "new"):
+            self.registry.sync_global_defaults(oopz={
+                "default_area": "area-1", "default_channel": channel,
+            })
+            await handler(99, {"body": {"area": "area-1", "person": "u1", "action": "leave"}})
+        self.assertEqual(
+            [call.kwargs["channel"] for call in self.sender.send_message.await_args_list],
+            ["old", "new"],
+        )
+
     async def test_snapshot_leave_uses_global_template_and_cached_name_once(self):
         await self.run_poll()
         self.sender.send_message.assert_awaited_once_with(

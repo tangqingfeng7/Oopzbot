@@ -1477,6 +1477,80 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             r_del = self.client.request("DELETE", "/admin/api/articles/art-1", json={"area": "area-1", "channel": "ch-art"})
             self.assertEqual(r_del.status_code, 200)
 
+    def test_config_save_and_reload_refresh_area_registry_preserving_overrides(self) -> None:
+        """普通保存与文件重载均刷新默认域缓存，并保留已有域独立配置优先级（回归 23）。"""
+        import yaml
+
+        import interfaces.web.web_player_config as cfg
+        from infrastructure.config.area_config import AreaConfigRegistry
+
+        baseline_oopz = copy.deepcopy(cfg.OOPZ_CONFIG)
+        registry = AreaConfigRegistry()
+        registry.update_config("custom-area", {"default_channel": "custom-ch", "name": "专属域"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "settings.yaml"
+            config_path.write_text(
+                yaml.safe_dump(
+                    {
+                        "oopz": {"default_area": "area-old", "default_channel": "ch-old"},
+                        "area_configs": {
+                            "custom-area": {"default_channel": "custom-ch", "name": "专属域"},
+                        },
+                    },
+                    allow_unicode=True,
+                ),
+                encoding="utf-8",
+            )
+            try:
+                cfg.OOPZ_CONFIG["default_area"] = "area-old"
+                cfg.OOPZ_CONFIG["default_channel"] = "ch-old"
+                registry.sync_global_defaults()
+                with (
+                    patch.object(self.module.cfg, "admin_enabled", return_value=True),
+                    patch.object(self.module, "is_admin_authorized", return_value=True),
+                    patch.object(cfg, "CONFIG_FILE_PATH", str(config_path)),
+                    patch("infrastructure.config.area_config.get_area_registry", return_value=registry),
+                    patch("interfaces.web.admin.config.get_area_registry", return_value=registry),
+                ):
+                    save_res = self.client.post(
+                        "/admin/api/config",
+                        json={
+                            "updates": {"oopz": {"default_area": "area-new", "default_channel": "ch-new"}},
+                            "persist": True,
+                        },
+                    )
+                    self.assertEqual(save_res.status_code, 200)
+                    self.assertTrue(save_res.json()["ok"])
+                    self.assertEqual(registry.global_default_area, "area-new")
+                    self.assertEqual(registry.global_default_channel, "ch-new")
+                    self.assertEqual(registry.get("area-new").default_channel, "ch-new")
+                    self.assertEqual(registry.get("custom-area").default_channel, "custom-ch")
+
+                    # 改写磁盘文件后重载，同样立即生效且保留域专属配置优先级
+                    config_path.write_text(
+                        yaml.safe_dump(
+                            {
+                                "oopz": {"default_area": "area-disk", "default_channel": "ch-disk"},
+                                "area_configs": {
+                                    "custom-area": {"default_channel": "custom-ch", "name": "专属域"},
+                                },
+                            },
+                            allow_unicode=True,
+                        ),
+                        encoding="utf-8",
+                    )
+                    reset_res = self.client.post("/admin/api/config/reset", json={})
+                    self.assertEqual(reset_res.status_code, 200)
+                    self.assertTrue(reset_res.json()["ok"])
+                    self.assertEqual(registry.global_default_area, "area-disk")
+                    self.assertEqual(registry.global_default_channel, "ch-disk")
+                    self.assertEqual(registry.get("area-disk").default_channel, "ch-disk")
+                    self.assertEqual(registry.get("custom-area").default_channel, "custom-ch")
+            finally:
+                cfg.OOPZ_CONFIG.clear()
+                cfg.OOPZ_CONFIG.update(copy.deepcopy(baseline_oopz))
+
 
 if __name__ == "__main__":
     unittest.main()

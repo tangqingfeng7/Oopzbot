@@ -21,6 +21,7 @@ from oopz_sdk.config.settings import (
 from oopz_sdk.exceptions import OopzAuthError, OopzError
 from oopz_sdk.models import Message
 
+from application.lifecycle.task_supervisor import TaskSupervisor
 from infrastructure.config.logger import get_logger
 from infrastructure.config.paths import PROJECT_ROOT_PATH
 from infrastructure.config.settings import DEFAULT_HEADERS, OOPZ_CONFIG, load_private_key
@@ -33,6 +34,7 @@ from infrastructure.storage.onebot_migration import migrate_onebot_v11_database
 logger = get_logger("OopzSession")
 
 _VOICE_CHAT_POLL_SECONDS = 3
+_SESSION_READY_TIMEOUT = 30.0
 
 
 def _message_position(message: Message) -> tuple[int, str]:
@@ -280,6 +282,7 @@ class OopzSession:
         self.bot: OopzBot
         self.sender: SenderGateway
         self.voice: AudioPlayback | None = None
+        self.on_voice_disconnect: Callable[[], Awaitable[None]] | None = None
         self._on_chat_message = on_chat_message
         self._on_private_message = on_private_message
         self._on_other_event = on_other_event
@@ -294,8 +297,10 @@ class OopzSession:
         self._voice_chat_active: set[str] = set()
         self._voice_chat_since: tuple[int, str] = (time.time_ns() // 1000, "")
         self._accepting_ingress = True
-        self._task_supervisor: Any = None
+        self._task_supervisor: TaskSupervisor | None = None
         self._rebuild_lock = asyncio.Lock()
+        self._pending_start: asyncio.Task[None] | None = None
+        self._stop_requested = False
 
     @classmethod
     async def create(
@@ -313,7 +318,8 @@ class OopzSession:
             on_other_event=on_other_event,
             on_raw_event=on_raw_event,
         )
-        gateway._install_bot(config, proxy, proxy_value)
+        gateway.bot = gateway._create_bot(config, proxy, proxy_value)
+        gateway._proxy_value = proxy_value
         gateway.sender = SenderGateway(
             gateway.bot, proxy_value=proxy_value, rebuild_credentials=gateway.rebuild_credentials,
         )
@@ -335,15 +341,17 @@ class OopzSession:
             self._voice_chat_active.add(channel)
 
     async def _handle_voice_enter(self, _ctx, event) -> None:
-        if event.area and event.channel:
+        if self._accepting_ingress and event.area and event.channel:
             self._track_voice_channel(event.area, event.channel, event.persons)
 
     async def _handle_voice_leave(self, _ctx, event) -> None:
         # activeNum 是离开后频道剩余人数。
-        if event.active_num == 0:
+        if self._accepting_ingress and event.active_num == 0:
             self._voice_chat_active.discard(event.channel)
 
     async def _handle_channel_delete(self, _ctx, event) -> None:
+        if not self._accepting_ingress:
+            return
         self._voice_chat_active.discard(event.channel)
         self._voice_chat_history.pop(event.channel, None)
 
@@ -412,52 +420,128 @@ class OopzSession:
     async def _handle_sdk_error(self, _ctx, error) -> None:
         logger.error("Oopz-SDK 事件错误: %s", error)
 
-    def _install_bot(self, config, proxy, proxy_value: object) -> None:
+    def _create_bot(self, config, proxy, proxy_value: object, *, on_ready=None) -> OopzBot:
+        relogin = config._get_auth_relogin()
+
+        async def active_relogin():
+            if self.bot is not bot:
+                raise OopzAuthError("仅当前 SDK 会话可以刷新登录凭据")
+            return await relogin()
+
         bot = OopzBot(
             config,
             on_message=self._handle_sdk_message,
-            on_ready=self._handle_sdk_ready,
+            on_ready=on_ready or self._handle_sdk_ready,
             on_raw_event=self._handle_sdk_raw,
             on_error=self._handle_sdk_error,
+            auth_relogin=active_relogin if relogin else None,
         )
         bot.on_private_message(self._handle_sdk_private_message)
         bot.on("voice.enter")(self._handle_voice_enter)
         bot.on("voice.leave")(self._handle_voice_leave)
         bot.on("channel.delete")(self._handle_channel_delete)
         install_project_transports(bot, proxy, proxy_value)
-        self.bot = bot
-        self._proxy_value = proxy_value
+        return bot
 
-    async def rebuild_credentials(self, credentials: OopzLoginCredentials) -> None:
-        """管理端热更新凭据时受控重建 SDK 会话，并在失败时恢复旧会话。"""
+    async def rebuild_credentials(
+        self, credentials: OopzLoginCredentials, *,
+        persist: Callable[[OopzLoginCredentials], Awaitable[list[str]]] | None = None,
+    ) -> list[str]:
+        """新会话就绪后保存凭据并接管消息，启动或保存失败时恢复旧会话。"""
         async with self._rebuild_lock:
+            if self._stop_requested:
+                raise RuntimeError("Oopz 会话正在关闭")
             config, proxy, proxy_value = await build_bot_config(credentials)
             old_bot = self.bot
-            old_proxy_value = self._proxy_value
             was_running = self._run_task is not None and not self._run_task.done()
-            if self.voice is not None:
-                await self.voice.destroy()
-            await self.stop()
+            connected, committed = asyncio.Event(), asyncio.Event()
+
+            async def on_ready(ctx: Any) -> None:
+                if self.bot is not candidate:
+                    connected.set()
+                    # 首次 ready 回调返回后 SDK 才开始分发该连接的消息。
+                    await committed.wait()
+                await self._handle_sdk_ready(ctx)
+
+            candidate = self._create_bot(config, proxy, proxy_value, on_ready=on_ready)
+            task = None
+            saved: list[str] = []
+            cancelled = False
             try:
-                self._install_bot(config, proxy, proxy_value)
-                self.sender.bot = self.bot
-                self.sender._proxy_value = proxy_value
                 if self.voice is not None:
-                    self.voice.bind_service(self.bot.voice, proxy_value=proxy_value)
+                    if self.on_voice_disconnect is not None:
+                        await self.on_voice_disconnect()
+                    await self.voice.destroy()
+                await self._stop_ingress()
+                await self._close_bot()
+                if self._stop_requested:
+                    raise RuntimeError("Oopz 会话正在关闭")
                 if was_running:
-                    await self.start()
+                    task = asyncio.create_task(candidate.start(), name="oopz-sdk")
+                    self._pending_start = task
+                    try:
+                        await self._wait_candidate_ready(task, connected)
+                    finally:
+                        self._pending_start = None
+                if self._stop_requested or (
+                    self._task_supervisor is not None and self._task_supervisor.closing
+                ):
+                    raise RuntimeError("Oopz 会话正在关闭")
+                if persist is not None:
+                    # 文件写入在线程中完成。请求取消时仍要把已提交的凭据和会话一起切换。
+                    writing = asyncio.ensure_future(persist(credentials))
+                    try:
+                        saved = await asyncio.shield(writing)
+                    except asyncio.CancelledError:
+                        saved = await writing
+                        cancelled = True
             except BaseException:
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
                 with contextlib.suppress(BaseException):
-                    await self.bot.stop()
-                self.bot = old_bot
-                self.sender.bot = old_bot
-                self.sender._proxy_value = old_proxy_value
-                if self.voice is not None:
-                    self.voice.bind_service(old_bot.voice, proxy_value=old_proxy_value)
-                self._proxy_value = old_proxy_value
-                if was_running:
-                    await self.start()
+                    await candidate.stop()
+                if not self._stop_requested:
+                    if self.voice is not None:
+                        self.voice.bind_service(old_bot.voice, proxy_value=self._proxy_value)
+                    if was_running:
+                        await self.start()
                 raise
+
+            self.bot = self.sender.bot = candidate
+            self._proxy_value = self.sender._proxy_value = proxy_value
+            if self.voice is not None:
+                self.voice.bind_service(candidate.voice, proxy_value=proxy_value)
+            if old_bot.config.person_uid != config.person_uid:
+                self._voice_chat_history.clear()
+                self._voice_chat_active.clear()
+                self._voice_chat_since = (time.time_ns() // 1000, "")
+            if task is not None:
+                self._run_task = task
+                if self._task_supervisor is not None:
+                    self._task_supervisor.adopt(task)
+                self._accepting_ingress = True
+                self._ready.set()
+                self._start_voice_chat()
+            committed.set()
+            if cancelled:
+                raise asyncio.CancelledError
+            return saved
+
+    @staticmethod
+    async def _wait_candidate_ready(task: asyncio.Task[None], connected: asyncio.Event) -> None:
+        ready = asyncio.create_task(connected.wait())
+        try:
+            done, _ = await asyncio.wait({task, ready}, timeout=_SESSION_READY_TIMEOUT,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                await task
+                raise RuntimeError("Oopz SDK 在 WebSocket 就绪前退出")
+            if ready not in done:
+                raise TimeoutError("等待新 Oopz WebSocket 就绪超时")
+        finally:
+            ready.cancel()
+            await asyncio.gather(ready, return_exceptions=True)
 
     @property
     def ready(self) -> bool:
@@ -466,11 +550,12 @@ class OopzSession:
     async def wait_ready(self, timeout: float = 30.0) -> None:
         await asyncio.wait_for(self._ready.wait(), timeout=max(0.1, timeout))
 
-    async def start(self, supervisor: Any = None) -> None:
+    async def start(self, supervisor: TaskSupervisor | None = None) -> None:
         if self._run_task is not None and not self._run_task.done():
             return
         if supervisor is not None:
             self._task_supervisor = supervisor
+        self._stop_requested = False
         self._accepting_ingress = True
         self._ready.clear()
         if self._task_supervisor is None:
@@ -484,6 +569,9 @@ class OopzSession:
         await asyncio.sleep(0)
         if task.done():
             await task
+        self._start_voice_chat()
+
+    def _start_voice_chat(self) -> None:
         if self._voice_chat_enabled and self._on_chat_message is not None:
             poll = self._run_voice_chat_history()
             if self._task_supervisor is None:
@@ -498,6 +586,13 @@ class OopzSession:
 
     async def stop_ingress(self, timeout: float = 2.0) -> None:
         """停止接收新消息（WS 与语音频道轮询），同时保留 REST 与语音服务供在途命令排空。"""
+        self._stop_requested = True
+        if self._pending_start is not None:
+            self._pending_start.cancel()
+        async with self._rebuild_lock:
+            await self._stop_ingress(timeout)
+
+    async def _stop_ingress(self, timeout: float = 2.0) -> None:
         self._accepting_ingress = False
         poll, self._voice_chat_task = self._voice_chat_task, None
         if poll is not None:
@@ -535,6 +630,9 @@ class OopzSession:
 
     async def stop(self) -> None:
         await self.stop_ingress()
+        await self._close_bot()
+
+    async def _close_bot(self) -> None:
         sender = getattr(self, "sender", None)
         playing_state = getattr(sender, "playing_state", None)
         if playing_state is not None:

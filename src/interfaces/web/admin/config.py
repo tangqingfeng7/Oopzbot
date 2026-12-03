@@ -1,9 +1,12 @@
 import asyncio
+import inspect
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
+from application.services.area_join_notifier import clear_area_channel_cache
+from infrastructure.config.area_config import get_area_registry
 from infrastructure.oopz.playing_state import PlayingStateManager, game_icon_presets_payload
 from interfaces.web.admin.shared import (
     _BILIBILI_QR_GENERATE_PATH,
@@ -56,16 +59,143 @@ def _playing_state_snapshot(manager: PlayingStateManager) -> dict[str, Any]:
     return {**manager.snapshot(), "game_icons": game_icon_presets_payload()}
 
 
+def _web_listen_status(runtime: Any) -> dict[str, Any]:
+    getter = getattr(runtime, "web_listen_status", None)
+    if callable(getter):
+        raw = getter()
+        if isinstance(raw, dict):
+            return raw
+    return cfg.web_listen_status()
+
+
+def _restart_hint_for(web_listen: dict[str, Any]) -> str:
+    if not web_listen.get("restart_required"):
+        return ""
+    return (
+        f"监听配置已保存为 {web_listen.get('saved_host')}:{web_listen.get('saved_port')}，"
+        f"当前进程仍在 {web_listen.get('active_host')}:{web_listen.get('active_port')} 监听，重启后生效"
+    )
+
+
+async def _sync_runtime_after_config_change(
+    changed_groups: set[str],
+    runtime: WebRuntimeDep,
+    *,
+    applied: dict[str, dict[str, Any]] | None = None,
+    updates: dict[str, Any] | None = None,
+    errors: list[str] | None = None,
+    full_reload: bool = False,
+) -> dict[str, Any]:
+    """统一执行配置保存或文件重载后的运行时同步。"""
+    music_runtime: dict[str, Any] = {}
+    if "redis" in changed_groups:
+        await runtime.reset_redis(force=True)
+    if full_reload or "netease" in changed_groups:
+        _set_liked_ids_cache([])
+
+    if full_reload:
+        try:
+            music_runtime = await runtime.refresh_music_platforms()
+        except Exception as exc:
+            logger.debug("重置配置后刷新音乐平台失败: %s", exc)
+            music_runtime = {"available": False, "error": str(exc)}
+    else:
+        changed_music = {"netease", "qq_music", "bilibili_music"} & changed_groups
+        if changed_music:
+            try:
+                music_runtime = await runtime.refresh_music_platforms(changed_music)
+            except Exception as exc:
+                logger.exception("刷新音乐平台运行时失败")
+                if errors is not None:
+                    errors.append(f"音乐平台刷新失败: {exc}")
+
+    should_apply_volume = (
+        ("music" in changed_groups)
+        if full_reload
+        else (
+            applied is not None
+            and "music" in applied
+            and "default_volume" in applied["music"]
+        )
+    )
+    if should_apply_volume:
+        try:
+            volume = cfg.default_music_volume()
+            r = await runtime.get_redis()
+            await runtime.execute_control_action(
+                action="volume",
+                body={"value": volume},
+                redis_client=r,
+                area="",
+            )
+        except Exception as e:
+            logger.debug("Apply default music volume failed: %s", e)
+
+    if full_reload or "oopz" in changed_groups:
+        if not full_reload:
+            get_area_registry().sync_global_defaults()
+        clear_area_channel_cache()
+
+    cfg.refresh_runtime_dependents(changed_groups)
+
+    if full_reload or (
+        applied is not None
+        and "oopz" in applied
+        and "use_announcement_style" in applied["oopz"]
+    ):
+        _sync_sdk_announcement_style()
+
+    area_join_runtime: dict[str, Any] | None = None
+    if full_reload or "area_join_notify" in changed_groups:
+        reconciler = getattr(runtime, "reconcile_area_join_notifier", None)
+        if callable(reconciler):
+            try:
+                raw_reconcile = reconciler()
+                if inspect.isawaitable(raw_reconcile):
+                    raw_reconcile = await raw_reconcile
+                if isinstance(raw_reconcile, dict):
+                    area_join_runtime = raw_reconcile
+            except Exception as exc:
+                logger.exception("刷新域成员通知服务失败")
+                if errors is not None:
+                    errors.append(f"域成员通知刷新失败: {exc}")
+                area_join_runtime = {"available": True, "running": False, "error": str(exc)}
+
+    manager = _playing_state_manager()
+    synced = True
+    if full_reload or "playing_state" in changed_groups:
+        synced = await manager.apply_config(force=True)
+    elif updates is not None and "playing_state" in updates and not errors and manager.snapshot()["pending"]:
+        synced = await manager.sync()
+
+    playing_state = _playing_state_snapshot(manager)
+    sync_warning = "" if synced else playing_state["sync_summary"]
+    web_listen = _web_listen_status(runtime)
+    return {
+        "music_platforms": music_runtime,
+        "playing_state": playing_state,
+        "sync_warning": sync_warning,
+        "web_listen": web_listen,
+        "area_join_notify": area_join_runtime,
+        "restart_required": bool(web_listen["restart_required"]),
+        "restart_fields": list(web_listen["restart_fields"]),
+    }
+
+
 @router.get("/admin/api/config")
-async def admin_get_config():
+async def admin_get_config(runtime: WebRuntimeDep):
+    web_listen = _web_listen_status(runtime)
     return JSONResponse({
         "ok": True,
         "config": cfg.config_snapshot(),
         "schema": cfg.config_field_schema(),
         "env_locked": cfg.env_locked_fields(),
+        "restart_required": bool(web_listen["restart_required"]),
+        "restart_fields": list(web_listen["restart_fields"]),
         "runtime": {
             "music_area": await _music_area_context(),
             "playing_state": _playing_state_snapshot(_playing_state_manager()),
+            "web_listen": web_listen,
         },
         "config_source": cfg.CONFIG_SOURCE_NAME,
     })
@@ -84,43 +214,21 @@ async def admin_update_config(
     previous_admin_path = cfg.admin_path()
     applied, errors, persist_payload = await asyncio.to_thread(cfg.apply_config_updates, updates, persist=persist)
     persisted = persist and bool(persist_payload)
-    music_runtime = {}
 
-    if "redis" in applied:
-        await runtime.reset_redis(force=True)
-    if "netease" in applied:
-        _set_liked_ids_cache([])
-    changed_music = {"netease", "qq_music", "bilibili_music"} & set(applied)
-    if changed_music:
-        try:
-            music_runtime = await runtime.refresh_music_platforms(changed_music)
-        except Exception as exc:
-            logger.exception("刷新音乐平台运行时失败")
-            errors.append(f"音乐平台刷新失败: {exc}")
-    if "music" in applied and "default_volume" in applied["music"]:
-        try:
-            volume = cfg.default_music_volume()
-            r = await runtime.get_redis()
-            await runtime.execute_control_action(
-                action="volume",
-                body={"value": volume},
-                redis_client=r,
-                area="",
-            )
-        except Exception as e:
-            logger.debug("Apply default music volume failed: %s", e)
-    cfg.refresh_runtime_dependents(set(applied))
-    if "oopz" in applied and "use_announcement_style" in applied["oopz"]:
-        _sync_sdk_announcement_style()
-    manager = _playing_state_manager()
-    synced = True
-    if "playing_state" in applied:
-        synced = await manager.apply_config(force=True)
-    elif "playing_state" in updates and not errors and manager.snapshot()["pending"]:
-        synced = await manager.sync()
+    synced = await _sync_runtime_after_config_change(
+        set(applied),
+        runtime,
+        applied=applied,
+        updates=updates,
+        errors=errors,
+        full_reload=False,
+    )
+    music_runtime = synced["music_platforms"]
+    playing_state = synced["playing_state"]
+    sync_warning = synced["sync_warning"]
+    web_listen = synced["web_listen"]
+    restart_hint = _restart_hint_for(web_listen)
 
-    playing_state = _playing_state_snapshot(manager)
-    sync_warning = "" if synced else playing_state["sync_summary"]
     if errors and not applied and not persisted:
         message = "配置更新失败"
     elif persisted:
@@ -129,6 +237,18 @@ async def admin_update_config(
         message = f"配置已与 {cfg.CONFIG_SOURCE_NAME} 同步"
     else:
         message = "配置已应用到当前进程"
+    suffixes = [part for part in (sync_warning, restart_hint) if part]
+    full_message = "。".join([message, *suffixes]) if suffixes else message
+
+    runtime_payload: dict[str, Any] = {
+        "music_area": await _music_area_context(),
+        "music_platforms": music_runtime,
+        "playing_state": playing_state,
+        "web_listen": web_listen,
+    }
+    if synced["area_join_notify"] is not None:
+        runtime_payload["area_join_notify"] = synced["area_join_notify"]
+
     response = JSONResponse({
         "ok": len(errors) == 0,
         "applied": applied,
@@ -136,15 +256,13 @@ async def admin_update_config(
         "persisted": persisted,
         "config_source": cfg.CONFIG_SOURCE_NAME,
         "env_locked": cfg.env_locked_fields(),
-        "message": f"{message}。{sync_warning}" if sync_warning else message,
+        "message": full_message,
         "sync_warning": sync_warning,
+        "restart_required": synced["restart_required"],
+        "restart_fields": synced["restart_fields"],
         "config": cfg.config_snapshot(),
         "schema": cfg.config_field_schema(),
-        "runtime": {
-            "music_area": await _music_area_context(),
-            "music_platforms": music_runtime,
-            "playing_state": playing_state,
-        },
+        "runtime": runtime_payload,
     })
     new_admin_path = cfg.admin_path()
     if new_admin_path != previous_admin_path:
@@ -497,26 +615,42 @@ async def admin_reset_config_overrides(runtime: WebRuntimeDep):
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"重新加载 {cfg.CONFIG_SOURCE_NAME} 失败: {exc}"}, status_code=500)
 
-    if "redis" in changed:
-        await runtime.reset_redis(force=True)
-    _set_liked_ids_cache([])
-    try:
-        music_runtime = await runtime.refresh_music_platforms()
-    except Exception as exc:
-        logger.debug("重置配置后刷新音乐平台失败: %s", exc)
-        music_runtime = {"available": False, "error": str(exc)}
-    cfg.refresh_runtime_dependents(changed)
-    _sync_sdk_announcement_style()
-    manager = _playing_state_manager()
-    synced = await manager.apply_config(force=True)
-    warning = "" if synced else manager.snapshot()["sync_summary"]
+    errors: list[str] = []
+    synced = await _sync_runtime_after_config_change(
+        set(changed),
+        runtime,
+        errors=errors,
+        full_reload=True,
+    )
+    warning = synced["sync_warning"]
+    web_listen = synced["web_listen"]
+    restart_hint = _restart_hint_for(web_listen)
+    base_message = f"已从 {cfg.CONFIG_SOURCE_NAME} 重新加载"
+    suffixes = [part for part in (warning, restart_hint) if part]
+    full_message = "。".join([base_message, *suffixes]) if suffixes else base_message
+
+    runtime_payload: dict[str, Any] = {
+        "music_area": await _music_area_context(),
+        "music_platforms": synced["music_platforms"],
+        "playing_state": synced["playing_state"],
+        "web_listen": web_listen,
+    }
+    if synced["area_join_notify"] is not None:
+        runtime_payload["area_join_notify"] = synced["area_join_notify"]
+
     return JSONResponse({
-        "ok": True,
+        "ok": len(errors) == 0,
+        "errors": errors,
         "config_source": cfg.CONFIG_SOURCE_NAME,
         "env_locked": cfg.env_locked_fields(),
-        "message": f"已从 {cfg.CONFIG_SOURCE_NAME} 重新加载。{warning}" if warning else f"已从 {cfg.CONFIG_SOURCE_NAME} 重新加载",
+        "message": full_message,
         "sync_warning": warning,
-        "music_platforms": music_runtime,
+        "restart_required": synced["restart_required"],
+        "restart_fields": synced["restart_fields"],
+        "music_platforms": synced["music_platforms"],
+        "config": cfg.config_snapshot(),
+        "schema": cfg.config_field_schema(),
+        "runtime": runtime_payload,
     })
 
 
@@ -559,8 +693,10 @@ async def admin_oopz_login(request: Request):
     async with _oopz_login_lock:
         try:
             credentials = await login_with_password(phone, password, timeout=timeout)
-            saved = await persist_credentials(credentials)
-            runtime = await _refresh_oopz_runtime(credentials)
+            runtime, saved = await _refresh_oopz_runtime(
+                credentials,
+                persist=persist_credentials,
+            )
             return JSONResponse({
                 "ok": True,
                 "saved": saved,

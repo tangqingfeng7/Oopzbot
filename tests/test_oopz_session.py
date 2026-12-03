@@ -66,15 +66,200 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
         old_bot = self.session.bot
         voice = Mock(destroy=AsyncMock())
         self.session.voice = voice
-        with (
-            patch.object(self.session, "_install_bot", side_effect=RuntimeError("invalid credentials")),
-            self.assertRaisesRegex(RuntimeError, "invalid credentials"),
-        ):
-            await self.session.rebuild_credentials(cast(Any, object()))
+        on_disconnect = AsyncMock()
+        self.session.on_voice_disconnect = on_disconnect
 
+        async def fail_persist(_creds):
+            raise RuntimeError("invalid credentials")
+
+        with self.assertRaisesRegex(RuntimeError, "invalid credentials"):
+            await self.session.rebuild_credentials(cast(Any, object()), persist=fail_persist)
+
+        on_disconnect.assert_awaited_once()
+        voice.destroy.assert_awaited_once()
         self.assertIs(self.session.bot, old_bot)
         self.assertIs(self.session.sender.bot, old_bot)
         voice.bind_service.assert_called_once_with(old_bot.voice, proxy_value=False)
+
+    async def _make_supervised_session(self):
+        from application.lifecycle.task_supervisor import TaskSupervisor
+
+        dispatched: list[dict[str, Any]] = []
+
+        async def on_chat(msg: dict[str, Any]) -> None:
+            dispatched.append(msg)
+
+        session = await oopz_session.OopzSession.create(on_chat_message=on_chat)
+        session._voice_chat_enabled = False
+        session.sender.playing_state.close = AsyncMock()  # type: ignore[method-assign]
+        session.sender.playing_state.on_sdk_ready = Mock()  # type: ignore[method-assign]
+        supervisor = TaskSupervisor()
+
+        old_ready = asyncio.Event()
+        old_release = asyncio.Event()
+
+        async def old_start():
+            await session._handle_sdk_ready(None)
+            old_ready.set()
+            await old_release.wait()
+
+        session.bot.start = AsyncMock(side_effect=old_start)  # type: ignore[method-assign]
+        session.bot.stop = AsyncMock()  # type: ignore[method-assign]
+        session.bot.ws = Mock(_is_running=False, stop=AsyncMock())  # type: ignore[assignment]
+
+        await session.start(supervisor)
+        await asyncio.wait_for(old_ready.wait(), timeout=1.0)
+        failure_waiter = asyncio.create_task(supervisor.wait_failure())
+
+        async def cleanup() -> None:
+            old_release.set()
+            if not failure_waiter.done():
+                failure_waiter.cancel()
+                await asyncio.gather(failure_waiter, return_exceptions=True)
+            await session.stop()
+            await supervisor.close(timeout=1.0)
+
+        self.addAsyncCleanup(cleanup)
+        return session, supervisor, failure_waiter, dispatched, old_release
+
+    def _make_fake_candidate(self, start_coro_factory, *, uid: str = "uid-new"):
+        candidate = Mock()
+        candidate.config = make_config()
+        candidate.config.person_uid = uid
+        candidate.voice = Mock()
+        candidate.ws = Mock(_is_running=False, stop=AsyncMock())
+        candidate.stop = AsyncMock()
+        candidate.start = AsyncMock(side_effect=start_coro_factory)
+        return candidate
+
+    async def test_rebuild_failure_modes_do_not_trigger_supervisor_failure(self):
+        import interfaces.web.web_player_config as web_cfg
+        from infrastructure.config import settings as settings_store
+        from interfaces.web.admin.shared import _oopz as admin_oopz
+
+        modes = ("immediate", "async", "timeout")
+        for mode in modes:
+            with self.subTest(mode=mode):
+                session, _supervisor, failure_waiter, dispatched, _release = (
+                    await self._make_supervised_session()
+                )
+                old_bot = session.bot
+                old_uid = "uid-old"
+                old_token = "tok-old"
+                persist = AsyncMock(return_value=["settings.yaml"])
+
+                def make_candidate(_cfg, _proxy, _pv, *, on_ready=None, _mode=mode):
+                    async def start_impl():
+                        if _mode == "immediate":
+                            raise RuntimeError("immediate boom")
+                        if _mode == "async":
+                            await asyncio.sleep(0.01)
+                            raise RuntimeError("async boom")
+                        await asyncio.Event().wait()
+
+                    return self._make_fake_candidate(start_impl, uid="uid-new")
+
+                fake_creds = {
+                    "person_uid": "uid-new",
+                    "device_id": "dev-new",
+                    "jwt_token": "tok-new",
+                    "private_key_pem": "PEM",
+                    "app_version": "1.0",
+                }
+                orig_oopz = {"person_uid": old_uid, "jwt_token": old_token}
+
+                with (
+                    patch.dict(settings_store.OOPZ_CONFIG, orig_oopz, clear=True),
+                    patch.dict(web_cfg.OOPZ_CONFIG, orig_oopz, clear=True),
+                    patch.object(oopz_session, "_SESSION_READY_TIMEOUT", 0.05),
+                    patch.object(session, "_create_bot", side_effect=make_candidate),
+                    patch.object(admin_oopz, "_get_sender", return_value=session.sender),
+                ):
+                    expected_exc = TimeoutError if mode == "timeout" else RuntimeError
+                    with self.assertRaises(expected_exc):
+                        await admin_oopz._refresh_oopz_runtime(
+                            cast(Any, fake_creds), persist=persist
+                        )
+
+                    persist.assert_not_awaited()
+                    self.assertEqual(settings_store.OOPZ_CONFIG["person_uid"], old_uid)
+                    self.assertEqual(settings_store.OOPZ_CONFIG["jwt_token"], old_token)
+                    self.assertEqual(web_cfg.OOPZ_CONFIG["jwt_token"], old_token)
+
+                await asyncio.sleep(0.02)
+                self.assertFalse(failure_waiter.done())
+                self.assertIs(session.bot, old_bot)
+                self.assertIs(session.sender.bot, old_bot)
+
+                # 旧会话恢复后依然可以正常收发消息
+                msg = Message(
+                    channel="text", messageId=f"m-{mode}", timestamp="500",
+                    person="user-1", area="area-1", content="/help",
+                )
+                await session._handle_sdk_message(msg, None)
+                self.assertEqual([m["messageId"] for m in dispatched], [f"m-{mode}"])
+
+    async def test_rebuild_invalidates_music_voice_session_before_voice_destroy(self):
+        from infrastructure.music.handler import MusicHandler
+        from infrastructure.music.playback_engine import PlaybackEngine
+
+        voice = Mock(
+            available=True,
+            destroy=AsyncMock(),
+            set_playing=Mock(),
+            cancel_preloads=Mock(),
+            bind_service=Mock(),
+        )
+        music = MusicHandler.__new__(MusicHandler)
+        music._playback_lock = asyncio.Lock()
+        music._voice_lock = asyncio.Lock()
+        music._voice_channel_id = "vc-1"
+        music._voice_channel_area = "area-1"
+        music._voice_enter_time = 123.0
+        music._playback_generation = 1
+        music._play_start_time = 50.0
+        music._play_duration = 180.0
+        music.voice = voice
+        music.sender = Mock(playing_state=None)
+        music._stream_tasks = set()
+        music._state_listeners = []
+        notified: list[str] = []
+        music._state_listeners.append(notified.append)
+        fake_queue = Mock(clear_current=AsyncMock(), clear_play_state=AsyncMock())
+        music._get_queue = Mock(return_value=fake_queue)  # type: ignore[method-assign]
+        music.playback = PlaybackEngine(music)
+        self.addCleanup(music.playback.close_sync_hook)
+
+        async def _wait_forever() -> None:
+            await asyncio.Event().wait()
+
+        stream_task: asyncio.Task[None] = asyncio.create_task(_wait_forever())
+        music._stream_tasks.add(stream_task)
+
+        events: list[str] = []
+        orig_invalidate = music.invalidate_voice_session
+
+        async def tracked_invalidate() -> None:
+            events.append("invalidate")
+            await orig_invalidate()
+
+        async def tracked_destroy() -> None:
+            events.append("destroy")
+
+        voice.destroy.side_effect = tracked_destroy
+        self.session.voice = voice
+        self.session.on_voice_disconnect = tracked_invalidate
+
+        await self.session.rebuild_credentials(cast(Any, object()))
+
+        self.assertEqual(events, ["invalidate", "destroy"])
+        self.assertIsNone(music._voice_channel_id)
+        self.assertIsNone(music._voice_channel_area)
+        self.assertEqual(music._playback_generation, 2)
+        self.assertTrue(stream_task.cancelled())
+        fake_queue.clear_current.assert_awaited_once()
+        fake_queue.clear_play_state.assert_awaited_once()
+        self.assertEqual(notified, ["area-1"])
 
     async def test_stop_cancels_sdk_task_and_clears_readiness(self):
         running = asyncio.Event()

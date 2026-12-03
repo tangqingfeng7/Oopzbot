@@ -120,7 +120,7 @@ export function AreaConfigCard({
             className="ed-input"
             value={ac.welcome_message}
             onChange={(e) => setAc({ ...ac, welcome_message: e.target.value })}
-            placeholder="欢迎 {name} 加入"
+            placeholder="留空继承全局"
           />
         </div>
         <div className="ed-field ed-field--wide">

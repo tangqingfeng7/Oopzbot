@@ -1,23 +1,50 @@
 import React from "react";
 import { HelpTip, ToggleSwitch } from "../../components/EditorialPrimitives";
-import type { ConfigValuesMap, ConfiguredSecrets } from "../../lib/types";
+import type { ConfigValuesMap, ConfiguredSecrets, WebListenStatus } from "../../lib/types";
 import { SecretInput } from "./ConfigFields";
 
 export function BasicConfigTab({
   vals,
   configured,
+  webListen,
   setField,
 }: {
   vals: ConfigValuesMap;
   configured: ConfiguredSecrets;
+  webListen: WebListenStatus | null;
   setField: (path: string, value: string | number | boolean) => void;
 }) {
+  const hostPendingRestart = Boolean(
+    webListen?.running && webListen.active_host && webListen.saved_host && webListen.active_host !== webListen.saved_host
+  );
+  const portPendingRestart = Boolean(
+    webListen?.running &&
+      webListen.active_port !== undefined &&
+      webListen.saved_port !== undefined &&
+      webListen.active_port !== webListen.saved_port
+  );
+
   return (
     <>
       <section className="ed-cell">
         <div className="ed-label" style={{ marginBottom: 18 }}>
           <span>访问与安全</span>
         </div>
+        {webListen?.restart_required && (
+          <div
+            className="ed-mono-sub"
+            style={{
+              marginBottom: 16,
+              padding: "10px 12px",
+              borderRadius: 6,
+              border: "1px solid var(--ed-warning, #d97706)",
+              background: "rgba(217, 119, 6, 0.08)",
+            }}
+          >
+            监听配置已保存为 {webListen.saved_host}:{webListen.saved_port}，当前进程实际生效监听为{" "}
+            {webListen.active_host}:{webListen.active_port}，重启服务后生效。
+          </div>
+        )}
         <div className="ed-form-grid">
           <div className="ed-field ed-field--wide">
             <label className="ed-field__label">播放器 URL</label>
@@ -29,21 +56,33 @@ export function BasicConfigTab({
             />
           </div>
           <div className="ed-field">
-            <label className="ed-field__label">监听地址</label>
+            <label className="ed-field__label">监听地址（重启后生效）</label>
             <input
               className="ed-input"
               value={String(vals["web_player.host"] ?? "")}
               onChange={(e) => setField("web_player.host", e.target.value)}
             />
+            {webListen?.active_host && (
+              <div className="ed-mono-sub" style={{ marginTop: 4 }}>
+                当前生效：{webListen.active_host}
+                {hostPendingRestart ? ` · 已保存：${webListen.saved_host}（需重启）` : ""}
+              </div>
+            )}
           </div>
           <div className="ed-field">
-            <label className="ed-field__label">监听端口</label>
+            <label className="ed-field__label">监听端口（重启后生效）</label>
             <input
               className="ed-input"
               type="number"
               value={String(vals["web_player.port"] ?? "")}
               onChange={(e) => setField("web_player.port", e.target.value)}
             />
+            {webListen?.active_port !== undefined && (
+              <div className="ed-mono-sub" style={{ marginTop: 4 }}>
+                当前生效：{webListen.active_port}
+                {portPendingRestart ? ` · 已保存：${webListen.saved_port}（需重启）` : ""}
+              </div>
+            )}
           </div>
           <div className="ed-field">
             <label className="ed-field__label">播放器 Token TTL（秒）</label>

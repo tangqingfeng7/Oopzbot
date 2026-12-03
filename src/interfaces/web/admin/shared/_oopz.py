@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from oopz_sdk.auth import OopzLoginCredentials
@@ -48,16 +49,23 @@ def _apply_oopz_config_updates(
 
 async def _refresh_oopz_runtime(
     credentials: OopzLoginCredentials,
-) -> dict[str, bool]:
-    """应用新凭据，并重建应用发送器使用的 SDK 会话。"""
-    config_updated = _apply_oopz_config_updates(credentials)
+    *,
+    persist: Callable[[OopzLoginCredentials], Awaitable[list[str]]] | None = None,
+) -> tuple[dict[str, bool], list[str]]:
+    """新 SDK 会话就绪后再保存凭据并刷新内存配置。"""
     gateway = _get_sender()
     if gateway is None:
-        return {"config": config_updated, "sdk_session": False}
+        saved = await persist(credentials) if persist is not None else []
+        config_updated = _apply_oopz_config_updates(credentials)
+        return {"config": config_updated, "sdk_session": False}, list(saved)
     rebuild = getattr(gateway, "rebuild_credentials", None)
     if rebuild is None:
         raise RuntimeError("当前发送端未绑定会话，无法热更新凭据")
-    await rebuild(credentials)
+    if persist is not None:
+        saved = await rebuild(credentials, persist=persist) or []
+    else:
+        saved = await rebuild(credentials) or []
+    config_updated = _apply_oopz_config_updates(credentials)
 
     try:
         from infrastructure.oopz.name_resolver import NameResolver
@@ -71,7 +79,7 @@ async def _refresh_oopz_runtime(
     except Exception:
         logger.debug("凭据更新后重新绑定名称解析器失败", exc_info=True)
 
-    return {"config": config_updated, "sdk_session": True}
+    return {"config": config_updated, "sdk_session": True}, list(saved)
 
 
 __all__ = [

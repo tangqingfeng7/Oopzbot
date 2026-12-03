@@ -839,19 +839,6 @@ def make_ws_handler(
 ):
     from infrastructure.config.area_config import get_area_registry
 
-    channel_cache: dict[str, str] = {}
-
-    async def resolve_channel(area: str) -> str:
-        configured = get_area_registry().get(area).default_channel
-        if configured:
-            return configured
-        if area in channel_cache:
-            return channel_cache[area]
-        channel = await _resolve_area_channel(sender, area)
-        if channel:
-            channel_cache[area] = channel
-        return channel
-
     async def on_other_event(event: int, data: dict) -> None:
         parsed = _parse_member_event(event, data)
         if not parsed:
@@ -863,7 +850,7 @@ def make_ws_handler(
         configured = registry.get_all_area_ids()
         if configured and area not in configured:
             return
-        channel = await resolve_channel(area)
+        channel = await _resolve_area_channel(sender, area)
         if not channel:
             logger.warning("域成员通知跳过: 域 %s 未获取到默认频道", area[:8])
             return

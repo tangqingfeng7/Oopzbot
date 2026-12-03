@@ -39,13 +39,15 @@ class BackgroundServiceRunner:
             music=context.handler.infrastructure.music,
             plugins=context.handler.infrastructure.plugins,
             plugin_host=context.handler.plugin_host,
+            area_join_reconciler=context.reconcile_area_join_notifier,
         )
         await self._warmup_members_cache(context.sender)
         web_host = web_cfg.web_host()
         web_port = web_cfg.web_port()
         self._web_player = WebPlayerService(host=web_host, port=web_port)
         await self._web_player.start()
-        logger.info("Web 播放器已启动: http://%s:%s", web_host, web_port)
+        actual_port = self._web_player.bound_port or web_port
+        logger.info("Web 播放器已启动: http://%s:%s", web_host, actual_port)
 
     async def _warmup_members_cache(self, sender) -> None:
         try:

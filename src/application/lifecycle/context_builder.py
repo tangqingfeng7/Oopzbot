@@ -1,13 +1,20 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 from typing import Any
 
 from application.lifecycle.oopz_session import OopzSession
 from application.lifecycle.task_supervisor import TaskSupervisor
 from application.runtime import env_flag
 from application.services.area_invite_inbox import capture_private_area_invites
-from application.services.area_join_notifier import AreaJoinNotifier, start_area_join_notifier
+from application.services.area_join_notifier import (
+    AreaJoinNotifier,
+    clear_area_channel_cache,
+    make_onebot_member_change_callback,
+    read_area_join_notify_spec,
+    start_area_join_notifier,
+)
 from infrastructure.config.logger import get_logger
 from infrastructure.music.audio_playback import AudioPlayback
 from infrastructure.oopz.name_resolver import get_resolver
@@ -31,6 +38,50 @@ class AppContext:
     voice: Any | None = None
     dispatcher: Any | None = None
     supervisor: Any | None = None
+    member_change_callback: Any | None = None
+    _notifier_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+
+    async def reconcile_area_join_notifier(self) -> dict[str, Any]:
+        """按当前 AREA_JOIN_NOTIFY 配置启停或重建域成员通知服务。"""
+        async with self._notifier_lock:
+            spec = read_area_join_notify_spec()
+            existing = self.notifier_callback
+            if spec is None:
+                if existing is None:
+                    return {"enabled": False, "running": False, "action": "unchanged"}
+                self.notifier_callback = None
+                await existing.stop(timeout=5.0)
+                return {"enabled": False, "running": False, "action": "stopped"}
+
+            if (
+                existing is not None
+                and getattr(existing, "is_running", False)
+                and getattr(existing, "config_spec", None) == spec
+            ):
+                return {"enabled": True, "running": True, "action": "unchanged"}
+
+            if existing is not None:
+                self.notifier_callback = None
+                await existing.stop(timeout=5.0)
+
+            clear_area_channel_cache()
+            callback = (
+                self.member_change_callback
+                if self.member_change_callback is not None
+                else make_onebot_member_change_callback(self.sender)
+            )
+            self.member_change_callback = callback
+            created = start_area_join_notifier(
+                sender=self.sender,
+                on_member_change=callback,
+                supervisor=self.supervisor,
+            )
+            self.notifier_callback = created
+            return {
+                "enabled": True,
+                "running": bool(created is not None and getattr(created, "is_running", False)),
+                "action": "restarted" if existing is not None else "started",
+            }
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +108,7 @@ class AppContextBuilder:
         session: OopzSession | None = None
         handler: CommandHandler | None = None
         notifier: AreaJoinNotifier | None = None
+        app_context: AppContext | None = None
 
         async def dispatch_chat(message: dict) -> None:
             current = handler
@@ -86,7 +138,7 @@ class AppContextBuilder:
             dispatcher.submit(f"__private_invite__:{sender_id}", handle)
 
         async def dispatch_other_event(event: int, data: dict) -> None:
-            current = notifier
+            current = app_context.notifier_callback if app_context is not None else notifier
             if current is not None:
                 dispatcher.submit("__other_events__", current, event, data)
 
@@ -116,6 +168,8 @@ class AppContextBuilder:
                 voice_client=voice,
                 supervisor=supervisor,
             )
+            if voice is not None:
+                session.on_voice_disconnect = handler.infrastructure.music.invalidate_voice_session
             await get_resolver().bind_gateway(gateway)
             await handler.start()
             gateway.bind_auto_recall_scheduler(
@@ -125,11 +179,13 @@ class AppContextBuilder:
             resolver = get_resolver()
             await gateway.bot.areas.populate_names(set_area=resolver.set_area, set_channel=resolver.set_channel)
 
+            member_change_callback = make_onebot_member_change_callback(gateway)
             notifier = start_area_join_notifier(
                 sender=gateway,
+                on_member_change=member_change_callback,
                 supervisor=supervisor,
             )
-            return AppContext(
+            app_context = AppContext(
                 sender=gateway,
                 handler=handler,
                 client=session,
@@ -137,7 +193,9 @@ class AppContextBuilder:
                 voice=voice,
                 dispatcher=dispatcher,
                 supervisor=supervisor,
+                member_change_callback=member_change_callback,
             )
+            return app_context
         except BaseException:
             if handler is not None:
                 await handler.infrastructure.plugins.stop(timeout=2.0)

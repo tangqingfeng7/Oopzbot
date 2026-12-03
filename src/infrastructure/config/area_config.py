@@ -12,8 +12,6 @@ from infrastructure.config.logger import get_logger
 
 logger = get_logger("AreaConfig")
 
-_DEFAULT_WELCOME = "欢迎 {name} 加入域～\n请阅读频道规则，祝你玩得开心！"  # noqa: RUF001
-
 
 def _parse_optional_bool(raw: object) -> bool | None:
     """三态 bool 解析：None/空/"inherit" → None，其余按布尔解析。"""
@@ -53,8 +51,8 @@ class AreaConfig:
     area_id: str
     name: str = ""
     default_channel: str = ""
-    welcome_message: str = _DEFAULT_WELCOME
-    # 留空继承 AREA_JOIN_NOTIFY.message_template_leave，包括其关闭状态。
+    # 域级模板留空时继承全局模板，包括退出通知的关闭状态。
+    welcome_message: str = ""
     leave_message: str = ""
     auto_assign_role_id: str = ""
     auto_assign_role_name: str = ""
@@ -86,7 +84,7 @@ class AreaConfig:
             area_id=area_id,
             name=str(raw.get("name", "") or ""),
             default_channel=str(raw.get("default_channel", "") or ""),
-            welcome_message=str(raw.get("welcome_message", _DEFAULT_WELCOME) or _DEFAULT_WELCOME),
+            welcome_message=str(raw.get("welcome_message") or "").strip(),
             leave_message=str(raw.get("leave_message") or "").strip(),
             auto_assign_role_id=str(raw.get("auto_assign_role_id", "") or ""),
             auto_assign_role_name=str(raw.get("auto_assign_role_name", "") or ""),

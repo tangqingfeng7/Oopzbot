@@ -31,9 +31,15 @@ class TaskSupervisor:
             coroutine.close()
             raise RuntimeError("任务托管器正在关闭")
         task = asyncio.create_task(coroutine, name=name)
+        self.adopt(task)
+        return task
+
+    def adopt(self, task: asyncio.Task[Any]) -> None:
+        """接管已启动的长期任务，并报告它后续的退出异常。"""
+        if self._closing:
+            raise RuntimeError("任务托管器正在关闭")
         self._tasks.add(task)
         task.add_done_callback(self._on_done)
-        return task
 
     def _on_done(self, task: asyncio.Task[Any]) -> None:
         self._tasks.discard(task)
