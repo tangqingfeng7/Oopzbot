@@ -119,7 +119,7 @@ export function PlayerApp() {
       let baseSec = Number(d.progress || 0);
       if (d.loading) {
         baseSec = 0;
-      } else if (d.server_time) {
+      } else if (!d.paused && d.server_time) {
         const delay = Date.now() / 1000 - Number(d.server_time);
         baseSec += Math.max(0, delay);
       }
