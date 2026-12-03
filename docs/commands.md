@@ -279,10 +279,14 @@
 | `/status on` / `/status off` | 开启动态展示，或关闭展示并清空线上动态 |
 | `/status sync on` / `/status sync off` | 开关放歌联动；关闭时使用空闲默认动态 |
 | `/clear history` | 清理播放历史和日志 |
-| `/plugins` | 查看已加载/可加载插件 |
-| `/loadplugin <名>` | 全局管理员加载插件 |
-| `/unloadplugin <名>` | 全局管理员卸载插件 |
+| `/plugins` | 查看已安装与已加载插件（区分云端/本地） |
+| `/loadplugin <名>` | 全局管理员启用插件 |
+| `/unloadplugin <名>` | 全局管理员停用插件 |
 | `/reloadplugin <名>` | 全局管理员热重载插件配置 |
+| `/pluginmarket [关键词]` | 浏览或搜索云端插件仓库 |
+| `/installplugin <名> [源ID]` | 全局管理员从云端下载安装并尝试启用插件 |
+| `/updateplugin <名\|all>` | 全局管理员热升级单个或全部云端插件（失败自动回滚） |
+| `/removeplugin <名> [--purge]` | 全局管理员卸载并删除插件目录（默认保留配置，加 `--purge` 一并清理） |
 | `/help` | 显示帮助信息 |
 
 ## 自动管理

@@ -27,8 +27,6 @@ chmod +x deploy.sh
 ```shell
 pip install -r requirements.txt
 npm --prefix ui ci && npm --prefix ui run build
-# 如需启用屏幕共享插件，再单独编插件自带的前端：
-npm --prefix plugins/screen_share/client ci && npm --prefix plugins/screen_share/client run build
 ```
 
 **语音频道推流（Agora）二选一即可：**
@@ -58,12 +56,7 @@ npm install
 
 若需主程序启动时自动启动网易云 API，在 `config/settings.yaml` 的 `netease` 段中设置 `auto_start_path`（如 `"NeteaseCloudMusicApi"`）。
 
-LOL 功能使用插件配置文件：
-
-- `config/plugins/lol_ban/config.json`
-- `config/plugins/lol_fa8/config.json`
-
-可从对应插件目录下的 `example.json` 复制为 `config.json` 后修改，其中 `enabled` 设为 `true` 才会启用对应查询功能。
+可选业务功能（如 LOL 战绩/封号、三角洲、Steam 查价、屏幕共享、定时任务等）均托管在云端插件仓库中。启动 Bot 后可在管理后台「插件 → 插件市场」按需一键安装，或在频道发送 `/installplugin <插件名>`，并在后台或 `config/plugins/<插件名>/config.json` 中填写配置。
 
 ## 4. 启动
 

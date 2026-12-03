@@ -19,6 +19,10 @@ _LEGACY_ADMIN_ONLY_COMMANDS = frozenset(
         "/loadplugin",
         "/unloadplugin",
         "/reloadplugin",
+        "/pluginmarket",
+        "/installplugin",
+        "/updateplugin",
+        "/removeplugin",
         "/禁言",
         "/mute",
         "/解禁",
@@ -46,6 +50,10 @@ _LEGACY_ADMIN_ONLY_MENTION_PREFIXES = (
     "卸载插件", "禁用插件", "unloadplugin",
     "重载插件", "刷新插件", "reloadplugin",
     "插件列表", "扩展列表", "插件",
+    "插件市场", "云端插件", "pluginmarket",
+    "安装插件", "下载插件", "installplugin",
+    "更新插件", "升级插件", "updateplugin",
+    "删除插件", "移除插件", "removeplugin",
     "禁言", "解除禁言", "解禁",
     "禁麦", "解除禁麦", "解麦",
     "移出域", "踢出", "移出",
@@ -118,7 +126,15 @@ class SlashRouterAliasGoldenTest(unittest.TestCase):
         router = self._router()
         self.assertEqual(
             self._aliases(router._admin_rules("c", "a")),
-            {"/plugins", "/loadplugin", "/unloadplugin", "/reloadplugin"},
+            {
+                "/plugins",
+                "/loadplugin",
+                "/unloadplugin",
+                "/reloadplugin",
+                "/installplugin",
+                "/updateplugin",
+                "/removeplugin",
+            },
         )
 
     def test_exact_rules_aliases(self) -> None:
@@ -132,6 +148,7 @@ class SlashRouterAliasGoldenTest(unittest.TestCase):
                 "/解麦", "/unmutemic", "/ban", "/unblock", "/blocklist",
                 "/autorecall", "/recall",
                 "/status", "/activity", "/动态",
+                "/pluginmarket",
             },
         )
 
@@ -204,6 +221,9 @@ class MentionRouterAliasGoldenTest(unittest.TestCase):
                 "加载插件", "启用插件", "loadplugin",
                 "卸载插件", "禁用插件", "unloadplugin",
                 "重载插件", "刷新插件", "reloadplugin",
+                "安装插件", "下载插件", "installplugin",
+                "更新插件", "升级插件", "updateplugin",
+                "删除插件", "移除插件", "removeplugin",
             },
         )
 
@@ -224,6 +244,7 @@ class MentionRouterAliasGoldenTest(unittest.TestCase):
                 "自动撤回", "撤回",
                 "当前动态", "设置动态", "动态",
                 "选择", "选歌", "搜歌", "搜索歌曲",
+                "插件市场", "云端插件", "pluginmarket",
             },
         )
 
@@ -322,9 +343,19 @@ class OverviewMenuDerivationTest(unittest.TestCase):
             overview_lines,
             resolve_help_topic,
         )
-        from plugins.screen_share import ScreenSharePlugin
+        from domain.plugins.base import PluginHelpTopic
 
-        plugin_topics = ScreenSharePlugin().help_topics
+        plugin_topics = (
+            PluginHelpTopic(
+                key="screen_share",
+                title="屏幕共享",
+                description="通过临时网页链接发起和观看屏幕共享。",
+                aliases=("屏幕共享", "共享屏幕"),
+                menu_label="共享",
+                menu_blurb="网页屏幕共享",
+                lines=("@bot 屏幕共享",),
+            ),
+        )
         merged_topics, _, _ = merge_help_topics(plugin_topics)
         self.assertEqual(resolve_help_topic("屏幕共享", topics=merged_topics), "screen_share")
         self.assertIsNone(resolve_help_topic("屏幕共享"))
@@ -520,6 +551,9 @@ class PluginAdminScopeTest(unittest.IsolatedAsyncioTestCase):
                 ("/loadplugin", "启用插件", management.load),
                 ("/unloadplugin", "禁用插件", management.unload),
                 ("/reloadplugin", "重载插件", management.reload_config),
+                ("/installplugin", "安装插件", management.install),
+                ("/updateplugin", "更新插件", management.update),
+                ("/removeplugin", "删除插件", management.remove),
             ):
                 for router, command in ((slash, name), (mention, alias)):
                     text = f"{command} scheduler"

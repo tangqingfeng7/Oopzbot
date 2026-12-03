@@ -301,62 +301,24 @@ class ScreenShareDeployTest(unittest.TestCase):
         self.assertFalse(deploy.valid_screen_share_url("http://bot.example.com"))
         self.assertFalse(deploy.valid_screen_share_url("not-a-url"))
 
-    def test_committed_assets_do_not_require_node(self) -> None:
+    def test_installed_screen_share_assets_ready_checks_plugins_dir(self) -> None:
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            asset_dir = Path(tmp)
-            for name in deploy.SCREEN_SHARE_REQUIRED_ASSETS:
-                (asset_dir / name).write_text("asset", encoding="utf-8")
-            with (
-                patch.object(deploy, "SCREEN_SHARE_ASSET_DIR", asset_dir),
-                patch.object(deploy, "run_ok") as run_ok,
-                patch.object(deploy, "say"),
-            ):
-                deploy.setup_screen_share_assets(install=True)
-            run_ok.assert_not_called()
+            plugins_dir = Path(tmp) / "plugins"
+            asset_dir = plugins_dir / "screen_share" / "assets"
+            asset_dir.mkdir(parents=True)
+            with patch.object(deploy, "installed_plugins_dir", return_value=plugins_dir):
+                self.assertFalse(deploy.screen_share_assets_ready())
+                for name in deploy.SCREEN_SHARE_REQUIRED_ASSETS:
+                    (asset_dir / name).write_text("asset", encoding="utf-8")
+                self.assertTrue(deploy.screen_share_assets_ready())
 
-    def test_missing_assets_rebuild_via_plugin_local_client(self) -> None:
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            asset_dir = base / "assets"
-            client_dir = base / "client"
-            asset_dir.mkdir()
-            client_dir.mkdir()
-            (client_dir / "package-lock.json").write_text("{}", encoding="utf-8")
-
-            def fake_run_ok(command: list[str], **kwargs: Any) -> bool:
-                self.assertEqual(kwargs.get("cwd"), client_dir)
-                if command[-1] == "build":
-                    for name in deploy.SCREEN_SHARE_REQUIRED_ASSETS:
-                        (asset_dir / name).write_text("asset", encoding="utf-8")
-                return True
-
-            with (
-                patch.object(deploy, "SCREEN_SHARE_ASSET_DIR", asset_dir),
-                patch.object(deploy, "SCREEN_SHARE_CLIENT_DIR", client_dir),
-                patch.object(deploy.shutil, "which", return_value="/usr/bin/npm"),
-                patch.object(deploy, "run_ok", side_effect=fake_run_ok) as run_ok,
-                patch.object(deploy, "say"),
-                patch.object(deploy, "warn"),
-            ):
-                deploy.setup_screen_share_assets(install=True)
-
-            npm = "npm.cmd" if deploy.IS_WINDOWS else "npm"
-            self.assertEqual(
-                [call.args[0] for call in run_ok.call_args_list],
-                [
-                    [npm, "ci"],
-                    [npm, "run", "typecheck"],
-                    [npm, "run", "build"],
-                ],
-            )
-
-    def test_readiness_checks_redis_https_credentials_and_assets(self) -> None:
+    def test_readiness_requires_installed_cloud_plugin_and_assets(self) -> None:
         import json
         import tempfile
+
+        import yaml
 
         data, ok = deploy.set_config_field(self.CONFIG, "web_player", "url", "https://bot.example.com")
         self.assertTrue(ok)
@@ -366,12 +328,8 @@ class ScreenShareDeployTest(unittest.TestCase):
             "agora_app_certificate": "b" * 32,
         }
 
-        import yaml
-
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            asset_dir = root / "assets"
-            asset_dir.mkdir()
             settings_path = root / "config" / "settings.yaml"
             settings_path.parent.mkdir(parents=True)
             settings_path.write_text(
@@ -381,13 +339,24 @@ class ScreenShareDeployTest(unittest.TestCase):
             plugin_path = root / "config" / "plugins" / "screen_share" / "config.json"
             plugin_path.parent.mkdir(parents=True)
             plugin_path.write_text(json.dumps(plugin_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-            for name in deploy.SCREEN_SHARE_REQUIRED_ASSETS:
-                (asset_dir / name).write_text("asset", encoding="utf-8")
+
             with (
                 patch.object(deploy, "ROOT", root),
-                patch.object(deploy, "SCREEN_SHARE_ASSET_DIR", asset_dir),
                 patch.object(deploy, "redis_alive", return_value=True),
+                patch.dict("os.environ", {"BOT_PLUGINS_DIR": ""}, clear=False),
             ):
+                enabled, ready, reasons = deploy.screen_share_readiness()
+                self.assertTrue(enabled)
+                self.assertFalse(ready)
+                self.assertTrue(any("插件市场" in reason for reason in reasons))
+
+                plugin_dir = root / "data" / "plugins" / "screen_share"
+                asset_dir = plugin_dir / "assets"
+                asset_dir.mkdir(parents=True)
+                (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
+                for name in deploy.SCREEN_SHARE_REQUIRED_ASSETS:
+                    (asset_dir / name).write_text("asset", encoding="utf-8")
+
                 enabled, ready, reasons = deploy.screen_share_readiness()
 
         self.assertTrue(enabled)
@@ -399,7 +368,7 @@ class ScreenShareDeployTest(unittest.TestCase):
         dockerignore = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
         self.assertIn("AS ui-builder", dockerfile)
         self.assertIn("COPY --from=ui-builder", dockerfile)
-        self.assertIn("/build/plugins/*/client", dockerfile)
+        self.assertNotIn("/build/plugins/*/client", dockerfile)
         self.assertNotIn("screen_share", dockerfile)
         runtime_stage = dockerfile.split("FROM python:", 1)[1]
         self.assertNotIn("npm ", runtime_stage)
@@ -407,7 +376,6 @@ class ScreenShareDeployTest(unittest.TestCase):
         self.assertIn("node_modules/", dockerignore)
         self.assertIn("ui/public/admin/bundle/", dockerignore)
         self.assertIn("ui/public/player/bundle/", dockerignore)
-        self.assertIn("plugins/*/assets/app.js", dockerignore)
 
 
 class EnvFileTest(unittest.TestCase):
@@ -627,56 +595,6 @@ class UiAssetsTest(unittest.TestCase):
                 [["npm", "ci"], ["npm", "run", "typecheck"], ["npm", "run", "build"]],
             )
 
-    def test_setup_screen_share_assets_rebuilds_when_client_source_is_newer(self) -> None:
-        import os
-        import tempfile
-        import time
-
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            asset_dir = base / "assets"
-            client_dir = base / "client"
-            (client_dir / "src").mkdir(parents=True)
-            asset_dir.mkdir(parents=True)
-            (client_dir / "package-lock.json").write_text("{}", encoding="utf-8")
-            src_file = client_dir / "src" / "main.ts"
-            src_file.write_text("export const x = 2;", encoding="utf-8")
-
-            old_time = time.time() - 120
-            for name in deploy.SCREEN_SHARE_REQUIRED_ASSETS:
-                p = asset_dir / name
-                p.write_text("old", encoding="utf-8")
-                os.utime(p, (old_time, old_time))
-
-            new_time = time.time() + 10
-            os.utime(src_file, (new_time, new_time))
-
-            def fake_run_ok(cmd: list[str], **kwargs: Any) -> bool:
-                if cmd[-1] == "build":
-                    rebuilt_time = new_time + 10
-                    out = asset_dir / "app.js"
-                    out.write_text("new", encoding="utf-8")
-                    os.utime(out, (rebuilt_time, rebuilt_time))
-                return True
-
-            with (
-                patch.object(deploy, "IS_WINDOWS", False),
-                patch.object(deploy, "SCREEN_SHARE_ASSET_DIR", asset_dir),
-                patch.object(deploy, "SCREEN_SHARE_CLIENT_DIR", client_dir),
-                patch.object(deploy.shutil, "which", return_value="/usr/bin/npm"),
-                patch.object(deploy, "run_ok", side_effect=fake_run_ok) as run_ok,
-            ):
-                self.assertTrue(deploy.screen_share_assets_stale())
-                self.assertFalse(deploy.screen_share_assets_ready())
-                deploy.setup_screen_share_assets(install=True)
-                self.assertFalse(deploy.screen_share_assets_stale())
-                self.assertTrue(deploy.screen_share_assets_ready())
-
-            self.assertEqual(
-                [c.args[0] for c in run_ok.call_args_list],
-                [["npm", "ci"], ["npm", "run", "typecheck"], ["npm", "run", "build"]],
-            )
-
     def test_sealos_dockerfile_matches_multistage_ui_and_json_config_if_present(self) -> None:
         sealos_df = REPO_ROOT / ".sealos" / "Dockerfile.bot"
         if not sealos_df.is_file():
@@ -686,7 +604,7 @@ class UiAssetsTest(unittest.TestCase):
         self.assertNotIn("private_key.example.py", content)
         self.assertIn("AS ui-builder", content)
         self.assertIn("COPY --from=ui-builder", content)
-        self.assertIn("/build/plugins/*/client", content)
+        self.assertNotIn("/build/plugins/*/client", content)
         self.assertIn("settings.example.yaml", content)
 
 

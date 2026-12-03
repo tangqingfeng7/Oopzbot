@@ -350,63 +350,6 @@ class BackgroundServiceRunnerIsolationTest(unittest.IsolatedAsyncioTestCase):
         plugins.stop.assert_awaited_once()
 
 
-class MessageStatsLifecycleTest(unittest.IsolatedAsyncioTestCase):
-    async def test_final_flush_does_not_exceed_remaining_stop_budget(self) -> None:
-        from plugins.stats.store import _MessageStatsBatcher
-
-        batcher = _MessageStatsBatcher()
-        entered = asyncio.Event()
-        release = asyncio.Event()
-
-        async def blocking_flush() -> None:
-            entered.set()
-            await asyncio.wait_for(release.wait(), timeout=1)
-
-        with mock.patch.object(batcher, "flush", side_effect=blocking_flush):
-            await batcher.increment("2026-08-02", "channel", "area", "user")
-            loop = asyncio.get_running_loop()
-            started_at = loop.time()
-            await batcher.stop(timeout=0.03)
-            elapsed = loop.time() - started_at
-
-            self.assertTrue(entered.is_set(), "关停必须真的触发最终刷入")
-            self.assertLess(elapsed, 0.5, "刷入超预算时不得无限期阻塞关停")
-            release.set()
-
-    async def test_stop_cancels_the_flush_task_when_over_budget(self) -> None:
-        """超预算的刷入任务必须被取消，不能留下悬挂任务拖住事件循环。"""
-        from plugins.stats.store import _MessageStatsBatcher
-
-        batcher = _MessageStatsBatcher()
-        release = asyncio.Event()
-
-        async def blocking_flush() -> None:
-            await asyncio.wait_for(release.wait(), timeout=2)
-
-        with mock.patch.object(batcher, "flush", side_effect=blocking_flush):
-            await batcher.increment("2026-08-02", "channel", "area", "user")
-            task = batcher._task
-            self.assertIsNotNone(task)
-
-            await batcher.stop(timeout=0.02)
-
-            assert task is not None
-            self.assertTrue(task.done())
-            self.assertIsNone(batcher._task, "停过之后不应残留任务引用")
-            release.set()
-
-    async def test_stop_without_running_task_still_flushes(self) -> None:
-        from plugins.stats.store import _MessageStatsBatcher
-
-        batcher = _MessageStatsBatcher()
-        flush = AsyncMock()
-
-        with mock.patch.object(batcher, "flush", flush):
-            await batcher.stop(timeout=1)
-
-        flush.assert_awaited_once()
-
-
 class MusicListenerLifecycleTest(unittest.IsolatedAsyncioTestCase):
     async def test_stop_is_idempotent_and_cancels_auto_play_monitor(self) -> None:
         import infrastructure.music.handler as music_module

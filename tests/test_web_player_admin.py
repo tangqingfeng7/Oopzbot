@@ -1,5 +1,4 @@
 import copy
-import importlib
 import json
 import sys
 import tempfile
@@ -148,16 +147,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         import interfaces.web.web_rate_limit as web_rate_limit
 
         web_rate_limit.reset_all()
-        from fastapi import APIRouter
-
-        from interfaces.web.plugin_routes import register_web
-
         self.app = self.module.create_web_app(self.runtime)
-        router = APIRouter()
-        for name in ("screen_share.web", "screen_share.admin", "stats.admin", "scheduler.admin"):
-            router.include_router(importlib.import_module(f"plugins.{name}").router)
-        router.include_router(importlib.import_module("plugins.keyword_reply.admin").build_router(dict))
-        self.addCleanup(register_web(self.app, router))
         self.client = TestClient(self.app, client=("127.0.0.1", 50000))
 
     def test_plugins_api_requires_login(self) -> None:
@@ -165,66 +155,6 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             response = self.client.get("/admin/api/plugins")
 
         self.assertEqual(response.status_code, 401)
-
-    def test_screen_share_heartbeat_rate_limit_is_per_presenter(self) -> None:
-        service = SimpleNamespace(heartbeat=AsyncMock(return_value={"ok": True}))
-        with patch("plugins.screen_share.web.get_screen_share_service", return_value=service):
-            for _ in range(30):
-                response = self.client.post(
-                    "/screen-share/api/presenter/heartbeat",
-                    headers={"Cookie": "oopz_screen_presenter=presenter-a"},
-                )
-                self.assertEqual(response.status_code, 200)
-            blocked = self.client.post(
-                "/screen-share/api/presenter/heartbeat",
-                headers={"Cookie": "oopz_screen_presenter=presenter-a"},
-            )
-            other_presenter = self.client.post(
-                "/screen-share/api/presenter/heartbeat",
-                headers={"Cookie": "oopz_screen_presenter=presenter-b"},
-            )
-
-        self.assertEqual(blocked.status_code, 429)
-        self.assertEqual(other_presenter.status_code, 200)
-
-    def test_screen_share_stop_api_requires_admin_login(self) -> None:
-        with patch.object(self.module.cfg, "admin_enabled", return_value=True):
-            response = self.client.post(
-                "/admin/api/screen-shares/session-abcdefghijkl/stop",
-                json={},
-            )
-
-        self.assertEqual(response.status_code, 401)
-
-    def test_logged_in_admin_can_stop_one_screen_share(self) -> None:
-        session_id = "session-abcdefghijkl"
-        session = {
-            "id": session_id,
-            "status": "active",
-            "area": "area-1",
-            "channel": "channel-1",
-            "presenter_uid": "user-1",
-        }
-        service = SimpleNamespace(stop_by_id=AsyncMock(return_value=session))
-        announce = AsyncMock()
-        with (
-            patch.object(self.module.cfg, "admin_enabled", return_value=True),
-            patch.object(self.module, "is_admin_authorized", return_value=True),
-            patch(
-                "plugins.screen_share.admin.get_screen_share_service",
-                return_value=service,
-            ),
-            patch("plugins.screen_share.admin.announce_ended", announce),
-        ):
-            response = self.client.post(
-                f"/admin/api/screen-shares/{session_id}/stop",
-                json={},
-            )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["session_id"], session_id)
-        service.stop_by_id.assert_awaited_once_with(session_id, reason="admin_stop")
-        announce.assert_awaited_once_with(session)
 
     def test_plugins_api_returns_inventory_when_logged_in(self) -> None:
         with (
@@ -927,11 +857,9 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             "/admin",
             "/admin/music",
             "/admin/config",
+            "/admin/areas",
             "/admin/articles",
-            "/admin/screen-share",
-            "/admin/activity",
-            "/admin/scheduler",
-            "/admin/keyword-reply",
+            "/admin/plugins",
             "/admin/stats",
             "/admin/system",
         ]
@@ -946,14 +874,6 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('id="admin-root"', response.text)
                     self.assertIn('id="pluginNavigation"', response.text)
 
-    def test_screen_share_page_includes_confirmation_modal(self) -> None:
-        with patch.object(self.module.cfg, "admin_enabled", return_value=True):
-            response = self.client.get("/admin/screen-share")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('data-admin-page="screen-share"', response.text)
-        self.assertIn('/admin-assets/bundle/admin-app.js', response.text)
-
     def test_setup_page_and_diagnostics_api_are_removed(self) -> None:
         with (
             patch.object(self.module.cfg, "admin_enabled", return_value=True),
@@ -962,34 +882,6 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             for path in ("/admin/setup", "/admin/api/setup/diagnostics"):
                 with self.subTest(path=path):
                     self.assertEqual(self.client.get(path).status_code, 404)
-
-    def test_scheduled_message_templates_api_returns_items_when_logged_in(self) -> None:
-        with (
-            patch.object(self.module.cfg, "admin_enabled", return_value=True),
-            patch.object(self.module, "is_admin_authorized", return_value=True),
-        ):
-            response = self.client.get("/admin/api/scheduled-message-templates")
-
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertTrue(data["ok"])
-        self.assertTrue(len(data["items"]) >= 1)
-        self.assertIn("key", data["items"][0])
-
-    def test_scheduled_message_template_apply_creates_task(self) -> None:
-        with (
-            patch.object(self.module.cfg, "admin_enabled", return_value=True),
-            patch.object(self.module, "is_admin_authorized", return_value=True),
-            patch("plugins.scheduler.admin.ScheduledMessageDB.create", return_value=99) as create_task,
-        ):
-            response = self.client.post(
-                "/admin/api/scheduled-message-templates/morning/apply",
-                json={"channel_id": "channel-1", "area_id": "area-1"},
-            )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["id"], 99)
-        create_task.assert_called_once()
 
     def test_admin_logs_filters_noise_by_default(self) -> None:
         from interfaces.web.admin.shared._snapshots import _tail_file

@@ -350,7 +350,15 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(nav_data["ok"])
         self.assertEqual(nav_data["admin_base"], "/ops-secret")
         self.assertIn(
-            {"key": "demo-plugin", "href": "/ops-secret/demo", "label": "示例插件"},
+            {
+                "key": "demo-plugin",
+                "href": "/ops-secret/demo",
+                "label": "示例插件",
+                "ui_module": "",
+                "ui_api_version": 1,
+                "plugin_name": "",
+                "plugin_version": "",
+            },
             nav_data["plugin_nav"],
         )
         self.assertEqual(me_resp.json()["plugin_nav"], nav_data["plugin_nav"])

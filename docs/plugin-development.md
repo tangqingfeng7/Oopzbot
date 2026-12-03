@@ -1,168 +1,80 @@
-# 插件开发工作流
+# 插件开发与云端仓库工作流
 
-这份文档说明当前项目里的插件开发约定，以及新插件从创建到落盘配置资产的标准流程。
+Oopz Bot 的插件不再放在主项目源码目录中，而是按需从云端仓库下载到 `data/plugins/`（可通过 `config/settings.yaml` 的 `plugin_market.plugins_dir` 或环境变量 `BOT_PLUGINS_DIR` 指向任意外部路径）。手工放入该目录的插件会自动识别为「本地插件」，与云端安装的插件共存。
 
-## 目标
+## 1. 插件目录结构
 
-当前插件体系已经不再只是“把一个 `.py` 文件丢进 `plugins/` 目录”。
-插件开发现在有 3 个稳定目标：
+一个标准云端插件包包含：
 
-- 契约统一：命令能力、元数据、配置规范都走显式模型
-- 资产统一：示例配置和结构说明由代码自动导出
-- 流程统一：新增插件时优先走脚手架，而不是复制旧文件
-
-## 插件契约
-
-插件基础契约定义在 `src/domain/plugins/base.py`。
-
-一个标准插件通常需要实现这些部分：
-
-- `metadata`
-- `command_capabilities`
-- `config_spec`
-- `dispatch_command`（继承 `PluginCommandMixin`，见下方「命令入口」）
-- `on_load`
-- `on_unload`
-
-需要在手动卸载前清理业务状态时，可实现 `on_disable`。它在插件仍注册时运行，抛出异常会中止卸载。应用关闭时调用 `on_unload` 释放运行时资源。
-
-Web 插件可在 `on_load` 中调用 `handler.register_web(router, admin_nav=...)`，把 FastAPI 路由和可选的后台导航项注册到宿主。保存返回的注销函数，在 `on_unload` 中调用。页面和 API 路由由插件声明，后台 API 使用 `/admin/api/` 路径以沿用后台认证。
-
-### 命令入口
-
-命令入口统一走 `plugins/_shared/command_mixin.py` 的 `PluginCommandMixin`：插件类同时继承
-`PluginCommandMixin` 和 `BotModule`，只需实现 `dispatch_command`，mention 前缀与 slash 命令名
-会按 `command_capabilities` 自动剥离匹配，异常也由 mixin 统一捕获并回复。错误文案与日志通道
-用类属性 `command_error_prefix` / `command_log_name` 定制：
-
-```python
-from plugins._shared.command_mixin import PluginCommandMixin
-
-
-class FooPlugin(PluginCommandMixin, BotModule):
-    command_error_prefix = "Foo 查询出错"
-    command_log_name = "FooPlugin"
-
-    async def dispatch_command(self, command_text, channel, area, user, handler):
-        await self._send(handler, "处理完成", channel, area)
+```text
+<plugin_id>/
+├── __init__.py          # 插件入口（必须定义 BotModule 子类）
+├── plugin.json          # 元数据、版本、Bot 最低版本、依赖与动态 UI 声明
+├── schema.json          # 打包时自动导出，供未加载时渲染后台配置表单
+├── assets/              # 可选：静态网页或预编译动态后台 ESM 模块
+│   └── admin/
+│       └── index.mjs    # 可选：管理后台动态加载的前端页面模块
+└── ...                  # 插件私有业务模块
 ```
 
-只有需要特殊路由的插件（例如 arc 的 `/arcevent` 走独立截图逻辑）才自行覆盖 `handle_slash`；
-普通插件不要再手写 `handle_mention` / `handle_slash`。
+## 2. 插件 Python SDK
 
-需要响应普通聊天消息（不是 @bot 也不是 / 命令）的插件覆盖 `async def handle_message(text, channel, area, user, handler) -> bool`，
-返回 `True` 表示已处理，后续插件不再收到这条消息，参考 `keyword_reply`。
+主程序提供稳定的基础契约与共享基类，无需在插件仓库重复造轮子：
 
-最核心的几个模型：
+- 核心契约：`from domain.plugins.base import BotModule, PluginCommandCapabilities, PluginConfig, PluginConfigField, PluginConfigSpec, PluginHelpTopic, PluginMetadata`
+- 运行时 SDK：`from infrastructure.runtime.plugin_runtime.sdk import PluginCommandMixin, IntervalWorker, JsonHttpClient, HeadlessBrowser`
 
-- `PluginMetadata`
-- `PluginCommandCapabilities`
-- `PluginConfig`
-- `PluginConfigSpec`
+基本约定：
 
-如果插件依赖私有辅助模块，例如 `plugins/demo_plugin/service.py`，建议声明 `private_modules`，方便卸载时清理模块缓存。
+1. 同时继承 `PluginCommandMixin` 和 `BotModule`；
+2. 实现 `metadata`、`command_capabilities`，按需实现 `config_spec` 和 `help_topics`；
+3. `on_load`、`on_config_reload`、`on_disable`、`on_unload` 与命令入口必须为 `async def`（加载器会拒绝同步插件）；
+4. 加载器会自动维护虚拟命名空间包 `plugins`，插件内部可正常使用相对导入或 `plugins.<plugin_id>`；卸载或热升级时会自动清理 `plugins.<plugin_id>.*` 及 `private_modules` 模块缓存。
 
-## 配置规范
+## 3. 清单 `plugin.json` 与依赖声明
 
-插件运行时收到的 `config` 已经不是裸 `dict`，而是 `PluginConfig`。
-它提供这些常见读取方式：
-
-- `config["key"]`
-- `config.get("key")`
-- `config.copy()`
-- `config.to_dict()`
-
-同时还包含结构化信息：
-
-- `config.plugin_name`
-- `config.path`
-- `config.exists`
-
-推荐新插件都显式实现 `config_spec`。这样可以把默认值、必填项和字段约束集中到一个地方维护。
-
-当前常用能力包括：
-
-- 默认值合并
-- 必填校验
-- 类型转换
-- 枚举约束
-- 时间格式校验
-- URL 列表校验
-- 数值范围校验
-
-## 配置资产
-
-如果插件实现了 `config_spec`，就可以自动导出两类配置资产：
-
-- `config/plugins/<插件名>/example.json`
-- `config/plugins/<插件名>/schema.json`
-
-它们的作用分别是：
-
-- `example.json`：给人看，作为示例配置
-- `schema.json`：给人和工具看，描述字段、默认值和约束
-
-刷新命令：
-
-```bash
-python tools/export_plugin_config_assets.py
-python tools/export_plugin_config_assets.py delta_force lol_ban
+```json
+{
+  "id": "demo_plugin",
+  "name": "示例插件",
+  "version": "1.0.0",
+  "description": "插件简介",
+  "author": "Oopzbot",
+  "min_bot_version": "1.0.0",
+  "ui_api_version": 1,
+  "python_dependencies": ["aiohttp>=3.11"],
+  "tags": ["工具"],
+  "commands": ["/demo", "@bot demo"],
+  "has_admin_ui": false
+}
 ```
 
-## 共享基类
+- Bot **不会**在运行期隐式执行 `pip install`。`python_dependencies` 会在安装前与加载前通过 `importlib.metadata` 严格校验，缺包直接报错并列出缺失依赖名。
+- `min_bot_version` 与 `ui_api_version` 不满足时直接拒绝加载并给出清晰提示。
 
-`plugins/_shared/` 提供了插件间复用的基类，避免每个插件重复造轮子：
+## 4. 动态管理后台前端页面
 
-- `PluginCommandMixin`（`_shared/command_mixin.py`）：统一的 mention/slash 命令入口。插件继承它后只需实现 `dispatch_command`，前缀剥离、slash 匹配、异常包装与统一发送都由 mixin 完成。当前全部插件均采用此写法（参考 `apex`、`steam_price`、`lol_ban` 等），新插件请遵循。
-- `IntervalWorker`（`_shared/background.py`）：按固定间隔运行的可取消 `asyncio.Task` 基类，统一封装「启动一次 / 停止 / 间隔轮询」生命周期。子类实现 `async def _tick()`，在合适时机调用 `_start_task()`，卸载时 `await stop()`；长循环里可用 `self.stopping` 提前退出。适合定时推送和轮询监控（参考 `delta_force/daily_push.py`、`steam_price/monitor.py`）。
-- `JsonHttpClient`（`_shared/http_client.py`）：带重试与 JSON 解析的异步 HTTP 客户端基类，统一封装 User-Agent、超时、代理与重试循环。通过 `await request_json(method, url, ...)` 发起请求，成功返回解析后的 JSON，网络异常重试耗尽或 JSON 解析失败返回 `{"_error": ...}`；`on_status` 回调可拦截 404/429 等状态码（参考 `apex/api.py`、`steam_price/api.py`）。
+带后台管理页面的插件彻底独立于主仓库 `ui/`：
 
-另外，默认值应以 `config_spec` 为单一来源——若需要在 service 层拿到默认配置，可从 `config_spec.fields` 派生，而不要再单独维护一份 `_DEFAULT_CONFIG` 字典（参考 `lol_ban` / `lol_fa8`）。
+1. 插件后端通过 `host.register_web(router, admin_nav=AdminNavItem(..., ui_module="/admin/api/plugins/<id>/ui/index.mjs", ui_api_version=1, plugin_name="<id>", plugin_version=self.metadata.version))` 注册导航。
+2. 主后台通过 `GET /admin/api/plugins/{name}/ui/{file_path:path}` 安全托管插件目录 `assets/admin/` 下的预编译 ESM 文件（自动受登录鉴权保护并兼容自定义 `admin_path`）。
+3. 主后台在 `window.__OOPZ_ADMIN_HOST__` 暴露共享 React、Framer Motion、`apiReq`、`useApp` 与通用 UI 组件（`EdButton`、`SlideSheet`、`AnimatedNumber` 等），插件前端在云端仓库打包为轻量 ESM 模块，由主后台按需动态 `import()` 并包裹 `ErrorBoundary` 隔离崩溃。
 
-## 新建插件
+## 5. 配置与脚手架
 
-推荐直接使用脚手架工具：
+- 用户运行时配置统一保存在 `config/plugins/<插件名>/config.json`（不进 Git）。
+- 管理后台读取配置表单 Schema 时，已加载插件直接从 `config_spec` 运行时动态生成，未加载插件自动读取包内 `schema.json`。
+- 快速在本地生成插件开发骨架：
 
 ```bash
-python tools/create_plugin_scaffold.py demo_plugin
 python tools/create_plugin_scaffold.py demo_plugin --description "示例插件" --slash-command /demo
-python tools/create_plugin_scaffold.py admin_demo --admin-only
 ```
 
-脚手架会自动生成：
+## 6. 云端仓库打包与发布
 
-- `plugins/<插件名>/__init__.py`
-- `config/plugins/<插件名>/example.json`
-- `config/plugins/<插件名>/schema.json`
+官方云端仓库（`tangqingfeng7/Oopzbot-plugins`）使用 `scripts/build_registry.py` 和 GitHub Actions 自动完成：
 
-默认骨架会带上：
-
-- 标准 `metadata`
-- 标准 `command_capabilities`
-- 最小 `config_spec`
-- 同时继承 `PluginCommandMixin` 与 `BotModule` 的插件类
-- 待实现的 `dispatch_command`；`handle_mention` / `handle_slash` 由 mixin 统一处理
-
-## 推荐开发流程
-
-1. 先用脚手架创建插件骨架。
-2. 补充 `metadata`、`command_capabilities` 和 `config_spec`。
-3. 用 `async def` 实现业务逻辑和 `on_load / on_config_reload / on_unload`，所有发送、HTTP 与数据库调用都直接 `await`。
-4. 运行配置资产导出命令。
-5. 补测试，至少覆盖能力声明和配置资产一致性。
-
-## 提交前检查
-
-建议至少执行：
-
-```bash
-python tools/export_plugin_config_assets.py
-python -m unittest tests.test_plugin_config_layout tests.test_plugin_runtime_state
-```
-
-如果插件改动影响主链，再跑全量测试。
-
-## 现状说明
-
-当前仓库里的插件已经按“一插件一目录”的方式收口。
-后续新增插件，建议默认遵守这份文档，而不是继续复制历史插件文件再手工删改。
+1. 编译插件动态后台 ESM 模块（`admin-ui/`）与独立客户端（如 `screen_share/client/`）；
+2. 运行插件单元测试；
+3. 自动导出每个插件的 `schema.json` / `example.json`，打包 `<id>-<version>.zip` 并计算 SHA-256；
+4. 生成汇总 `registry.json` 并发布到 GitHub Latest Release。

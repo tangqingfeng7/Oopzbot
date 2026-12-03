@@ -70,8 +70,7 @@ NeteaseCloud API (:3000)
              │
         浏览器 (Web UI)
              │
-        ui/ (管理后台 · Web 播放器)
-        plugins/screen_share/ (屏幕共享插件自带前端)
+        ui/ (管理后台 · Web 播放器 · 动态插件 UI 宿主)
 ```
 
 ## 技术栈
@@ -145,24 +144,9 @@ NeteaseCloud API (:3000)
 │   │   └── player/                      # Web 播放器源码
 │   └── public/                          # HTML 入口页和静态图
 │
-├── plugins/                             # 目录化插件（和核心代码解耦）
-│   ├── delta_force/                     # 三角洲行动查询与推送（自己管表和状态）
-│   ├── lol_ban/                         # LOL 封号查询
-│   ├── lol_fa8/                         # LOL 战绩查询
-│   ├── apex/                            # Apex Legends 战绩查询
-│   ├── arc_raiders/                     # ARC Raiders 物品与掉率查询
-│   ├── steam_price/                     # Steam 查价与降价提醒
-│   ├── daily_speech/                    # 每日一句
-│   ├── stats/                           # 活跃排行、频道统计、点歌统计
-│   ├── scheduler/                       # 定时消息与提醒
-│   ├── keyword_reply/                   # 普通聊天关键词自动回复
-│   ├── screen_share/                    # 网页屏幕共享
-│   ├── _shared/                         # 插件公用基类
-│   └── README.md
-│
 ├── tools/                               # 独立工具
-├── nginx/                               # 裸机
-├── data/                                # 运行时数据
+├── nginx/                               # 裸机与 Docker 反代配置
+├── data/                                # 运行时数据（含 data/plugins/ 已下载插件）
 ├── docs/                                # 项目文档
 └── logs/                                # 日志文件
 ```
@@ -232,7 +216,7 @@ OneBot v11 的数字 ID 与消息映射由 `oopz_sdk` 单独存在 `data/onebot_
 
 ### 工作方式
 
-Web 播放器和管理后台的前端源码都在 `ui/src/`，用 Vite 分别打包到 `ui/public/admin/bundle/` 和 `ui/public/player/bundle/`；屏幕共享插件自己的前端源码放在 `plugins/screen_share/client/`，单独编译到插件自己的 `assets/app.js`。
+Web 播放器和管理后台的前端源码都在 `ui/src/`，用 Vite 分别打包到 `ui/public/admin/bundle/` 和 `ui/public/player/bundle/`；各业务插件的独立前端（如 `screen_share` 的 `assets/app.js` 和带后台页面的插件的 `assets/admin/index.mjs`）由云端插件仓库在发布时预编译打包，随插件下载到 `data/plugins/<插件名>/assets/`。
 
 - **实时推送**：播放器连上 `GET /api/stream`（SSE）后，只要切歌、入队、改播放模式或调音量，后端会立刻把最新状态推给浏览器；断线时前端会自动重连，断开期间临时退回每 3 秒轮询一次。
 - **直接控制**：点歌、暂停、切歌、调音量这些操作不再塞进 Redis 等轮询，而是进程内直接调 `MusicHandler.dispatch_web_command()` 执行。
@@ -257,19 +241,19 @@ SDK Voice → infrastructure/oopz/voice_browser.py → agora_player.html（崩�
 Agora RTC (语音频道)
 ```
 
-屏幕共享共用同一套 FastAPI 和 Redis，但不碰音乐队列，Bot 也不会进语音频道：
+屏幕共享由云端 `screen_share` 插件提供（安装到 `data/plugins/screen_share/`），共用同一套 FastAPI 和 Redis，但不碰音乐队列，Bot 也不会进语音频道：
 
 ```text
 Oopz 文字频道命令
   │  Bot 私信单次发起链接
   ▼
-plugins/screen_share/web.py ──► plugins/screen_share/service.py ──► Redis 会话/令牌哈希
-  │                                  │
-  │ 发起端 host / 观看端 audience       └── AccessToken2（服务端签发）
+screen_share/web.py ──► screen_share/service.py ──► Redis 会话/令牌哈希
+  │                              │
+  │ 发起端 host / 观看端 audience   └── AccessToken2（服务端签发）
   ▼
 Agora RTC 独立屏幕共享频道
   │
-  └── plugins/screen_share/admin.py 列出或结束指定会话
+  └── screen_share/admin.py 列出或结束指定会话（后台页由 assets/admin/index.mjs 动态加载）
 ```
 
 ### Redis 键约定

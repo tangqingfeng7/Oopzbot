@@ -269,18 +269,16 @@ docker compose up -d --build
 
 ## 插件扩展
 
-插件放在 `plugins/` 目录，推荐一个插件一个子目录。Bot 启动时会自动扫描加载。
+插件不再内置在主项目源码目录中，而是统一托管在云端插件仓库（默认 `tangqingfeng7/Oopzbot-plugins`），按需下载到 `data/plugins/`（可通过 `plugin_market.plugins_dir` 或环境变量 `BOT_PLUGINS_DIR` 改到任意外部目录；Docker / Sealos 现有 `data/` 持久化卷自动保留已装插件）。
 
-当前已有插件：
+官方云端插件仓库已收录：
 
-- 三角洲行动查询、日报、周报、资产、价格、推送
-- LOL 封号查询
-- LOL 战绩查询
-- Steam 游戏价格查询和降价提醒
-- Apex Legends 战绩与游戏信息查询
-- ARC Raiders 物品与掉率查询
+- 通用扩展：关键词回复（`keyword_reply`）、定时消息与提醒（`scheduler`）、活跃与点歌统计（`stats`）、网页屏幕共享（`screen_share`）、每日一句（`daily_speech`）
+- 游戏与查询：三角洲行动（`delta_force`）、LOL 封号查询（`lol_ban`）、LOL 战绩查询（`lol_fa8`）、Steam 查价与史低提醒（`steam_price`）、Apex Legends（`apex`）、ARC Raiders（`arc_raiders`）
 
-创建新插件：
+在管理后台「插件 → 插件市场」可直接搜索、安装、一键升级、卸载或配置自定义仓库源与加速镜像；也可在频道用管理员命令 `/pluginmarket`、`/installplugin <名>`、`/updateplugin <名|all>`、`/removeplugin <名>` 管理。
+
+创建本地插件骨架：
 
 ```powershell
 python tools/create_plugin_scaffold.py demo_plugin
@@ -288,9 +286,8 @@ python tools/create_plugin_scaffold.py demo_plugin
 
 贡献者文档：
 
-- [插件目录说明](plugins/README.md)：开发新插件的最短路径
-- [插件开发工作流](docs/plugin-development.md)：完整契约、脚手架和提交前检查
-- [插件配置目录](config/plugins/README.md)：运行配置与 `example.json` / `schema.json` 资产规则
+- [插件开发与云端仓库工作流](docs/plugin-development.md)：完整 SDK 契约、动态后台 UI 模块、打包与发布规范
+- [插件配置目录](config/plugins/README.md)：运行配置路径与动态 Schema 说明
 - [源码目录说明](src/README.md)：`src/` 各子目录的职责边界（前端源码与产物统一位于根目录 `ui/`）
 
 ## 注意事项

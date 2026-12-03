@@ -222,15 +222,22 @@ nginx/ssl/key.pem    # 私钥
 | GET | `/admin/api/scheduled-message-templates` | 获取内置定时消息模板列表 |
 | POST | `/admin/api/scheduled-message-templates/{template_key}/apply` | 套用模板创建定时消息 |
 
-### 插件管理
+### 插件管理与云端市场
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/admin/api/plugins` | 已加载 / 可加载插件列表 |
-| POST | `/admin/api/plugins/{name}/load` | 动态加载插件 |
-| POST | `/admin/api/plugins/{name}/unload` | 动态卸载插件 |
+| GET | `/admin/api/plugins` | 已加载 / 已安装插件列表（区分云端/本地与目录路径） |
+| GET | `/admin/api/plugins/market` | 聚合多源云端插件目录（支持 `refresh=1`、`source`、`q`） |
+| GET / POST | `/admin/api/plugins/market/settings` | 读取或保存多仓库源、代理、GitHub 加速镜像与插件目录配置 |
+| POST | `/admin/api/plugins/market/install` | 从云端下载校验并安装插件（自动尝试启用） |
+| POST | `/admin/api/plugins/market/update-all` | 一键批量升级全部可更新的云端插件 |
+| POST | `/admin/api/plugins/{name}/update` | 热升级单个云端插件（失败自动回滚） |
+| POST | `/admin/api/plugins/{name}/remove` | 卸载并删除插件目录（`purge_config=true` 时同步清理配置） |
+| GET | `/admin/api/plugins/{name}/ui/{path}` | 托管已安装插件的动态后台前端 ESM 模块 |
+| POST | `/admin/api/plugins/{name}/load` | 动态启用插件 |
+| POST | `/admin/api/plugins/{name}/unload` | 动态停用插件 |
 | POST | `/admin/api/plugins/{name}/reload-config` | 热重载插件配置 |
-| GET | `/admin/api/plugins/{name}/config` | 获取插件配置 |
+| GET | `/admin/api/plugins/{name}/config` | 获取插件配置与动态生成的表单 Schema |
 | POST | `/admin/api/plugins/{name}/config` | 校验并原子写入插件配置（已加载插件会先按配置规范校验再热重载） |
 
 ### 频道管理
@@ -302,8 +309,7 @@ nginx/ssl/key.pem    # 私钥
 | `src/interfaces/web/web_player_admin.py` | 后台路由的兼容入口，对外导出 `admin_router` |
 | `src/interfaces/web/admin/` | 后台各功能接口：`pages` / `auth` / `config` / `music` / `plugins` / `members` / `articles` / `shared` |
 | `src/interfaces/web/web_player_config.py` | 配置校验、`config/settings.yaml` 原子写回和热更新 |
-| `plugins/screen_share/` | 屏幕共享插件，自带 `client/` 前端源码与 `assets/` 网页文件，动态注册页面、后台接口和导航 |
-| `ui/src/admin/` | 管理后台 React 19 + TypeScript 源码（按功能拆成多个页面和子组件） |
+| `ui/src/admin/` | 管理后台 React 19 + TypeScript 源码（含插件市场与动态插件 UI 宿主 `pluginHost.tsx`） |
 | `ui/src/player/` | Web 播放器 React 19 + TypeScript 源码（带 SSE 实时同步） |
 | `ui/public/` | 前端入口 HTML 和编译输出目录（`bundle/` 编译产物已忽略，不提交 Git） |
 
@@ -316,7 +322,7 @@ npm run typecheck
 npm run build
 ```
 
-也可以按需单独打包：`npm run build:admin` 或 `npm run build:player`。如果要启用或修改屏幕共享插件前端，在 `plugins/screen_share/client/` 目录单独执行 `npm ci && npm run build`。用 Docker 部署的话打镜像时会自动把主程序和插件的前端都编好，最终运行镜像里不装 Node.js。
+也可以按需单独打包：`npm run build:admin` 或 `npm run build:player`。带后台页面或独立网页的插件前端已在云端插件仓库发版时预编译打入 zip 包，部署和运行 Bot 均无需为插件安装 Node.js。
 
 ## 相关文档
 

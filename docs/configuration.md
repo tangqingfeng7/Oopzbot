@@ -349,6 +349,18 @@ SDK 内置 OneBot v11 服务默认关闭。启用后，当前 Oopz Bot 会继续
 | `plugins_enabled` / `plugins_disabled` | 该域启用 / 禁用的插件名列表（`plugins_enabled` 为空=全部启用） |
 | `plugin_settings` | 插件域级自定义配置字典（如 `plugin_settings.screen_share.role_ids`） |
 
+### 云端插件市场 (`plugin_market`)
+
+所有业务插件默认按需从云端仓库下载到 `data/plugins/`（不在源码目录中），通过管理后台「插件 → 插件市场」或频道命令 `/installplugin`、`/updateplugin`、`/removeplugin` 管理。
+
+| 配置项 | 说明 |
+|--------|------|
+| `plugins_dir` | 插件安装目录，默认 `"data/plugins"`，支持相对路径或宿主机绝对路径 |
+| `proxy` | 插件市场拉取索引与下载压缩包使用的代理；留空时自动继承 `oopz.proxy` |
+| `github_mirror` | GitHub 镜像加速前缀（如 `https://gh-proxy.com`），仅对 GitHub 域名生效，留空直连 |
+| `cache_ttl_seconds` | 仓库索引缓存秒数（`0`～`86400`，默认 `300`） |
+| `sources` | 仓库源列表，每项包含 `id`、`name`、`url`、`enabled`；默认内置官方仓库源 `https://github.com/tangqingfeng7/Oopzbot-plugins/releases/latest/download/registry.json` |
+
 ### 权限控制 (`admin_uids`)
 
 管理员 UID 列表。列表为空时默认安全关闭（fail-closed），所有管理命令不可用；在频道发送 `/setup` 可查看配置指引。
@@ -404,6 +416,9 @@ Compose 直接将宿主机 `./config` 绑定挂载到容器内 `/app/config`，�
 | `BOT_WEB_ADMIN_PATH` | 覆盖 `web_player.admin_path` 自定义管理后台路径前缀（如 `/ops-9f3k2m`） | 是 |
 | `BOT_WEB_TRUSTED_PROXY_CIDRS` | 逗号分隔的可信反向代理 CIDR；Compose 根据两个 Nginx IP 生成 | 固定注入 |
 | `BOT_OOPZ_PROXY` | Oopz 代理地址 | 是 |
+| `BOT_PLUGINS_DIR` | 覆盖 `plugin_market.plugins_dir`，指定云端与本地插件加载目录 | 是 |
+| `BOT_PLUGIN_MARKET_PROXY` | 覆盖 `plugin_market.proxy`，指定插件市场专用代理 | 是 |
+| `BOT_PLUGIN_MARKET_MIRROR` | 覆盖 `plugin_market.github_mirror`，指定 GitHub 镜像加速前缀 | 是 |
 | `OOPZ_PHONE` / `OOPZ_PASSWORD` | 启动及 HTTP/WS 认证失效时自动刷新 Oopz 凭据；两项分别优先于 `oopz.login_phone` / `login_password` | 否 |
 | `BOT_CHROMIUM_EXECUTABLE_PATH` / `CHROME_BIN` | 指定语音 Playwright 后端使用的 Chromium 路径，前者优先；未设置时使用 Playwright 默认浏览器 | 否 |
 | `CHROME_PATH` | 仅用于 Windows 语音推流的 Selenium Chrome 回退；在 webdriver-manager 和 Selenium Manager 的默认 Chrome 尝试均失败后才使用 | 否 |
@@ -419,7 +434,7 @@ Compose 直接将宿主机 `./config` 绑定挂载到容器内 `/app/config`，�
 
 ## 插件配置
 
-插件配置位于 `config/plugins/` 目录。现在每个插件一个子目录，例如 `config/plugins/delta_force/config.json`、`config/plugins/delta_force/example.json`、`config/plugins/delta_force/schema.json`。复制 `example.json` 为 `config.json` 后修改即可。
+插件运行时配置位于 `config/plugins/<插件名>/config.json`。每个云端插件的安装包内自带 `schema.json` 与 `example.json`，安装后可直接在管理后台「插件 → 配置」可视化编辑；删除插件时默认保留 `config/plugins/<插件名>/config.json`，如需一并清理可在后台勾选或使用 `/removeplugin <名> --purge`。
 
 ## config/private_key.pem
 
