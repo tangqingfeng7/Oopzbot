@@ -47,13 +47,23 @@ export function MusicPage() {
     loadQueue(1);
   }, []);
 
+  const displayedArea = areaInfo.area || "";
+
   const control = async (action: string) => {
     try {
-      await apiReq("/admin/api/control", { method: "POST", body: JSON.stringify({ action }) });
-      toast(`已执行：${action}`, "success");
+      const payload: Record<string, unknown> = { action };
+      if (action !== "volume" && displayedArea) payload.area = displayedArea;
+      const res = await apiReq<{ ok?: boolean; message?: string }>("/admin/api/control", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      toast(res.message || `已执行：${action}`, "success");
       await loadQueue(queuePage);
     } catch (e: unknown) {
       toast(errorMessage(e, "控制失败"), "error");
+      if (action === "stop" || action === "next") {
+        await loadQueue(queuePage);
+      }
     }
   };
 
@@ -61,7 +71,8 @@ export function MusicPage() {
     const ok = await confirm("清空队列", "确认清空当前音乐域的全部待播队列？", { okText: "确认清空" });
     if (!ok) return;
     try {
-      await apiReq("/admin/api/queue/clear", { method: "POST", body: "{}" });
+      const payload = displayedArea ? { area: displayedArea } : {};
+      await apiReq("/admin/api/queue/clear", { method: "POST", body: JSON.stringify(payload) });
       toast("队列已清空", "warning");
       await loadQueue(1);
     } catch (e: unknown) {
@@ -69,13 +80,20 @@ export function MusicPage() {
     }
   };
 
-  const queueAction = async (action: string, index: number) => {
+  const queueAction = async (action: string, item: SongItem) => {
     try {
-      await apiReq("/admin/api/queue/action", { method: "POST", body: JSON.stringify({ action, index }) });
+      const payload: Record<string, unknown> = {
+        action,
+        index: Number(item.index),
+      };
+      if (item.item_token) payload.item_token = item.item_token;
+      if (displayedArea) payload.area = displayedArea;
+      await apiReq("/admin/api/queue/action", { method: "POST", body: JSON.stringify(payload) });
       toast(action === "top" ? "已置顶" : "已移除", "success");
       await loadQueue(queuePage);
     } catch (e: unknown) {
       toast(errorMessage(e, "操作队列失败"), "error");
+      await loadQueue(queuePage);
     }
   };
 
@@ -101,7 +119,8 @@ export function MusicPage() {
 
   const addSong = async (song: SongItem) => {
     try {
-      const data = await apiReq<MusicAddResponse>("/admin/api/add", { method: "POST", body: JSON.stringify(song) });
+      const payload = displayedArea ? { ...song, area: displayedArea } : song;
+      const data = await apiReq<MusicAddResponse>("/admin/api/add", { method: "POST", body: JSON.stringify(payload) });
       toast(`已加入队列：${data.name || song.name}`, "success");
       await loadQueue(queuePage);
     } catch (e: unknown) {
@@ -120,7 +139,7 @@ export function MusicPage() {
           <EdButton size="sm" variant="ghost" onClick={() => control("resume")}>恢复</EdButton>
           <EdButton size="sm" variant="primary" onClick={() => control("next")}>下一首</EdButton>
           <EdButton size="sm" variant="danger" onClick={() => control("stop")}>停止</EdButton>
-          <EdButton size="sm" variant="danger" onClick={clearQueue}>清空队列</EdButton>
+          <EdButton size="sm" variant="danger" disabled={!displayedArea} onClick={clearQueue}>清空队列</EdButton>
           <EdButton size="sm" variant="ghost" onClick={() => loadQueue(queuePage)}>刷新</EdButton>
         </div>
       </div>
@@ -261,8 +280,8 @@ export function MusicPage() {
                     <td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{item.durationText || "-"}</td>
                     <td>
                       <div style={{ display: "flex", gap: 6 }}>
-                        <EdButton size="sm" variant="ghost" onClick={() => queueAction("top", Number(item.index))}>置顶</EdButton>
-                        <EdButton size="sm" variant="danger" onClick={() => queueAction("remove", Number(item.index))}>删除</EdButton>
+                        <EdButton size="sm" variant="ghost" onClick={() => queueAction("top", item)}>置顶</EdButton>
+                        <EdButton size="sm" variant="danger" onClick={() => queueAction("remove", item)}>删除</EdButton>
                       </div>
                     </td>
                   </tr>

@@ -42,6 +42,7 @@ class PlaybackSnapshot:
     signature: tuple[Any, str]
     body: str
     built_at: float
+    needs_retry: bool = False
 
 
 @dataclass
@@ -309,11 +310,14 @@ class WebRuntimeState:
     def has_music_dispatcher(self) -> bool:
         return callable(getattr(self.music, "dispatch_web_command", None))
 
-    async def dispatch_music_command(self, command: WebCommand) -> bool:
+    async def dispatch_music_command(self, command: WebCommand) -> bool | dict[str, object]:
         dispatcher: Any = getattr(self.music, "dispatch_web_command", None)
         if dispatcher is None or not callable(dispatcher):
             return False
-        return bool(await cast(Any, dispatcher)(command))
+        result = await cast(Any, dispatcher)(command)
+        if isinstance(result, dict):
+            return result
+        return bool(result)
 
     def control_service(
         self,
@@ -351,11 +355,13 @@ class WebRuntimeState:
         index: object,
         redis_client: PlaybackCommandStore,
         area: str,
+        expected_token: str = "",
     ) -> dict[str, Any]:
         return await self.control_service(redis_client).mutate_queue(
             action=action,
             index=index,
             area=area,
+            expected_token=expected_token,
         )
 
     async def add_song_to_queue(
@@ -393,7 +399,7 @@ class WebRuntimeState:
     async def get_playback_snapshot(
         self,
         area: str,
-        loader: Callable[[str], Awaitable[tuple[tuple[Any, str], str]]],
+        loader: Callable[[str], Awaitable[tuple[tuple[Any, str], str] | tuple[tuple[Any, str], str, bool]]],
         *,
         max_age: float | None = None,
     ) -> PlaybackSnapshot:
@@ -401,7 +407,7 @@ class WebRuntimeState:
         area_key = str(area or "").strip()
 
         def _is_fresh(cached: PlaybackSnapshot | None, version: tuple[int, int]) -> bool:
-            if cached is None or cached.version != version:
+            if cached is None or cached.needs_retry or cached.version != version:
                 return False
             return max_age is None or (time.monotonic() - cached.built_at) < max_age
 
@@ -417,14 +423,23 @@ class WebRuntimeState:
             if _is_fresh(cached, version):
                 assert cached is not None
                 return cached
-            signature, body = await loader(area_key)
+            loaded = await loader(area_key)
+            if len(loaded) == 3:
+                signature, body, needs_retry = loaded
+            else:
+                signature, body = loaded
+                needs_retry = False
             snapshot = PlaybackSnapshot(
                 version=version,
                 signature=signature,
                 body=body,
                 built_at=time.monotonic(),
+                needs_retry=bool(needs_retry),
             )
-            self._snapshot_cache[area_key] = snapshot
+            if snapshot.needs_retry:
+                self._snapshot_cache.pop(area_key, None)
+            else:
+                self._snapshot_cache[area_key] = snapshot
             return snapshot
 
     @contextmanager

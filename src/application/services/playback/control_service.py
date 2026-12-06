@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -21,8 +22,8 @@ from infrastructure.redis.keys import (
     area_key,
 )
 from infrastructure.redis.music_queue import (
-    atomic_queue_move_to_front,
-    atomic_queue_remove_at,
+    atomic_queue_move_to_front_checked,
+    atomic_queue_remove_at_checked,
 )
 from infrastructure.redis.protocol import PlaybackCommandStore, redis_int
 
@@ -34,7 +35,8 @@ _AREA_COMMAND_ACTIONS = frozenset({"next", "stop", "pause", "resume", "seek"})
 _AREA_DIRECT_ACTIONS = frozenset({"clear", "mode"})
 _VALID_PLAY_MODES = frozenset({"list", "single", "shuffle", "stop"})
 
-CommandDispatcher = Callable[[WebCommand], Awaitable[bool]]
+CommandDispatchResult = bool | Mapping[str, object]
+CommandDispatcher = Callable[[WebCommand], Awaitable[CommandDispatchResult]]
 
 
 def _sanitize_cover_url(raw: object) -> str:
@@ -155,6 +157,13 @@ class PlaybackControlService:
         if self._command_dispatcher is None:
             return {"ok": False, "error": "音乐播放服务未就绪"}
         applied = await self._command_dispatcher(command)
+        if isinstance(applied, Mapping):
+            result_dict = dict(applied)
+            if result_dict.get("ok") or result_dict.get("stopped"):
+                self._notify_change(area_id.value)
+            if not result_dict.get("ok") and not result_dict.get("error"):
+                result_dict["error"] = "播放控制未执行，请检查当前域的语音连接和播放状态"
+            return result_dict
         if not applied:
             return {"ok": False, "error": "播放控制未执行，请检查当前域的语音连接和播放状态"}
         self._notify_change(area_id.value)
@@ -177,8 +186,9 @@ class PlaybackControlService:
         action: str,
         index: object,
         area: str,
+        expected_token: str = "",
     ) -> dict[str, object]:
-        """原子删除队列项或将队列项置顶。"""
+        """原子删除队列项或将队列项置顶；传入 expected_token 时同时校验目标条目未变。"""
         if action not in {"remove", "top"}:
             return {"ok": False, "error": f"未知操作: {action}"}
         if isinstance(index, bool) or not isinstance(index, int):
@@ -189,8 +199,37 @@ class PlaybackControlService:
         if area_id is None:
             return playback_area_unavailable_result()
         key = area_key(QUEUE, area_id.value)
-        mutation = atomic_queue_remove_at if action == "remove" else atomic_queue_move_to_front
-        if not await mutation(await self._redis_provider(), key, parsed_index):
+        token = str(expected_token or "").strip()
+        if not token:
+            return {
+                "ok": False,
+                "code": "missing_item_token",
+                "error": "缺少队列条目标识 item_token，请刷新队列后重试",
+            }
+        mutation = (
+            atomic_queue_remove_at_checked
+            if action == "remove"
+            else atomic_queue_move_to_front_checked
+        )
+        status = await mutation(
+            await self._redis_provider(),
+            key,
+            parsed_index,
+            expected_fingerprint=token,
+        )
+        if status == "ambiguous":
+            return {
+                "ok": False,
+                "code": "queue_changed",
+                "error": "队列条目缺少独立标识，请刷新队列后重试",
+            }
+        if status == "mismatch" or status == "invalid_index":
+            return {
+                "ok": False,
+                "code": "queue_changed",
+                "error": "队列已变动，请刷新队列后重试",
+            }
+        if status != "ok":
             return {"ok": False, "error": "索引无效"}
         self._notify_change(area_id.value)
         return {"ok": True}
@@ -237,6 +276,7 @@ class PlaybackControlService:
         song_data = {
             "platform": platform_name,
             "song_id": str(song_id),
+            "queue_item_id": uuid.uuid4().hex,
             "name": name,
             "artists": artists,
             "album": album,

@@ -22,6 +22,7 @@ from infrastructure.redis.keys import (
 from infrastructure.redis.keys import (
     area_key as _area_key,
 )
+from infrastructure.redis.music_queue import ensure_queue_item_ids, queue_item_token
 from infrastructure.redis.protocol import RedisDataStore, redis_json_object
 from infrastructure.storage.database import Statistics, db_connection
 
@@ -198,7 +199,7 @@ async def _top_songs_from_play_history(page: int = 1, page_size: int = 10) -> tu
 async def _queue_snapshot(redis_client: RedisDataStore, area: str = "") -> list[dict]:
     if not str(area or "").strip():
         return []
-    items = await redis_client.lrange(_area_key(KEY_QUEUE, area), 0, -1)
+    items = await ensure_queue_item_ids(redis_client, _area_key(KEY_QUEUE, area))
     queue: list[dict] = []
     for i, item in enumerate(items):
         try:
@@ -213,6 +214,7 @@ async def _queue_snapshot(redis_client: RedisDataStore, area: str = "") -> list[
             "artists": song.get("artists", ""),
             "album": song.get("album", ""),
             "durationText": song.get("durationText") or song.get("duration", ""),
+            "item_token": queue_item_token(item),
         })
     return queue
 

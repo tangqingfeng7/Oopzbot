@@ -1,3 +1,4 @@
+import inspect
 import time
 from collections.abc import Mapping
 from typing import cast
@@ -14,9 +15,10 @@ class WebControlExecutor:
     def __init__(self, handler):
         self.h = handler
 
-    async def execute(self, command: WebCommand, queue=None) -> bool:
+    async def execute(self, command: WebCommand, queue=None) -> bool | dict[str, object]:
         logger.info("Web 控制命令: scope=%s action=%s", command.scope, command.action)
         notify_next: dict | None = None
+        result: bool | dict[str, object] = True
         try:
             if isinstance(command, GlobalWebCommand):
                 return await self._handle_volume(cast(int, command.payload["value"]))
@@ -27,11 +29,14 @@ class WebControlExecutor:
                 if session.area != command.area:
                     return False
                 if command.action == "next":
-                    ok, notify_next = await self._handle_next(queue, command.area.value, session)
-                    if not ok:
+                    result, notify_next = await self._handle_next(queue, command.area.value, session)
+                    if isinstance(result, dict):
+                        if not result.get("ok"):
+                            return result
+                    elif not result:
                         return False
                 elif command.action == "stop":
-                    await self._handle_stop(queue)
+                    result = await self._handle_stop(queue)
                 elif command.action == "pause":
                     return await self._handle_pause(queue)
                 elif command.action == "resume":
@@ -58,7 +63,7 @@ class WebControlExecutor:
                 )
             except Exception as e:
                 logger.warning(f"Web 切歌通知发送失败: {e}")
-        return True
+        return result
 
     async def _stop_voice_audio(self, context: str):
         if not (self.h.voice and self.h.voice.available):
@@ -69,15 +74,16 @@ class WebControlExecutor:
         except Exception as e:
             logger.debug(f"{context} 停止音频失败: {e}")
 
-    async def _handle_next(self, queue, area: str, session) -> tuple[bool, dict | None]:
+    async def _handle_next(self, queue, area: str, session) -> tuple[bool | dict[str, object], dict | None]:
         """Web 端用户主动切下一首：共用手动切歌逻辑，取歌失败时保持当前播放不变。"""
         h = self.h
         channel = session.channel
 
         next_song = None
+        source = ""
         if channel:
             try:
-                next_song, _source = await h._dequeue_manual_next(
+                next_song, source = await h._dequeue_manual_next(
                     queue=queue,
                     allow_autoplay=True,
                 )
@@ -91,29 +97,76 @@ class WebControlExecutor:
         if not next_song:
             if h.voice is not None:
                 h.voice.cancel_preloads()
-            await h.playback.clear_current_playback(area, queue)
+            cleaned = await h.playback.clear_current_playback(area, queue)
             h.playback.notify_playing_state_stopped()
-            return True, None
+            return {
+                "ok": True,
+                "switched": False,
+                "empty": True,
+                "cleaned": cleaned,
+                "message": "队列已空，已停止播放" if cleaned else "队列已空，已停止播放（旧状态清理待重试）",
+            }, None
 
         next_song["channel"] = next_song.get("channel") or channel
         next_song["area"] = area
 
-        await h.playback.set_current_song(next_song, area, queue)
+        try:
+            await h.playback.set_current_song(next_song, area, queue)
+        except Exception as exc:
+            logger.warning("Web next 写入当前曲目失败 area=%s: %s", area, exc)
+            requeued = False
+            if source == "queue":
+                try:
+                    await queue.requeue_front(next_song)
+                    requeued = True
+                except Exception as requeue_exc:
+                    logger.warning("Web next 失败后回退待播歌曲失败 area=%s: %s", area, requeue_exc)
+            h.playback.notify_playing_state_stopped()
+            h.notify_state_changed(area)
+            return {
+                "ok": False,
+                "switched": False,
+                "requeued": requeued,
+                "error": "切换下一首失败，请稍后重试",
+            }, None
 
         h.playback.start_stream_task(next_song, session)
         await h.playback.preload_next_song_if_any(queue=queue)
-        return True, next_song
+        return {
+            "ok": True,
+            "switched": True,
+            "empty": False,
+            "cleaned": True,
+            "message": "已切换下一首",
+        }, next_song
 
-    async def _handle_stop(self, queue):
+    async def _handle_stop(self, queue) -> dict[str, object]:
         area = str(getattr(queue, "area", "") or getattr(self.h, "_voice_channel_area", "") or "").strip()
         self.h._advance_playback_generation_locked()
-        await self.h.playback.clear_current_playback(area, queue)
-        await queue.clear_queue()
         if self.h.voice is not None:
             self.h.voice.cancel_preloads()
         await self._stop_voice_audio("执行 stop 时")
+        cleaned = await self.h.playback.clear_current_playback(area, queue)
         await self.h._leave_current_voice_channel()
         self.h.playback.notify_playing_state_stopped()
+        try:
+            await queue.clear_queue()
+        except Exception as exc:
+            logger.warning("停止播放后清空待播队列失败 area=%s: %s", area, exc)
+            return {
+                "ok": False,
+                "stopped": True,
+                "queue_cleared": False,
+                "cleaned": cleaned,
+                "error": "播放已停止，队列清空失败",
+            }
+        return {
+            "ok": True,
+            "stopped": True,
+            "queue_cleared": True,
+            "cleaned": cleaned,
+            "message": "已停止播放并清空队列",
+        }
 
     async def _handle_pause(self, queue) -> bool:
         if self.h.voice and self.h.voice.available and await self.h.voice.service.pause():
@@ -132,22 +185,56 @@ class WebControlExecutor:
         return False
 
     async def _handle_resume(self, queue) -> bool:
-        if not (self.h.voice and self.h.voice.available and await self.h.voice.service.resume()):
+        if not (self.h.voice and self.h.voice.available):
             return False
         area = str(getattr(queue, "area", "") or getattr(self.h, "_voice_channel_area", "") or "").strip()
+        backend = getattr(self.h.voice.service, "backend", None)
+        raw_before = getattr(backend, "recovery_count", None)
+        recovery_before = raw_before if isinstance(raw_before, int) and not isinstance(raw_before, bool) else None
+        resumed = await self.h.voice.service.resume()
+        if not resumed:
+            raw_after = getattr(backend, "recovery_count", None)
+            recovery_after = raw_after if isinstance(raw_after, int) and not isinstance(raw_after, bool) else None
+            track_lost = (
+                recovery_before is not None
+                and recovery_after is not None
+                and recovery_after > recovery_before
+            )
+            if not track_lost:
+                get_state = getattr(self.h.voice.service, "get_state", None)
+                if callable(get_state):
+                    try:
+                        state = get_state()
+                        if inspect.isawaitable(state):
+                            state = await state
+                        if isinstance(state, str) and state.strip().lower() not in {"playing", "paused"}:
+                            track_lost = True
+                    except Exception as exc:
+                        logger.debug("执行 resume 失败后检查浏览器状态失败: %s", exc)
+            if track_lost:
+                logger.warning("恢复播放时语音浏览器已重启且原音轨已丢失，清理当前曲目状态 area=%s", area)
+                self.h.voice.set_playing(False)
+                self.h._advance_playback_generation_locked()
+                await self.h.playback.clear_current_playback(area, queue)
+                self.h.playback.notify_playing_state_stopped()
+                self.h.notify_state_changed(area)
+            return False
         self.h.voice.set_playing(True)
         self.h.playback.notify_playing_state_resumed()
-        ps: dict | None = None
-        try:
-            ps = await queue.get_play_state()
-        except Exception as e:
-            logger.debug(f"执行 resume 时读取 play_state 失败: {e}")
-        if not ps:
-            ps = self.h.playback.active_play_state(area)
+        raw_active = self.h.playback.active_play_state(area)
+        ps: Mapping[str, object] | None = raw_active if isinstance(raw_active, Mapping) else None
+        if ps is None:
+            try:
+                redis_ps = await queue.get_play_state()
+                if isinstance(redis_ps, Mapping):
+                    ps = redis_ps
+            except Exception as e:
+                logger.debug(f"执行 resume 时读取 play_state 失败: {e}")
         if not ps:
             self.h.playback.mark_resumed(area, start_time=self.h._play_start_time)
             return True
-        elapsed = float(ps.get("pause_elapsed") or 0)
+        raw_elapsed = ps.get("pause_elapsed")
+        elapsed = float(raw_elapsed) if isinstance(raw_elapsed, (int, float, str)) and not isinstance(raw_elapsed, bool) else 0.0
         self.h._play_start_time = time.time() - elapsed
         self.h.playback.mark_resumed(area, start_time=self.h._play_start_time)
         await self.h._update_play_state_redis(
@@ -167,7 +254,7 @@ class WebControlExecutor:
         area = str(getattr(queue, "area", "") or getattr(self.h, "_voice_channel_area", "") or "").strip()
         was_paused = False
         active_ps = self.h.playback.active_play_state(area)
-        if active_ps is not None:
+        if isinstance(active_ps, Mapping):
             was_paused = bool(active_ps.get("paused"))
         else:
             try:

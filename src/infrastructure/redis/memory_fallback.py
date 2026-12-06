@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import hashlib
+import json
 import math
 import random
 import time
 import uuid
 from dataclasses import dataclass
+from typing import Literal
 
 from infrastructure.redis.protocol import RedisPipeline
 
@@ -125,25 +128,100 @@ class _InMemoryRedis:
                 self._lists[key] = new
             return removed
 
-    async def queue_remove_at(self, key: str, index: int) -> bool:
-        """在一个临界区内删除指定位置，语义与 Redis Lua 后端一致。"""
-        async with self._condition:
-            items = self._lists.get(key, [])
-            if index < 0 or index >= len(items):
-                return False
-            items.pop(index)
-            return True
+    @staticmethod
+    def _fingerprint(item: object) -> str:
+        if isinstance(item, bytes):
+            data = item
+        elif isinstance(item, str):
+            data = item.encode("utf-8")
+        else:
+            data = str(item).encode("utf-8")
+        return hashlib.sha1(data).hexdigest()
 
-    async def queue_move_to_front(self, key: str, index: int) -> bool:
-        """在一个临界区内把指定元素移到队首。"""
+    @staticmethod
+    def _has_queue_item_id(item: object) -> bool:
+        try:
+            text = item.decode("utf-8") if isinstance(item, bytes) else str(item)
+            if '"queue_item_id"' not in text:
+                return False
+            parsed = json.loads(text)
+            return isinstance(parsed, dict) and bool(str(parsed.get("queue_item_id") or "").strip())
+        except Exception:
+            return False
+
+    async def queue_ensure_item_ids(self, key: str) -> list[object]:
+        """在一个临界区内为缺少独立 queue_item_id 的旧队列条目补齐唯一 ID。"""
+        async with self._condition:
+            items = self._lists.get(key)
+            if not items:
+                return []
+            for idx, raw in enumerate(items):
+                if self._has_queue_item_id(raw):
+                    continue
+                try:
+                    is_bytes = isinstance(raw, bytes)
+                    text = raw.decode("utf-8") if is_bytes else str(raw)
+                    parsed = json.loads(text)
+                except Exception:
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                parsed["queue_item_id"] = uuid.uuid4().hex
+                encoded = json.dumps(parsed, ensure_ascii=False)
+                items[idx] = encoded.encode("utf-8") if is_bytes else encoded
+            return list(items)
+
+    async def queue_remove_at_checked(
+        self,
+        key: str,
+        index: int,
+        *,
+        expected_fingerprint: str = "",
+    ) -> Literal["ok", "invalid_index", "mismatch", "ambiguous"]:
+        """在一个临界区内校验并删除指定位置，语义与 Redis Lua 后端一致。"""
         async with self._condition:
             items = self._lists.get(key, [])
             if index < 0 or index >= len(items):
-                return False
+                return "invalid_index"
+            if expected_fingerprint:
+                target_item = items[index]
+                if self._fingerprint(target_item) != expected_fingerprint:
+                    return "mismatch"
+                if not self._has_queue_item_id(target_item):
+                    return "ambiguous"
+            items.pop(index)
+            return "ok"
+
+    async def queue_move_to_front_checked(
+        self,
+        key: str,
+        index: int,
+        *,
+        expected_fingerprint: str = "",
+    ) -> Literal["ok", "invalid_index", "mismatch", "ambiguous"]:
+        """在一个临界区内校验并把指定元素移到队首。"""
+        async with self._condition:
+            items = self._lists.get(key, [])
+            if index < 0 or index >= len(items):
+                return "invalid_index"
+            if expected_fingerprint:
+                target_item = items[index]
+                if self._fingerprint(target_item) != expected_fingerprint:
+                    return "mismatch"
+                if not self._has_queue_item_id(target_item):
+                    return "ambiguous"
             item = items.pop(index)
             items.insert(0, item)
             self._condition.notify_all()
-            return True
+            return "ok"
+
+    async def queue_remove_at(self, key: str, index: int) -> bool:
+        """在一个临界区内删除指定位置，语义与 Redis Lua 后端一致。"""
+        return await self.queue_remove_at_checked(key, index) == "ok"
+
+    async def queue_move_to_front(self, key: str, index: int) -> bool:
+        """在一个临界区内把指定元素移到队首。"""
+        return await self.queue_move_to_front_checked(key, index) == "ok"
 
     async def queue_pop_random(self, key: str) -> object | None:
         """在一个临界区内随机弹出一个列表元素。"""

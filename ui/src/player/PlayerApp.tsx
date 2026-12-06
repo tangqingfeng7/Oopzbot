@@ -53,6 +53,7 @@ export function PlayerApp() {
   const confirmedVolumeRef = useRef<number>(clampVolume(localStorage.getItem("webVolume"), 50));
   const volumeTimerRef = useRef<number | null>(null);
   const lastTrackKeyRef = useRef("");
+  const lyricStatusRef = useRef<"idle" | "loading" | "loaded" | "failed">("idle");
   const lastErrTsRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
   const lyricAbortRef = useRef<AbortController | null>(null);
@@ -73,7 +74,7 @@ export function PlayerApp() {
   }, []);
 
   const applyStatus = useCallback(
-    (d: PlayerStatus, { fetchQueueOnTrackChange = true } = {}) => {
+    (d: PlayerStatus, { fetchQueueOnTrackChange = true, retryFailedLyric = false } = {}) => {
       setConnected(true);
       setStatus(d);
 
@@ -90,6 +91,7 @@ export function PlayerApp() {
       if (!d.playing) {
         if (lastTrackKeyRef.current !== "") {
           lastTrackKeyRef.current = "";
+          lyricStatusRef.current = "idle";
           lyricAbortRef.current?.abort();
           setLyrics([]);
           setProgress(0);
@@ -99,21 +101,28 @@ export function PlayerApp() {
 
       const platform = normalizePlatform(d.platform);
       const trackKey = `${platform}:${d.id}`;
-      if (trackKey !== lastTrackKeyRef.current) {
+      const trackChanged = trackKey !== lastTrackKeyRef.current;
+      const shouldRetryLyric = retryFailedLyric && lyricStatusRef.current === "failed";
+      if (trackChanged || shouldRetryLyric) {
         lastTrackKeyRef.current = trackKey;
+        lyricStatusRef.current = "loading";
         lyricAbortRef.current?.abort();
         const ctrl = new AbortController();
         lyricAbortRef.current = ctrl;
         fetchPlayerLyric(d.id ?? "", platform, ctrl.signal)
           .then(({ lyric, tlyric }) => {
-            if (!ctrl.signal.aborted) {
+            if (!ctrl.signal.aborted && lastTrackKeyRef.current === trackKey) {
+              lyricStatusRef.current = "loaded";
               setLyrics(mergeLyrics(lyric, tlyric));
             }
           })
           .catch(() => {
-            if (!ctrl.signal.aborted) setLyrics([]);
+            if (!ctrl.signal.aborted && lastTrackKeyRef.current === trackKey) {
+              lyricStatusRef.current = "failed";
+              setLyrics([]);
+            }
           });
-        if (fetchQueueOnTrackChange) {
+        if (trackChanged && fetchQueueOnTrackChange) {
           syncQueue();
         }
       }
@@ -131,18 +140,21 @@ export function PlayerApp() {
     [syncQueue]
   );
 
-  const syncStatus = useCallback(async () => {
-    try {
-      const d = await fetchPlayerStatus();
-      applyStatus(d, { fetchQueueOnTrackChange: true });
-    } catch {
-      const now = Date.now();
-      if (now - lastErrTsRef.current > 4000) {
-        lastErrTsRef.current = now;
-        setConnected(false);
+  const syncStatus = useCallback(
+    async ({ retryFailedLyric = false } = {}) => {
+      try {
+        const d = await fetchPlayerStatus();
+        applyStatus(d, { fetchQueueOnTrackChange: true, retryFailedLyric });
+      } catch {
+        const now = Date.now();
+        if (now - lastErrTsRef.current > 4000) {
+          lastErrTsRef.current = now;
+          setConnected(false);
+        }
       }
-    }
-  }, [applyStatus]);
+    },
+    [applyStatus]
+  );
 
   useEffect(() => {
     let closed = false;
@@ -394,14 +406,17 @@ export function PlayerApp() {
   }, [toast]);
 
   const handleQueueAction = useCallback(
-    async (action: "top" | "remove", redisIdx: number) => {
+    async (action: "top" | "remove", redisIdx: number, itemToken?: string) => {
       try {
-        const res = await sendQueueAction(action, redisIdx);
+        const res = await sendQueueAction(action, redisIdx, itemToken);
         if (res.ok) {
           toast(action === "top" ? "已置顶" : "已移除");
           syncQueue();
         } else {
           toast(res.error || "操作失败");
+          if (res.code === "queue_changed") {
+            syncQueue();
+          }
         }
       } catch {
         toast("操作失败");
@@ -574,7 +589,7 @@ export function PlayerApp() {
               type="button"
               className="pl-pill-btn pl-pill-btn--icon"
               onClick={() => {
-                syncStatus();
+                syncStatus({ retryFailedLyric: true });
                 syncQueue();
                 toast("已同步");
               }}

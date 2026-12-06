@@ -109,12 +109,14 @@ async def _execute_queue_action(
     index: object,
     redis_client: PlaybackCommandStore,
     area: str,
+    expected_token: str = "",
 ) -> dict[str, Any]:
     return await current_runtime().execute_queue_action(
         action,
         index,
         redis_client,
         area=area,
+        expected_token=expected_token,
     )
 
 

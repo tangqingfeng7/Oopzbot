@@ -141,9 +141,10 @@ def admin_logs(
 @router.post("/admin/api/control")
 async def admin_control(request: Request):
     try:
-        body = await request.json()
+        body = await read_json_body(request)
         action = str(body.get("action", ""))
-        area = "" if action == "volume" else await _require_music_area()
+        requested_area = str(body.get("area") or "").strip()
+        area = "" if action == "volume" else (requested_area or await _require_music_area())
         result = await _execute_control_action(
             action=action, body=body, redis_client=await _get_redis(), area=area
         )
@@ -161,9 +162,11 @@ def admin_liked_refresh():
 
 
 @router.post("/admin/api/queue/clear")
-async def admin_queue_clear():
+async def admin_queue_clear(request: Request):
     try:
-        area = await _require_music_area()
+        body = await read_json_body(request)
+        requested_area = str(body.get("area") or "").strip()
+        area = requested_area or await _require_music_area()
         return JSONResponse(
             await _execute_control_action(
                 action="clear",
@@ -211,7 +214,8 @@ async def admin_queue(
 async def admin_queue_action(request: Request):
     body = await read_json_body(request)
     try:
-        area = await _require_music_area()
+        requested_area = str(body.get("area") or "").strip()
+        area = requested_area or await _require_music_area()
     except PlaybackAreaUnavailable:
         return _area_unavailable_response()
     result = await _execute_queue_action(
@@ -219,8 +223,9 @@ async def admin_queue_action(request: Request):
         index=body.get("index", -1),
         redis_client=await _get_redis(),
         area=area,
+        expected_token=str(body.get("item_token") or "").strip(),
     )
-    if result.get("ok"):
+    if result.get("ok") or result.get("code") in {"queue_changed", "missing_item_token"}:
         result["queue"] = await _queue_snapshot(await _get_redis(), area=area)
     return JSONResponse(result)
 
@@ -308,8 +313,10 @@ async def admin_search(
 @router.post("/admin/api/add")
 async def admin_add(request: Request):
     try:
-        body = await request.json()
-        return JSONResponse(await _add_song_to_queue(body=body, area=await _require_music_area()))
+        body = await read_json_body(request)
+        requested_area = str(body.get("area") or "").strip()
+        area = requested_area or await _require_music_area()
+        return JSONResponse(await _add_song_to_queue(body=body, area=area))
     except PlaybackAreaUnavailable:
         return _area_unavailable_response()
     except Exception as e:

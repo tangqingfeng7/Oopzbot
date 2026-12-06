@@ -42,6 +42,7 @@ from infrastructure.redis.keys import WEB_TOKEN_COOKIE
 from infrastructure.redis.keys import (
     area_key as _area_key,
 )
+from infrastructure.redis.music_queue import ensure_queue_item_ids, queue_item_token
 from infrastructure.redis.protocol import (
     RedisDataStore,
     redis_json_object,
@@ -241,7 +242,7 @@ async def _build_status_payload(
 
 async def _build_queue_payload(r: RedisDataStore, area: str) -> list[dict[str, Any]]:
     queue_key = _area_key(KEY_QUEUE, area)
-    items = await r.lrange(queue_key, 0, -1)
+    items = await ensure_queue_item_ids(r, queue_key)
     queue: list[dict[str, Any]] = []
     for item in items:
         song = redis_json_object(item, field="队列歌曲")
@@ -257,6 +258,7 @@ async def _build_queue_payload(r: RedisDataStore, area: str) -> list[dict[str, A
             "artists": song.get("artists", ""),
             "cover": song.get("cover", ""),
             "durationText": dur_text,
+            "item_token": queue_item_token(item),
         })
     return queue
 
@@ -341,19 +343,20 @@ def create_player_router() -> APIRouter:
 
         client_token = request.cookies.get(WEB_TOKEN_COOKIE, "")
 
-        async def _load_snapshot(target_area: str) -> tuple[tuple[Any, str], str]:
+        async def _load_snapshot(target_area: str) -> tuple[tuple[Any, str], str, bool]:
             redis_conn = await runtime.get_redis()
             status_payload, status_sig = await _build_status_payload(
                 redis_conn,
                 target_area,
             )
             queue_payload = await _build_queue_payload(redis_conn, target_area)
+            has_unidentified_items = any(not item.get("item_token") for item in queue_payload)
             queue_sig = compact_json(queue_payload)
             body = compact_json({
                 "status": status_payload,
                 "queue": queue_payload,
             })
-            return (status_sig, queue_sig), body
+            return (status_sig, queue_sig), body, has_unidentified_items
 
         async def _event_stream():
             last_signature: tuple[Any, str] | None = None
@@ -390,6 +393,7 @@ def create_player_router() -> APIRouter:
                                 _load_snapshot,
                                 max_age=max_age,
                             )
+                            needs_refresh = snapshot.needs_retry
                             if snapshot.signature != last_signature:
                                 yield f"event: state\ndata: {snapshot.body}\n\n"
                                 last_signature = snapshot.signature
@@ -398,6 +402,7 @@ def create_player_router() -> APIRouter:
                                 yield ": keepalive\n\n"
                                 last_push_at = now
                         except Exception as exc:
+                            # 保留 needs_refresh=True，下个等待周期自动重试快照读取。
                             logger.debug("/api/stream 推送快照异常: %s", exc)
                             if now - last_push_at >= _SSE_KEEPALIVE_SECONDS:
                                 yield ": keepalive\n\n"
@@ -425,7 +430,7 @@ def create_player_router() -> APIRouter:
                     except asyncio.TimeoutError:
                         woken_by_event = False
 
-                    needs_refresh = woken_by_event or (runtime.music is None)
+                    needs_refresh = needs_refresh or woken_by_event or (runtime.music is None)
 
         return StreamingResponse(
             _event_stream(),
@@ -454,7 +459,11 @@ def create_player_router() -> APIRouter:
                     song_id = int(id)
                 except ValueError as exc:
                     raise ValueError("网易云歌曲 ID 必须是整数") from exc
-                lyric, tlyric = await runtime.get_netease().get_lyrics(song_id)
+                nc = runtime.get_netease()
+                try:
+                    lyric, tlyric = await nc.get_lyrics(song_id, raise_on_error=True)
+                except TypeError:
+                    lyric, tlyric = await nc.get_lyrics(song_id)
             else:
                 p = runtime.resolve_platform(platform)
                 lyric = await p.get_lyric(id)
@@ -518,13 +527,19 @@ def create_player_router() -> APIRouter:
             if not liked_ids:
                 return JSONResponse({"songs": [], "total": 0, "page": 1, "pages": 0})
 
+            async def _fetch_details_batch(batch_ids: list) -> list:
+                try:
+                    return await nc.get_song_details_batch(batch_ids, raise_on_error=True)
+                except TypeError:
+                    return await nc.get_song_details_batch(batch_ids)
+
             if keyword and keyword.strip():
                 ids_key = tuple(liked_ids)
                 cached_key, cached_songs = runtime.get_liked_details_cache()
                 if cached_key != ids_key:
                     all_songs: list = []
                     for i in range(0, len(ids_key), 50):
-                        all_songs.extend(await nc.get_song_details_batch(list(ids_key[i : i + 50])))
+                        all_songs.extend(await _fetch_details_batch(list(ids_key[i : i + 50])))
                     runtime.set_liked_details_cache(ids_key, all_songs)
                     cached_songs = all_songs
                 filtered = _filter_songs_by_keyword(cached_songs, keyword)
@@ -540,7 +555,7 @@ def create_player_router() -> APIRouter:
             page = min(page, pages)
             start = (page - 1) * limit
             page_ids = liked_ids[start : start + limit]
-            details = await nc.get_song_details_batch(page_ids)
+            details = await _fetch_details_batch(page_ids)
             return JSONResponse({"songs": details, "total": total, "page": page, "pages": pages})
         except Exception as e:
             logger.error(f"/api/liked 异常: {e}")
@@ -629,6 +644,7 @@ def create_player_router() -> APIRouter:
                     index=index,
                     redis_client=r,
                     area=resolved_area,
+                    expected_token=str(body.get("item_token") or "").strip(),
                 )
             )
         except PlaybackAreaUnavailable:

@@ -69,10 +69,14 @@ async def _music_area_context(redis_client=None) -> dict:
     except Exception:
         logger.debug("读取活跃域失败，继续尝试默认域/自动探测", exc_info=True)
 
+    joined_area = _resolve_area()
+    if not active_area and not default_area and not joined_area:
+        joined_area = await _resolve_area_async()
+
     resolution = PlaybackAreaResolver(
         active_area_reader=lambda: active_area,
         default_area_reader=lambda: default_area,
-        joined_area_reader=_resolve_area,
+        joined_area_reader=lambda: joined_area,
     ).admin()
     area = resolution.value
     source = resolution.source

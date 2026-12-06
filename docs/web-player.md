@@ -131,8 +131,8 @@ nginx/ssl/key.pem    # 私钥
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/queue` | 播放队列，返回 `queue` 数组，每项含 `id`、`name`、`artists`、`cover`、`durationText` |
-| POST | `/api/queue/action` | 队列操作。Body: `{"action":"remove"|"top","index":<0-based>}` |
+| GET | `/api/queue` | 播放队列，返回 `queue` 数组，每项含 `id`、`name`、`artists`、`cover`、`durationText`、`item_token` |
+| POST | `/api/queue/action` | 队列操作。Body: `{"action":"remove"|"top","index":<0-based>,"item_token":"<必填条目指纹>"}`（必须携带 `/api/queue` 返回的 `item_token`，队列变动时返回 `code: "queue_changed"`） |
 
 ---
 

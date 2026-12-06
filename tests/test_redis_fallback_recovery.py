@@ -558,14 +558,14 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
                 response = await config.admin_reset_config_overrides(runtime)
                 self.assertTrue(json.loads(bytes(response.body))["ok"])
                 runtime.reset_redis.assert_not_awaited()
-                self.assertEqual(await queue.get_queue(), [{"name": "离线歌曲"}])
+                self.assertEqual([s["name"] for s in await queue.get_queue()], ["离线歌曲"])
             fallback = qm._redis_client
             path.write_text("redis: {socket_timeout: 10}\n", encoding="utf-8")
             response = await config.admin_reset_config_overrides(runtime)
             self.assertTrue(json.loads(bytes(response.body))["ok"])
             runtime.reset_redis.assert_awaited_once_with(force=True)
             self.assertIs(qm._redis_client, fallback)
-            self.assertEqual(await queue.get_queue(), [{"name": "离线歌曲"}])
+            self.assertEqual([s["name"] for s in await queue.get_queue()], ["离线歌曲"])
             runtime.reset_redis.reset_mock()
             path.write_text("redis: {db: 1}\n", encoding="utf-8")
             response = await config.admin_reset_config_overrides(runtime)
@@ -603,7 +603,10 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
             self.assertEqual([s["name"] for s in await a.get_queue()], ["第一首", "重复曲目"])
             self.assertEqual(await b.get_queue_length(), 1)
             self.assertEqual(await c.get_queue_length(), 1)
-            self.assertEqual(await a.play_next(), {"name": "第一首"})
+            popped = await a.play_next()
+            self.assertIsNotNone(popped)
+            assert popped is not None
+            self.assertEqual(popped["name"], "第一首")
             await a.add_to_queue({"name": "重复曲目"})
             await b.clear_queue()
             await b.add_to_queue({"name": "清空后"})
@@ -611,7 +614,7 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
             self.assertIs(await qm.get_redis_client(), remote)
 
         self.assertEqual([s["name"] for s in await a.get_queue()], ["原有歌曲", "重复曲目", "重复曲目"])
-        self.assertEqual(await b.get_queue(), [{"name": "清空后"}])
+        self.assertEqual([s["name"] for s in await b.get_queue()], ["清空后"])
         self.assertEqual([s["name"] for s in await c.get_queue()], ["原有歌曲", "最后的域"])
 
     async def test_recovery_merges_offline_additions_and_clears_per_area(self) -> None:
@@ -640,7 +643,9 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
         await qa.add_to_queue({"name": "NewA1"})
         await qa.add_to_queue({"name": "NewA2"})
         consumed = await qa.play_next()
-        self.assertEqual(consumed, {"name": "NewA1"})
+        self.assertIsNotNone(consumed)
+        assert consumed is not None
+        self.assertEqual(consumed["name"], "NewA1")
         # - area-B 清空队列后又点了新歌 AfterClearB1
         await qb.clear_queue()
         await qb.add_to_queue({"name": "AfterClearB1"})
@@ -771,7 +776,7 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
             self.assertIs(await qm.get_redis_client(), remote)
         self.assertIsNone(await queue.get_current())
         self.assertIsNone(await queue.get_play_state())
-        self.assertEqual(await queue.get_queue(), [{"name": "next"}])
+        self.assertEqual([s["name"] for s in await queue.get_queue()], ["next"])
 
 
 if __name__ == "__main__":

@@ -39,6 +39,7 @@ export interface QueueSong {
   duration?: number;
   durationText?: string;
   platform?: string;
+  item_token?: string;
   _current?: boolean;
   [k: string]: unknown;
 }
@@ -159,9 +160,12 @@ export async function fetchPlayerLyric(
     id: String(id),
     platform: normalizePlatform(platform),
   });
-  const r = await fetch(apiUrl(`/api/lyric?${query.toString()}`), { signal });
-  if (!r.ok) return { lyric: "", tlyric: "" };
+  const r = await fetch(apiUrl(`/api/lyric?${query.toString()}`), { signal, cache: "no-store" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const d = await r.json();
+  if (d && typeof d.error === "string" && d.error) {
+    throw new Error(d.error);
+  }
   return { lyric: String(d.lyric || ""), tlyric: String(d.tlyric || "") };
 }
 
@@ -185,12 +189,15 @@ export async function sendControl(payload: Record<string, unknown>): Promise<Con
 
 export async function sendQueueAction(
   action: "top" | "remove",
-  index: number
-): Promise<{ ok: boolean; error?: string }> {
+  index: number,
+  itemToken?: string
+): Promise<{ ok: boolean; error?: string; code?: string }> {
+  const payload: Record<string, unknown> = { action, index };
+  if (itemToken) payload.item_token = itemToken;
   const r = await fetch(apiUrl("/api/queue/action"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, index }),
+    body: JSON.stringify(payload),
   });
   return r.json();
 }

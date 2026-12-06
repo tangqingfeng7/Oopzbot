@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import uuid
-from typing import cast
+from typing import Literal, cast
 
 from infrastructure.config.logger import get_logger
 from infrastructure.redis import client as redis_client_store
@@ -124,8 +125,19 @@ _QUEUE_REMOVE_AT_LUA = """
 local key = KEYS[1]
 local idx = tonumber(ARGV[1])
 local marker = ARGV[2]
-if idx < 0 or idx >= redis.call('llen', key) then
+local expected_hash = ARGV[3] or ''
+local len = redis.call('llen', key)
+if idx < 0 or idx >= len then
     return -1
+end
+if expected_hash ~= '' then
+    local item = redis.call('lindex', key, idx)
+    if not item or redis.sha1hex(item) ~= expected_hash then
+        return -2
+    end
+    if not string.find(item, '"queue_item_id"', 1, true) then
+        return -3
+    end
 end
 redis.call('lset', key, idx, marker)
 redis.call('lrem', key, 1, marker)
@@ -136,15 +148,42 @@ _QUEUE_MOVE_TO_FRONT_LUA = """
 local key = KEYS[1]
 local idx = tonumber(ARGV[1])
 local marker = ARGV[2]
+local expected_hash = ARGV[3] or ''
 local len = redis.call('llen', key)
 if idx < 0 or idx >= len then
     return -1
 end
 local item = redis.call('lindex', key, idx)
+if expected_hash ~= '' then
+    if not item or redis.sha1hex(item) ~= expected_hash then
+        return -2
+    end
+    if not string.find(item, '"queue_item_id"', 1, true) then
+        return -3
+    end
+end
 redis.call('lset', key, idx, marker)
 redis.call('lrem', key, 1, marker)
 redis.call('lpush', key, item)
 return 0
+"""
+
+_QUEUE_ENSURE_IDS_LUA = """
+local key = KEYS[1]
+local prefix = ARGV[1]
+local items = redis.call('lrange', key, 0, -1)
+for i, raw in ipairs(items) do
+    if not string.find(raw, '"queue_item_id"', 1, true) then
+        local ok, obj = pcall(cjson.decode, raw)
+        if ok and type(obj) == 'table' and (obj['queue_item_id'] == nil or obj['queue_item_id'] == '') then
+            obj['queue_item_id'] = prefix .. '-' .. tostring(i)
+            local updated = cjson.encode(obj)
+            redis.call('lset', key, i - 1, updated)
+            items[i] = updated
+        end
+    end
+end
+return items
 """
 
 _QUEUE_POP_RANDOM_LUA = """
@@ -163,36 +202,161 @@ return item
 """
 
 
+QueueMutationStatus = Literal["ok", "invalid_index", "mismatch", "ambiguous"]
+
+
+def _raw_has_queue_item_id(raw: object) -> bool:
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        if '"queue_item_id"' not in text:
+            return False
+        parsed = json.loads(text)
+        return isinstance(parsed, dict) and bool(str(parsed.get("queue_item_id") or "").strip())
+    except Exception:
+        return False
+
+
+async def ensure_queue_item_ids(redis_client: object, key: str) -> list[object]:
+    """读取队列列表，若存在升级前缺少独立 queue_item_id 的旧条目则原子补齐。"""
+    items = list(await cast(RedisDataStore, redis_client).lrange(key, 0, -1))
+    if not items or all(_raw_has_queue_item_id(item) for item in items):
+        return items
+    if isinstance(redis_client, _InMemoryRedis):
+        return await redis_client.queue_ensure_item_ids(key)
+    eval_fn = getattr(redis_client, "eval", None)
+    if callable(eval_fn):
+        try:
+            updated = await cast(RedisScriptExecutor, redis_client).eval(
+                _QUEUE_ENSURE_IDS_LUA,
+                1,
+                key,
+                uuid.uuid4().hex,
+            )
+            if isinstance(updated, list):
+                return updated
+        except Exception as exc:
+            logger.debug("原子补齐旧队列条目 ID 失败，继续按原列表返回: %s", exc)
+    return items
+
+
+def queue_item_fingerprint(raw: object) -> str:
+    """计算队列原始条目的 SHA1 指纹，与 Redis Lua ``redis.sha1hex`` 保持一致。"""
+    if isinstance(raw, bytes):
+        data = raw
+    elif isinstance(raw, str):
+        data = raw.encode("utf-8")
+    else:
+        data = str(raw).encode("utf-8")
+    return hashlib.sha1(data).hexdigest()
+
+
+def queue_item_token(raw: object) -> str:
+    """仅对包含独立 queue_item_id 的条目发放可操作 token，缺 ID 的旧条目返回空串。"""
+    if not _raw_has_queue_item_id(raw):
+        return ""
+    return queue_item_fingerprint(raw)
+
+
 def _unique_queue_marker() -> str:
     """生成无法与正常 JSON 队列项混淆的临时标记。"""
     return f"__oopz_queue_marker__:{uuid.uuid4().hex}"
 
 
-async def atomic_queue_remove_at(redis_client: object, key: str, index: int) -> bool:
-    """通过已知后端契约原子删除列表位置。"""
+def _decode_queue_mutation_code(code: int) -> QueueMutationStatus:
+    if code == 0:
+        return "ok"
+    if code == -2:
+        return "mismatch"
+    if code == -3:
+        return "ambiguous"
+    return "invalid_index"
+
+
+async def atomic_queue_remove_at_checked(
+    redis_client: object,
+    key: str,
+    index: int,
+    *,
+    expected_fingerprint: str = "",
+) -> QueueMutationStatus:
+    """通过已知后端契约原子校验并删除列表位置。"""
+    expected = str(expected_fingerprint or "").strip()
     if isinstance(redis_client, _InMemoryRedis):
-        return await redis_client.queue_remove_at(key, index)
+        return await redis_client.queue_remove_at_checked(
+            key, index, expected_fingerprint=expected
+        )
+    args: list[object] = [int(index), _unique_queue_marker()]
+    if expected:
+        args.append(expected)
     result = await cast(RedisScriptExecutor, redis_client).eval(
         _QUEUE_REMOVE_AT_LUA,
         1,
         key,
-        int(index),
-        _unique_queue_marker(),
+        *args,
     )
-    return redis_int(result, field="队列删除脚本返回值") == 0
+    return _decode_queue_mutation_code(redis_int(result, field="队列删除脚本返回值"))
 
 
-async def atomic_queue_move_to_front(redis_client: object, key: str, index: int) -> bool:
+async def atomic_queue_move_to_front_checked(
+    redis_client: object,
+    key: str,
+    index: int,
+    *,
+    expected_fingerprint: str = "",
+) -> QueueMutationStatus:
+    """通过已知后端契约原子校验并将指定元素移至队首。"""
+    expected = str(expected_fingerprint or "").strip()
     if isinstance(redis_client, _InMemoryRedis):
-        return await redis_client.queue_move_to_front(key, index)
+        return await redis_client.queue_move_to_front_checked(
+            key, index, expected_fingerprint=expected
+        )
+    args: list[object] = [int(index), _unique_queue_marker()]
+    if expected:
+        args.append(expected)
     result = await cast(RedisScriptExecutor, redis_client).eval(
         _QUEUE_MOVE_TO_FRONT_LUA,
         1,
         key,
-        int(index),
-        _unique_queue_marker(),
+        *args,
     )
-    return redis_int(result, field="队列置顶脚本返回值") == 0
+    return _decode_queue_mutation_code(redis_int(result, field="队列置顶脚本返回值"))
+
+
+async def atomic_queue_remove_at(
+    redis_client: object,
+    key: str,
+    index: int,
+    *,
+    expected_fingerprint: str = "",
+) -> bool:
+    """通过已知后端契约原子删除列表位置。"""
+    return (
+        await atomic_queue_remove_at_checked(
+            redis_client,
+            key,
+            index,
+            expected_fingerprint=expected_fingerprint,
+        )
+        == "ok"
+    )
+
+
+async def atomic_queue_move_to_front(
+    redis_client: object,
+    key: str,
+    index: int,
+    *,
+    expected_fingerprint: str = "",
+) -> bool:
+    return (
+        await atomic_queue_move_to_front_checked(
+            redis_client,
+            key,
+            index,
+            expected_fingerprint=expected_fingerprint,
+        )
+        == "ok"
+    )
 
 
 async def atomic_queue_pop_random(redis_client: object, key: str) -> object | None:
@@ -239,16 +403,32 @@ class QueueManager:
 
     # 队列操作
     async def add_to_queue(self, song_data: dict) -> int:
-        """添加歌曲到队列尾部，返回队列中的位置（0-based）。"""
+        """添加歌曲到队列尾部，为每次入队分配独立 queue_item_id，返回队列位置（0-based）。"""
         r = await self.client()
         key = self._qkey()
+        entry = dict(song_data)
+        entry["queue_item_id"] = uuid.uuid4().hex
+        song_data["queue_item_id"] = entry["queue_item_id"]
         length = redis_int(
-            await r.rpush(key, json.dumps(song_data, ensure_ascii=False)),
+            await r.rpush(key, json.dumps(entry, ensure_ascii=False)),
             field="队列 RPUSH 返回值",
         )
         pos = length - 1
-        logger.info("添加到队列: %s (位置 %d)", song_data.get("name"), pos)
+        logger.info("添加到队列: %s (位置 %d)", entry.get("name"), pos)
         return pos
+
+    async def requeue_front(self, song_data: dict) -> int:
+        """将已出队但未能起播的歌曲放回队列头部，返回新的队列长度。"""
+        r = await self.client()
+        key = self._qkey()
+        entry = dict(song_data)
+        entry.pop("play_uuid", None)
+        if not entry.get("queue_item_id"):
+            entry["queue_item_id"] = uuid.uuid4().hex
+        return redis_int(
+            await r.lpush(key, json.dumps(entry, ensure_ascii=False)),
+            field="队列 LPUSH 返回值",
+        )
 
     async def play_next(self) -> dict | None:
         """从队列头取出下一首。"""
@@ -350,9 +530,15 @@ class QueueManager:
 
 __all__ = [
     "QueueManager",
+    "QueueMutationStatus",
     "atomic_queue_move_to_front",
+    "atomic_queue_move_to_front_checked",
     "atomic_queue_pop_random",
     "atomic_queue_remove_at",
+    "atomic_queue_remove_at_checked",
+    "ensure_queue_item_ids",
     "merge_fallback_queue_for_area",
     "merge_fallback_queues",
+    "queue_item_fingerprint",
+    "queue_item_token",
 ]

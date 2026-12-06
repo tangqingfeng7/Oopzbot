@@ -127,6 +127,7 @@ class PlaybackEngine:
         self._host = host
         self._active_state: _ActivePlaybackState | None = None
         self._cleared_areas: set[str] = set()
+        self._pending_clear_retry_areas: set[str] = set()
         # key=play_uuid, value=False 表示记账进行中、True 表示已落库
         self._recorded_play_uuids: OrderedDict[str, bool] = OrderedDict()
         self._pending_cover_meta: dict[str, tuple[int | None, bool]] = {}
@@ -183,8 +184,11 @@ class PlaybackEngine:
             active.pause_elapsed = pause_elapsed
             active.loading = False
 
-    async def clear_current_playback(self, area: str, queue: QueueManager) -> None:
-        """清除当前曲目和进度，保留待播队列。首次访问就断线时也要在恢复后清理旧键。"""
+    async def clear_current_playback(self, area: str, queue: QueueManager) -> bool:
+        """清除当前曲目和进度，保留待播队列。首次访问就断线时也要在恢复后清理旧键。
+
+        返回 Redis 清理是否已成功完成。
+        """
         target = str(area or "").strip()
         active = self._active_state
         if active is not None and (not target or active.area == target):
@@ -194,14 +198,24 @@ class PlaybackEngine:
         self._host._play_duration = 0
         if target:
             self._cleared_areas.add(target)
+        cleaned = True
         try:
             await queue.clear_current()
+        except Exception as exc:
+            cleaned = False
+            logger.warning("清理当前曲目失败，恢复 Redis 时重试 area=%s: %s", target, exc)
+        try:
             await queue.clear_play_state()
         except Exception as exc:
-            logger.warning("清理播放状态失败，恢复 Redis 时重试 area=%s: %s", target, exc)
-        else:
-            if target and not is_degraded():
+            cleaned = False
+            logger.warning("清理播放进度失败，恢复 Redis 时重试 area=%s: %s", target, exc)
+        if cleaned and target:
+            self._pending_clear_retry_areas.discard(target)
+            if not is_degraded():
                 self._cleared_areas.discard(target)
+        elif not cleaned and target:
+            self._pending_clear_retry_areas.add(target)
+        return cleaned
 
     async def _sync_state_on_redis_switch(self, target: Any, is_recovery: bool) -> None:
         """Redis 降级或恢复时，把当前域的活动播放会话和离线停止记录同步到目标客户端。"""
@@ -214,6 +228,7 @@ class PlaybackEngine:
                     continue
                 await target.delete(_area_key(KEY_CURRENT, area), _area_key(KEY_PLAY_STATE, area))
                 self._cleared_areas.discard(area)
+                self._pending_clear_retry_areas.discard(area)
 
         if active is not None and active.area:
             await target.set(
@@ -226,6 +241,7 @@ class PlaybackEngine:
             )
             if is_recovery:
                 self._cleared_areas.discard(active.area)
+                self._pending_clear_retry_areas.discard(active.area)
 
     async def auto_play_monitor(self, stop_event: asyncio.Event | None = None) -> None:
         """定期检查播放状态，自动播放下一首（基于播放事件与时长判定）。"""
@@ -268,22 +284,31 @@ class PlaybackEngine:
                         is_playing = await self.is_playing(queue=queue)
 
                     if queue is not None and not is_playing:
-                        current = await queue.get_current()
-                        if (
-                            current is None
-                            and self._active_state is not None
-                            and self._active_state.area == area
-                        ):
-                            current = copy.deepcopy(self._active_state.song)
                         finished_song = None
+                        if area in self._pending_clear_retry_areas:
+                            # 之前主动停止/切空队列时清理当前后端失败：优先重试清理，绝不把残留当成自然播完。
+                            cleaned = await self.clear_current_playback(area, queue)
+                            if cleaned:
+                                self._emit_state_changed(area)
+                                current = None
+                            else:
+                                current = await queue.get_current()
+                        else:
+                            current = await queue.get_current()
+                            if (
+                                current is None
+                                and self._active_state is not None
+                                and self._active_state.area == area
+                            ):
+                                current = copy.deepcopy(self._active_state.song)
 
-                        if current is not None:
-                            logger.info("自动播放监控: 歌曲已播完，清理 current 状态")
-                            finished_song = current
-                            await self.clear_current_playback(area, queue)
-                            finished_ended_area = area
-                            current = None
-                            session = h._advance_playback_generation_locked()
+                            if current is not None:
+                                logger.info("自动播放监控: 歌曲已播完，清理 current 状态")
+                                finished_song = current
+                                await self.clear_current_playback(area, queue)
+                                finished_ended_area = area
+                                current = None
+                                session = h._advance_playback_generation_locked()
 
                         queue_length = await queue.get_queue_length()
                         if (queue_length > 0 or finished_song is not None) and current is None:
@@ -305,15 +330,23 @@ class PlaybackEngine:
                                     if not ch:
                                         logger.warning("自动播放: 未获取到消息频道，歌曲保留在队列")
                                         try:
-                                            await (await queue.client()).lpush(
-                                                queue._qkey(),
-                                                json.dumps(next_song, ensure_ascii=False),
-                                            )
+                                            await queue.requeue_front(next_song)
                                         except Exception as e:
                                             logger.error("自动播放回退入队失败，歌曲可能丢失: %s", e)
                                         wait_seconds = 2
                                     else:
-                                        await self.set_current_song(next_song, area, queue)
+                                        try:
+                                            await self.set_current_song(next_song, area, queue)
+                                        except Exception:
+                                            if source == "queue":
+                                                try:
+                                                    await queue.requeue_front(next_song)
+                                                except Exception as requeue_exc:
+                                                    logger.error(
+                                                        "自动播放写 current 失败后回退入队失败: %s",
+                                                        requeue_exc,
+                                                    )
+                                            raise
                                         finished_ended_area = ""
                                         stream_song = next_song
                                         stream_session = session
@@ -675,11 +708,43 @@ class PlaybackEngine:
             notifier(area)
 
     async def set_current_song(self, song: dict, area: str, queue: QueueManager) -> None:
-        """调用方须持有播放锁：给歌曲分配新的 play_uuid 并写为当前播放。"""
+        """调用方须持有播放锁：给歌曲分配新的 play_uuid 并写为当前播放。
+
+        仅在当前曲目写入 Redis 成功后才确认内存活动会话与加载状态；写入失败时撤销
+        本次可能已发布的进度和加载状态，保留原错误，避免后续点歌被卡死。
+        """
         song["play_uuid"] = str(uuid.uuid4())
         normalized_area = str(area or "").strip()
         self._cleared_areas.discard(normalized_area)
+        self._pending_clear_retry_areas.discard(normalized_area)
         await self._host._mark_web_active_area(area, queue=queue)
+        try:
+            await queue.set_current(song)
+        except Exception:
+            if self._active_state is not None and self._active_state.area == normalized_area:
+                self._active_state = None
+            self._host._play_start_time = 0
+            self._host._play_duration = 0
+            if normalized_area:
+                self._cleared_areas.add(normalized_area)
+                self._pending_clear_retry_areas.add(normalized_area)
+            cleaned = True
+            try:
+                await queue.clear_current()
+            except Exception:
+                cleaned = False
+                logger.debug("写 current 失败后清理残留 current 失败，等待监控重试", exc_info=True)
+            try:
+                await queue.clear_play_state()
+            except Exception:
+                cleaned = False
+                logger.debug("写 current 失败后回滚 play_state 失败", exc_info=True)
+            if cleaned and normalized_area:
+                self._pending_clear_retry_areas.discard(normalized_area)
+                if not is_degraded():
+                    self._cleared_areas.discard(normalized_area)
+            self._emit_state_changed(area)
+            raise
         await self.start_playing(song.get("duration_ms", 0), area=area)
         self._active_state = _ActivePlaybackState(
             area=normalized_area,
@@ -690,7 +755,6 @@ class PlaybackEngine:
             paused=False,
             pause_elapsed=None,
         )
-        await queue.set_current(song)
         self._emit_state_changed(area)
 
     @staticmethod

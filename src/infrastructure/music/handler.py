@@ -109,6 +109,14 @@ def _music_auto_play_enabled() -> bool:
         return True
 
 
+def _music_default_volume() -> int:
+    try:
+        from interfaces.web.web_player_config import default_music_volume
+        return default_music_volume()
+    except Exception:
+        return 50
+
+
 class MusicHandler:
     """音乐功能处理器。
     队列按域隔离，每个域拥有独立的 QueueManager。
@@ -137,6 +145,9 @@ class MusicHandler:
         self._background_area_cache: tuple[str, float] = ("", 0.0)
         self._liked_cache: list = []
         self._liked_ids_cache: list = []
+        # 按 (area, channel) 记录最近一次 /like list 展示时的歌曲 ID 列表快照，
+        # 避免 Web 端刷新共享缓存后聊天里仍可见的旧编号错位播到别的歌。
+        self._liked_list_snapshots: dict[tuple[str, str], list] = {}
         self._play_start_time: float = 0
         self._play_duration: float = 0
         self._voice_channel_id: str | None = None
@@ -155,6 +166,7 @@ class MusicHandler:
         # 不阻塞启动；30 分钟过期后下一次 /bf 会触发后台刷新。
         self._liked_search_index: list[dict] = []
         self._liked_search_loaded_at: float = 0.0
+        self._liked_search_last_attempt_at: float = 0.0
         self._liked_probe_at: float = 0.0
         self._liked_refresh_task: asyncio.Task[None] | None = self._create_task(
             self._refresh_liked_search_index(),
@@ -171,7 +183,7 @@ class MusicHandler:
         # 活跃域由异步侧刷新，供同步的 queue 属性读取。
         self._active_area_cache: str = ""
 
-    def _create_task(self, awaitable, *, name: str):
+    def _create_task(self, awaitable: Any, *, name: str) -> asyncio.Task[Any]:
         if self._supervisor is not None:
             return self._supervisor.create(awaitable, name=name)
         return asyncio.create_task(awaitable, name=name)
@@ -284,7 +296,7 @@ class MusicHandler:
                 old_clients.append(old_registered)
             self.netease = NeteaseCloud()
             self.platforms.register(self.netease)
-            self.clear_liked_cache()
+            self.clear_liked_cache(clear_snapshots=True)
 
         if "qq_music" in groups:
             old_qq = self.platforms.unregister("qq")
@@ -341,7 +353,7 @@ class MusicHandler:
             self._web_link_released_due_to_idle = False
         return link
 
-    async def _release_web_link_if_needed(self, queue=None):
+    async def _release_web_link_if_needed(self, queue: QueueManager | None = None) -> None:
         """播放列表长时间空闲后，释放随机 Web 访问链接。"""
         timeout = int(WEB_PLAYER_CONFIG.get("link_idle_release_seconds", 1800) or 0)
         if timeout <= 0:
@@ -482,7 +494,7 @@ class MusicHandler:
             if await self._still_registered_in_voice(voice_ch_id, area):
                 return True
             logger.info("服务端已不再把 bot 记为语音频道成员，重新进入")
-            await self._leave_current_voice_channel()
+            await self._reset_stale_voice_session(self._voice_channel_area or area)
         busy_msg = await self._voice_busy_message(voice_ch_id, area)
         if busy_msg:
             await self.sender.send_message(busy_msg, channel=channel, area=area)
@@ -520,13 +532,27 @@ class MusicHandler:
                     ended.set()
                 return {"status": True}
             logger.info("服务端已不再把 bot 记为语音频道成员，重新进入")
-            await self._leave_current_voice_channel()
+            await self._reset_stale_voice_session(self._voice_channel_area or area)
 
         busy_msg = await self._voice_busy_message(voice_channel_id, area)
         if busy_msg:
             return {"error": busy_msg, "busy": True}
 
         return await self._do_enter_voice(voice_channel_id, area)
+
+    async def _reset_stale_voice_session(self, old_area: str) -> None:
+        """服务端已掉线需要同频道重进时：断开旧连接并清理旧域当前曲目/进度/活动状态，保留待播队列。"""
+        await self._leave_current_voice_channel()
+        normalized_area = str(old_area or "").strip()
+        if normalized_area:
+            async with self._playback_lock:
+                self._advance_playback_generation_locked()
+                await self.playback.clear_current_playback(
+                    normalized_area,
+                    self._get_queue(normalized_area),
+                )
+            self.playback.notify_playing_state_stopped()
+            self.notify_state_changed(normalized_area)
 
     async def _restore_volume_from_redis(self) -> None:
         if not self.voice or not self.voice.available:
@@ -537,15 +563,19 @@ class MusicHandler:
             logger.debug(f"读取 {KEY_VOLUME} 失败，跳过音量恢复: {e}")
             return
         if raw is None:
-            return
-        try:
-            vol = redis_int(raw, field="播放音量")
-        except (TypeError, ValueError):
-            return
+            vol = _music_default_volume()
+            source = "默认配置"
+        else:
+            try:
+                vol = redis_int(raw, field="播放音量")
+                source = "Redis"
+            except (TypeError, ValueError):
+                vol = _music_default_volume()
+                source = "默认配置"
         vol = max(0, min(100, vol))
         try:
             await self.voice.service.set_volume(vol)
-            logger.debug(f"已从 Redis 恢复播放音量: {vol}")
+            logger.debug(f"已从{source}应用播放音量: {vol}")
         except Exception as e:
             logger.debug(f"恢复音量失败: {e}")
 
@@ -801,7 +831,7 @@ class MusicHandler:
 
             q = self._get_queue(area)
             try:
-                next_song, _source = await self._dequeue_manual_next(queue=q, allow_autoplay=False)
+                next_song, source = await self._dequeue_manual_next(queue=q, allow_autoplay=False)
             except Exception as exc:
                 logger.warning("切歌读取队列失败: %s", exc)
                 await self.sender.send_message("读取队列失败，请稍后重试", channel=channel, area=area)
@@ -813,14 +843,24 @@ class MusicHandler:
             next_song["channel"] = channel
             next_song["area"] = area
 
-            session = self._advance_playback_generation_locked()
-            if self.voice and self.voice.available:
-                self.voice.set_playing(False)
-                await self.voice.service.stop()
-            self._play_start_time = 0
-            self._play_duration = 0
-
-            await self.playback.set_current_song(next_song, area, q)
+            try:
+                if self.voice and self.voice.available:
+                    await self.voice.service.stop()
+                    self.voice.set_playing(False)
+                self._play_start_time = 0
+                self._play_duration = 0
+                session = self._advance_playback_generation_locked()
+                await self.playback.set_current_song(next_song, area, q)
+            except Exception as exc:
+                logger.warning("聊天切歌失败 area=%s: %s", area, exc)
+                if source == "queue":
+                    try:
+                        await q.requeue_front(next_song)
+                    except Exception as requeue_exc:
+                        logger.warning("聊天切歌失败后回退待播歌曲失败 area=%s: %s", area, requeue_exc)
+                self.playback.notify_playing_state_stopped()
+                await self.sender.send_message("切换下一首失败，请稍后重试", channel=channel, area=area)
+                return
 
             self.playback.start_stream_task(next_song, session)
             await self.playback.preload_next_song_if_any(queue=q)
@@ -843,30 +883,41 @@ class MusicHandler:
 
     async def show_liked_list(self, channel: str, area: str, page: int = 1) -> None:
         """显示喜欢的音乐列表（每页 20 首）"""
-        uid = await self.netease.get_user_id()
+        netease = self.netease
+        uid = await netease.get_user_id()
+        if self.netease is not netease:
+            return
         if not uid:
             await self.sender.send_message("无法获取网易云账号信息，请检查 Cookie 是否过期", channel=channel, area=area)
             return
 
         # 刷新缓存
         if not self._liked_ids_cache:
-            self._liked_ids_cache = await self.netease.get_liked_ids(uid)
+            fetched_ids = await netease.get_liked_ids(uid)
+            if self.netease is not netease:
+                return
+            self._liked_ids_cache = fetched_ids
+            liked_ids = list(fetched_ids)
+        else:
+            liked_ids = list(self._liked_ids_cache)
 
-        if not self._liked_ids_cache:
+        if not liked_ids:
             await self.sender.send_message("你的喜欢列表为空", channel=channel, area=area)
             return
 
-        total = len(self._liked_ids_cache)
+        total = len(liked_ids)
         per_page = _LIKED_PER_PAGE
         total_pages = (total + per_page - 1) // per_page
         page = max(1, min(page, total_pages))
 
         start = (page - 1) * per_page
         end = min(start + per_page, total)
-        page_ids = self._liked_ids_cache[start:end]
+        page_ids = liked_ids[start:end]
 
         # 批量获取歌曲详情，按原始 ID 顺序对齐全局编号
-        details = await self.netease.get_song_details_batch(page_ids)
+        details = await netease.get_song_details_batch(page_ids)
+        if self.netease is not netease:
+            return
         if not details:
             await self.sender.send_message("获取歌曲信息失败，请稍后再试", channel=channel, area=area)
             return
@@ -887,28 +938,37 @@ class MusicHandler:
                 ordered_details.append(song)
                 lines.append(f"  {i}. {song['name']} - {song['artists']}  [{song['durationText']}]")
 
-        # 缓存当前页供后续查看使用
-        self._liked_cache = ordered_details
-
         lines.append("\n用法: /like play <编号> 播放指定歌曲")
         lines.append("      /like list <页码> 翻页")
 
         await self.sender.send_message("\n".join(lines), channel=channel, area=area)
 
+        # 发送期间如果网易云客户端已被热更新替换（切换账号），不能把旧账号的列表写回缓存和快照。
+        if self.netease is not netease:
+            return
+
+        # 列表消息真正发送成功后再更新当前频道的编号快照；发送失败时保留频道里仍可见的旧编号。
+        self._liked_cache = ordered_details
+        snapshot_key = (str(area), str(channel))
+        if snapshot_key not in self._liked_list_snapshots and len(self._liked_list_snapshots) >= 64:
+            self._liked_list_snapshots.pop(next(iter(self._liked_list_snapshots)))
+        self._liked_list_snapshots[snapshot_key] = liked_ids
+
     async def play_liked_by_index(self, index: int, channel: str, area: str, user: str) -> None:
         """通过列表编号播放喜欢的歌曲"""
         if not await self._check_and_enter_voice_channel(user, channel, area):
             return
-        if not self._liked_ids_cache:
+        snapshot = self._liked_list_snapshots.get((str(area), str(channel)))
+        if not snapshot:
             await self.sender.send_message("请先使用 /like list 查看列表", channel=channel, area=area)
             return
 
-        total = len(self._liked_ids_cache)
+        total = len(snapshot)
         if index < 1 or index > total:
             await self.sender.send_message(f"编号超出范围，请输入 1-{total}", channel=channel, area=area)
             return
 
-        song_id = self._liked_ids_cache[index - 1]
+        song_id = snapshot[index - 1]
         song_data = await self._fetch_netease_song_data(song_id, channel, area, user)
         if not song_data:
             await self.sender.send_message("获取歌曲失败，请稍后再试", channel=channel, area=area)
@@ -1067,15 +1127,22 @@ class MusicHandler:
         }
 
     _LIKED_SEARCH_TTL = 1800  # 30 分钟
+    _LIKED_SEARCH_RETRY_INTERVAL = 60  # 失败或空列表后 60 秒再重试重建
 
     async def _refresh_liked_search_index(self) -> None:
         """后台刷新喜欢列表索引；失败静默回退到原有全网搜索。"""
+        self._liked_search_last_attempt_at = time.time()
+        netease = self.netease
         try:
-            uid = await self.netease.get_user_id()
+            uid = await netease.get_user_id()
+            if self.netease is not netease:
+                return
             if not uid:
                 logger.debug("未登录或获取 uid 失败，跳过喜欢列表索引加载")
                 return
-            details = await self.netease.get_all_liked_song_details(uid)
+            details = await netease.get_all_liked_song_details(uid)
+            if self.netease is not netease:
+                return
             if not details:
                 logger.debug("喜欢列表为空或拉取失败，跳过索引加载")
                 return
@@ -1128,12 +1195,15 @@ class MusicHandler:
 
         index = self._liked_search_index
         loaded_at = self._liked_search_loaded_at
+        last_attempt_at = getattr(self, "_liked_search_last_attempt_at", 0.0)
         now = time.time()
 
-        # 索引过期就后台补一次，但同一时刻只允许有一个刷新任务在跑
-        index_is_stale = bool(loaded_at) and now - loaded_at > self._LIKED_SEARCH_TTL
+        # 索引过期或被清空后后台重建（失败/空列表保留重试间隔），同一时刻只允许一个刷新任务在跑
+        index_needs_rebuild = (
+            not index and (last_attempt_at <= 0 or now - last_attempt_at >= self._LIKED_SEARCH_RETRY_INTERVAL)
+        ) or (bool(loaded_at) and now - loaded_at > self._LIKED_SEARCH_TTL)
         refresh_idle = self._liked_refresh_task is None or self._liked_refresh_task.done()
-        if index_is_stale and refresh_idle:
+        if index_needs_rebuild and refresh_idle:
             self._liked_refresh_task = self._create_task(
                 self._refresh_liked_search_index(),
                 name="music-liked-index-refresh",
@@ -1245,10 +1315,47 @@ class MusicHandler:
     # 自动播放监控（在 main.py 中作为后台线程启动）
     # ------------------------------------------------------------------
 
+    async def _cleanup_stale_playback_on_startup(self) -> None:
+        """启动时清理上次进程遗留且无对应语音会话的当前曲目和进度，保留待播队列。"""
+        areas: list[str] = []
+        try:
+            last_active = str(
+                await get_active_area(redis_client=await get_redis_client()) or ""
+            ).strip()
+            if last_active:
+                self._active_area_cache = last_active
+                areas.append(last_active)
+        except Exception:
+            logger.debug("启动清理时读取上次活跃域失败", exc_info=True)
+        default_area = str(OOPZ_CONFIG.get("default_area") or "").strip()
+        if default_area and default_area not in areas:
+            areas.append(default_area)
+        if not areas:
+            return
+
+        async with self._playback_lock:
+            connected_area = str(getattr(self, "_voice_channel_area", "") or "").strip()
+            has_voice_session = bool(getattr(self, "_voice_channel_id", None) and connected_area)
+            for area in areas:
+                if has_voice_session and connected_area == area:
+                    continue
+                q = self._get_queue(area)
+                try:
+                    current = await q.get_current()
+                    play_state = await q.get_play_state()
+                except Exception:
+                    logger.debug("启动检查旧播放状态失败 area=%s", area, exc_info=True)
+                    continue
+                if current is not None or play_state is not None:
+                    logger.info("启动清理无语音会话的旧播放状态 area=%s", area)
+                    await self.playback.clear_current_playback(area, q)
+                    self.notify_state_changed(area)
+
     async def start_auto_play_monitor(self) -> None:
         """幂等启动自动播放监控。"""
         if self._auto_play_task and not self._auto_play_task.done():
             return
+        await self._cleanup_stale_playback_on_startup()
         self._service_stop_event.clear()
         self._auto_play_task = self._create_task(
             self.playback.auto_play_monitor(stop_event=self._service_stop_event),
@@ -1297,11 +1404,15 @@ class MusicHandler:
     def set_liked_ids_cache(self, ids: list) -> None:
         self._liked_ids_cache = list(ids)
 
-    def clear_liked_cache(self) -> None:
+    def clear_liked_cache(self, *, clear_snapshots: bool = False) -> None:
         self._liked_ids_cache = []
         self._liked_cache = []
         self._liked_search_index = []
         self._liked_search_loaded_at = 0.0
+        self._liked_search_last_attempt_at = 0.0
+        self._liked_probe_at = 0.0
+        if clear_snapshots:
+            self._liked_list_snapshots.clear()
 
     async def stop(self, timeout: float = 5.0) -> None:
         """停止音乐后台服务；可重复调用。"""
@@ -1334,6 +1445,24 @@ class MusicHandler:
         if self._cover_prefetch:
             await asyncio.gather(*self._cover_prefetch.values(), return_exceptions=True)
         self._cover_prefetch.clear()
+
+        areas_to_clear: list[str] = []
+        active_state = getattr(self.playback, "_active_state", None)
+        for candidate in (
+            str(getattr(self, "_voice_channel_area", "") or "").strip(),
+            str(getattr(active_state, "area", "") or "").strip(),
+            str(getattr(self, "_active_area_cache", "") or "").strip(),
+        ):
+            if candidate and candidate not in areas_to_clear:
+                areas_to_clear.append(candidate)
+        self._voice_channel_id = None
+        self._voice_channel_area = None
+        for area in areas_to_clear:
+            try:
+                await self.playback.clear_current_playback(area, self._get_queue(area))
+            except Exception:
+                logger.debug("关停时清理当前播放状态失败 area=%s", area, exc_info=True)
+
         await self.platforms.close()
         self.playback.close_sync_hook()
         self.playback.notify_playing_state_stopped()
@@ -1341,7 +1470,7 @@ class MusicHandler:
         if self.voice is not None:
             await self.voice.destroy(timeout=max(0.1, timeout))
 
-    async def dispatch_web_command(self, command: WebCommand) -> bool:
+    async def dispatch_web_command(self, command: WebCommand) -> bool | dict[str, object]:
         """进程内直接分派类型化 Web 控制命令，不再经 Redis BLPOP 中转。"""
         if not isinstance(command, (AreaWebCommand, GlobalWebCommand)):
             logger.warning("丢弃无效 Web 控制命令类型: %s", type(command).__name__)
@@ -1362,7 +1491,12 @@ class MusicHandler:
                 else None
             )
         executed = await self._execute_web_command(command, queue=queue)
-        if executed:
+        should_notify = (
+            bool(executed.get("ok") or executed.get("stopped"))
+            if isinstance(executed, dict)
+            else bool(executed)
+        )
+        if should_notify:
             target_area = command.area.value if isinstance(command, AreaWebCommand) else ""
             self.notify_state_changed(target_area)
         return executed
@@ -1403,7 +1537,7 @@ class MusicHandler:
             return False
         return command.area == snapshot.area
 
-    async def _execute_web_command(self, command, queue=None) -> bool:
+    async def _execute_web_command(self, command, queue=None) -> bool | dict[str, object]:
         """执行单条 Web 控制命令"""
         return await self._web_control.execute(command, queue=queue)
 

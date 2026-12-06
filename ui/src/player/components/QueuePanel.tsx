@@ -14,7 +14,7 @@ export function QueueDrawer({
   items: QueueSong[];
   onClose: () => void;
   onClear: () => void;
-  onAction: (action: "top" | "remove", redisIdx: number) => void;
+  onAction: (action: "top" | "remove", redisIdx: number, itemToken?: string) => void;
 }) {
   const hasCurrent = items.length > 0 && Boolean(items[0]._current);
 
@@ -106,7 +106,7 @@ export function QueueDrawer({
                               type="button"
                               className="pl-q-act-btn"
                               title="置顶"
-                              onClick={() => onAction("top", redisIdx)}
+                              onClick={() => onAction("top", redisIdx, song.item_token)}
                             >
                               <ArrowUpToLine size={13} />
                             </button>
@@ -114,7 +114,7 @@ export function QueueDrawer({
                               type="button"
                               className="pl-q-act-btn pl-q-act-btn--del"
                               title="移除"
-                              onClick={() => onAction("remove", redisIdx)}
+                              onClick={() => onAction("remove", redisIdx, song.item_token)}
                             >
                               <X size={13} />
                             </button>

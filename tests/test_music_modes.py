@@ -607,7 +607,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await h.enter_voice_channel("vc-B", "area-2"))["status"])
         self.assertIsNone(await queue.get_current())
         self.assertIsNone(await queue.get_play_state())
-        self.assertEqual(await queue.get_queue(), [{"name": "待播"}])
+        self.assertEqual([s["name"] for s in await queue.get_queue()], ["待播"])
         self.assertEqual(changed, ["area-1"])
 
     async def test_enter_voice_is_serialized_by_voice_lock(self) -> None:
