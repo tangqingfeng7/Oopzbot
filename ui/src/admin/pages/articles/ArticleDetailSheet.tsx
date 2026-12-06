@@ -382,6 +382,7 @@ export function ArticleDetailSheet({
                 comments.map((c) => {
                   const subs = Array.isArray(c.subComments) ? c.subComments : [];
                   const remainingSubs = Math.max(0, (c.childCount || 0) - subs.length);
+                  const hasMoreSubs = typeof c.subHasMore === "boolean" ? c.subHasMore : remainingSubs > 0;
                   return (
                     <div key={c.commentId} className="ed-article-comment">
                       <CommentItemView
@@ -392,7 +393,7 @@ export function ArticleDetailSheet({
                         onDelete={() => onDeleteComment(c)}
                       />
 
-                      {(subs.length > 0 || remainingSubs > 0) && (
+                      {(subs.length > 0 || hasMoreSubs) && (
                         <div className="ed-article-subcomments">
                           {subs.map((sub) => (
                             <div key={sub.commentId} className="ed-article-subcomment">
@@ -407,7 +408,7 @@ export function ArticleDetailSheet({
                             </div>
                           ))}
 
-                          {remainingSubs > 0 && (
+                          {hasMoreSubs && (
                             <div>
                               <EdButton
                                 size="sm"
@@ -415,7 +416,11 @@ export function ArticleDetailSheet({
                                 disabled={!!loadingRepliesFor[c.commentId]}
                                 onClick={() => onLoadMoreReplies(c)}
                               >
-                                {loadingRepliesFor[c.commentId] ? "加载中..." : `展开其余 ${remainingSubs} 条回复`}
+                                {loadingRepliesFor[c.commentId]
+                                  ? "加载中..."
+                                  : remainingSubs > 0
+                                    ? `展开其余 ${remainingSubs} 条回复`
+                                    : "加载更多回复"}
                               </EdButton>
                             </div>
                           )}

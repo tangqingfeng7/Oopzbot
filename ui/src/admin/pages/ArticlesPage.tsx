@@ -80,6 +80,12 @@ export function ArticlesPage() {
 
   const listSeqRef = useRef(0);
   const channelSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
+  const commentsSeqRef = useRef(0);
+  const editorSeqRef = useRef(0);
+  const activeDetailIdRef = useRef<string | null>(null);
+  const viewScopeRef = useRef({ area: currentArea, channel: currentChannel, sectionId });
+  viewScopeRef.current = { area: currentArea, channel: currentChannel, sectionId };
   const objectUrlsRef = useRef<string[]>([]);
 
   const trackObjectUrl = useCallback((url: string) => {
@@ -204,6 +210,7 @@ export function ArticlesPage() {
           "";
         setCurrentChannel(target);
         setSectionId(0);
+        viewScopeRef.current = { area, channel: target, sectionId: 0 };
         setKeyword("");
         if (target) {
           await Promise.all([loadSections(area, target), loadArticles(area, target, 0)]);
@@ -250,6 +257,7 @@ export function ArticlesPage() {
 
   const handleSelectChannel = async (channelId: string, btn?: HTMLButtonElement | null) => {
     if (btn) btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+    viewScopeRef.current = { area: currentArea, channel: channelId, sectionId: 0 };
     setCurrentChannel(channelId);
     setSectionId(0);
     setKeyword("");
@@ -257,13 +265,36 @@ export function ArticlesPage() {
   };
 
   const handleSelectSection = async (nextSec: number) => {
+    viewScopeRef.current = { area: currentArea, channel: currentChannel, sectionId: nextSec };
     setSectionId(nextSec);
     await loadArticles(currentArea, currentChannel, nextSec);
   };
 
+  const closeDetail = useCallback(() => {
+    detailSeqRef.current += 1;
+    commentsSeqRef.current += 1;
+    activeDetailIdRef.current = null;
+    setDetailArticle(null);
+    setDetailLoading(false);
+    setCommentsLoading(false);
+    setSubmittingComment(false);
+    setComments([]);
+    setCommentHasMore(false);
+    setCommentNextCursor(0);
+    setReplyTarget(null);
+    setLoadingRepliesFor({});
+  }, []);
+
   const loadComments = useCallback(
-    async (area: string, channel: string, articleId: string, opts?: { append?: boolean; cursor?: number }) => {
+    async (
+      area: string,
+      channel: string,
+      articleId: string,
+      opts?: { append?: boolean; cursor?: number; detailSeq?: number }
+    ) => {
       const append = !!opts?.append;
+      const targetDetailSeq = opts?.detailSeq ?? detailSeqRef.current;
+      const seq = ++commentsSeqRef.current;
       setCommentsLoading(true);
       try {
         const params = new URLSearchParams({
@@ -275,6 +306,7 @@ export function ArticlesPage() {
         const res = await apiReq<ArticleCommentsResponse>(
           `/admin/api/articles/${encodeURIComponent(articleId)}/comments?${params.toString()}`
         );
+        if (seq !== commentsSeqRef.current || targetDetailSeq !== detailSeqRef.current) return;
         if (typeof res.selfUid === "string" && res.selfUid) setSelfUid(res.selfUid);
         const incoming = Array.isArray(res.items) ? res.items : [];
         setComments((prev) => {
@@ -286,35 +318,48 @@ export function ArticlesPage() {
         setCommentNextCursor(Number(res.nextCursor || 0));
         setCommentHasMore(Boolean(res.hasMore));
       } catch (e: unknown) {
+        if (seq !== commentsSeqRef.current || targetDetailSeq !== detailSeqRef.current) return;
         toast(errorMessage(e, "加载评论失败"), "error");
       } finally {
-        setCommentsLoading(false);
+        if (seq === commentsSeqRef.current && targetDetailSeq === detailSeqRef.current) {
+          setCommentsLoading(false);
+        }
       }
     },
     [toast]
   );
 
   const openDetail = async (item: ArticleRecord) => {
+    const detailSeq = ++detailSeqRef.current;
+    activeDetailIdRef.current = item.articleId;
     setDetailArticle(item);
     setComments([]);
     setCommentCount(item.commentCount || 0);
+    setCommentNextCursor(0);
+    setCommentHasMore(false);
     setCommentText("");
     setCommentImages([]);
     setReplyTarget(null);
+    setSubmittingComment(false);
+    setLoadingRepliesFor({});
     setDetailLoading(true);
     try {
       const [detailRes] = await Promise.all([
         apiReq<ArticleDetailResponse>(
           `/admin/api/articles/${encodeURIComponent(item.articleId)}?area=${encodeURIComponent(currentArea)}&channel=${encodeURIComponent(currentChannel)}`
         ),
-        loadComments(currentArea, currentChannel, item.articleId),
+        loadComments(currentArea, currentChannel, item.articleId, { detailSeq }),
       ]);
+      if (detailSeq !== detailSeqRef.current) return;
       if (detailRes.selfUid) setSelfUid(String(detailRes.selfUid));
       if (detailRes.article) setDetailArticle(detailRes.article);
     } catch (e: unknown) {
+      if (detailSeq !== detailSeqRef.current) return;
       toast(errorMessage(e, "加载帖子详情失败"), "error");
     } finally {
-      setDetailLoading(false);
+      if (detailSeq === detailSeqRef.current) {
+        setDetailLoading(false);
+      }
     }
   };
 
@@ -342,24 +387,43 @@ export function ArticlesPage() {
       danger: true,
     });
     if (!ok) return;
+    const articleId = item.articleId;
+    const area = currentArea;
+    const channel = currentChannel;
+    const targetDetailSeq = activeDetailIdRef.current === articleId ? detailSeqRef.current : -1;
     try {
-      await apiReq(`/admin/api/articles/${encodeURIComponent(item.articleId)}`, {
+      await apiReq(`/admin/api/articles/${encodeURIComponent(articleId)}`, {
         method: "DELETE",
-        body: JSON.stringify({ area: currentArea, channel: currentChannel }),
+        body: JSON.stringify({ area, channel }),
       });
       toast("帖子已删除", "warning");
-      setArticles((prev) => prev.filter((a) => a.articleId !== item.articleId));
-      if (detailArticle?.articleId === item.articleId) setDetailArticle(null);
+      setArticles((prev) => prev.filter((a) => a.articleId !== articleId));
+      if (
+        (targetDetailSeq !== -1 && targetDetailSeq === detailSeqRef.current) ||
+        activeDetailIdRef.current === articleId
+      ) {
+        closeDetail();
+      }
     } catch (e: unknown) {
       toast(errorMessage(e, "删除帖子失败"), "error");
     }
   };
+
+  const closeEditor = useCallback(() => {
+    editorSeqRef.current += 1;
+    setEditor(null);
+    setSubmittingEditor(false);
+    setUploadingEditorImg(false);
+  }, []);
 
   const openCreateEditor = () => {
     if (!currentArea || !currentChannel) {
       toast("请先选择一个帖子频道", "warning");
       return;
     }
+    editorSeqRef.current += 1;
+    setSubmittingEditor(false);
+    setUploadingEditorImg(false);
     setEditor({
       mode: "create",
       title: "",
@@ -385,10 +449,12 @@ export function ArticlesPage() {
       toast("仅支持编辑 Bot 自己发布的帖子", "warning");
       return;
     }
+    const seq = ++editorSeqRef.current;
     try {
       const res = await apiReq<ArticleDetailResponse>(
         `/admin/api/articles/${encodeURIComponent(item.articleId)}?area=${encodeURIComponent(currentArea)}&channel=${encodeURIComponent(currentChannel)}`
       );
+      if (seq !== editorSeqRef.current) return;
       const full = res.article || item;
       const atts: ArticleAttachment[] = Array.isArray(full.attachments)
         ? full.attachments.map((att) => ({ ...att, previewUrl: resolvePreviewImage(att) }))
@@ -398,6 +464,8 @@ export function ArticlesPage() {
         const hit = atts.findIndex((a) => a.resource === full.cover?.resource);
         if (hit >= 0) coverIdx = hit;
       }
+      setSubmittingEditor(false);
+      setUploadingEditorImg(false);
       setEditor({
         mode: "edit",
         articleId: full.articleId,
@@ -409,6 +477,7 @@ export function ArticlesPage() {
         attachments: atts,
       });
     } catch (e: unknown) {
+      if (seq !== editorSeqRef.current) return;
       toast(errorMessage(e, "读取原帖详情失败"), "error");
     }
   };
@@ -453,11 +522,17 @@ export function ArticlesPage() {
       toast("帖子标题不能为空", "warning");
       return;
     }
+    const editedId = editor.articleId;
+    const area = currentArea;
+    const channel = currentChannel;
+    const targetSec = sectionId;
+    const targetEditorSeq = editorSeqRef.current;
+    const targetDetailSeq = editedId && activeDetailIdRef.current === editedId ? detailSeqRef.current : -1;
     setSubmittingEditor(true);
     const cleanAttachments = editor.attachments.map(({ previewUrl: _preview, ...rest }) => rest);
     const payload = {
-      area: currentArea,
-      channel: currentChannel,
+      area,
+      channel,
       title: editor.title.trim(),
       content: editor.content,
       sectionId: Number(editor.sectionId) || 0,
@@ -469,26 +544,34 @@ export function ArticlesPage() {
       if (editor.mode === "create") {
         await apiReq("/admin/api/articles", { method: "POST", body: JSON.stringify(payload) });
         toast("帖子已发布", "success");
-      } else if (editor.articleId) {
-        await apiReq(`/admin/api/articles/${encodeURIComponent(editor.articleId)}`, {
+      } else if (editedId) {
+        await apiReq(`/admin/api/articles/${encodeURIComponent(editedId)}`, {
           method: "PUT",
           body: JSON.stringify(payload),
         });
         toast("帖子已更新", "success");
       }
-      const editedId = editor.articleId;
-      setEditor(null);
-      await loadArticles(currentArea, currentChannel, sectionId);
-      if (editedId && detailArticle?.articleId === editedId) {
+      if (targetEditorSeq === editorSeqRef.current) {
+        setEditor(null);
+      }
+      const scope = viewScopeRef.current;
+      if (scope.area === area && scope.channel === channel && scope.sectionId === targetSec) {
+        await loadArticles(area, channel, targetSec);
+      }
+      if (editedId && targetDetailSeq !== -1 && targetDetailSeq === detailSeqRef.current) {
         const refreshed = await apiReq<ArticleDetailResponse>(
-          `/admin/api/articles/${encodeURIComponent(editedId)}?area=${encodeURIComponent(currentArea)}&channel=${encodeURIComponent(currentChannel)}`
+          `/admin/api/articles/${encodeURIComponent(editedId)}?area=${encodeURIComponent(area)}&channel=${encodeURIComponent(channel)}`
         );
-        if (refreshed.article) setDetailArticle(refreshed.article);
+        if (targetDetailSeq === detailSeqRef.current && refreshed.article) {
+          setDetailArticle(refreshed.article);
+        }
       }
     } catch (err: unknown) {
       toast(errorMessage(err, "保存帖子失败"), "error");
     } finally {
-      setSubmittingEditor(false);
+      if (targetEditorSeq === editorSeqRef.current) {
+        setSubmittingEditor(false);
+      }
     }
   };
 
@@ -499,34 +582,44 @@ export function ArticlesPage() {
       toast("请输入评论内容或上传图片", "warning");
       return;
     }
+    const articleId = detailArticle.articleId;
+    const area = currentArea;
+    const channel = currentChannel;
+    const targetDetailSeq = detailSeqRef.current;
     setSubmittingComment(true);
     try {
-      await apiReq(`/admin/api/articles/${encodeURIComponent(detailArticle.articleId)}/comments`, {
+      await apiReq(`/admin/api/articles/${encodeURIComponent(articleId)}/comments`, {
         method: "POST",
         body: JSON.stringify({
-          area: currentArea,
-          channel: currentChannel,
+          area,
+          channel,
           content: commentText.trim(),
           parentId: replyTarget ? (replyTarget.parentId || replyTarget.commentId) : "",
           replyId: replyTarget ? replyTarget.commentId : "",
           imageList: commentImages.map((img) => img.resource),
         }),
       });
-      setCommentText("");
-      setCommentImages([]);
-      setReplyTarget(null);
       toast("评论已发表", "success");
-      await loadComments(currentArea, currentChannel, detailArticle.articleId);
       setArticles((prev) =>
         prev.map((a) =>
-          a.articleId === detailArticle.articleId ? { ...a, commentCount: (a.commentCount || 0) + 1 } : a
+          a.articleId === articleId ? { ...a, commentCount: (a.commentCount || 0) + 1 } : a
         )
       );
-      setDetailArticle((prev) => (prev ? { ...prev, commentCount: (prev.commentCount || 0) + 1 } : prev));
+      if (targetDetailSeq === detailSeqRef.current) {
+        setCommentText("");
+        setCommentImages([]);
+        setReplyTarget(null);
+        setDetailArticle((prev) =>
+          prev && prev.articleId === articleId ? { ...prev, commentCount: (prev.commentCount || 0) + 1 } : prev
+        );
+        await loadComments(area, channel, articleId, { detailSeq: targetDetailSeq });
+      }
     } catch (err: unknown) {
       toast(errorMessage(err, "发表评论失败"), "error");
     } finally {
-      setSubmittingComment(false);
+      if (targetDetailSeq === detailSeqRef.current) {
+        setSubmittingComment(false);
+      }
     }
   };
 
@@ -541,18 +634,26 @@ export function ArticlesPage() {
 
   const loadMoreReplies = async (parent: CommentRecord) => {
     if (!detailArticle || loadingRepliesFor[parent.commentId]) return;
+    const targetDetailSeq = detailSeqRef.current;
+    const cursor = Number(parent.subCursor || 0);
     setLoadingRepliesFor((prev) => ({ ...prev, [parent.commentId]: true }));
     try {
       const params = new URLSearchParams({
         area: currentArea,
         channel: currentChannel,
-        cursor: "0",
+        cursor: String(cursor),
         page_size: "50",
       });
       const res = await apiReq<ArticleRepliesResponse>(
         `/admin/api/articles/${encodeURIComponent(detailArticle.articleId)}/comments/${encodeURIComponent(parent.commentId)}/replies?${params.toString()}`
       );
+      if (targetDetailSeq !== detailSeqRef.current) return;
       const fetched = Array.isArray(res.items) ? res.items : [];
+      const nextCursor = Number(res.nextCursor || 0);
+      const hasMore =
+        typeof res.hasMore === "boolean"
+          ? res.hasMore
+          : nextCursor > 0 && nextCursor !== cursor && fetched.length > 0;
       setComments((prev) =>
         prev.map((c) => {
           if (c.commentId !== parent.commentId) return c;
@@ -564,14 +665,18 @@ export function ArticlesPage() {
             ...c,
             childCount: Math.max(c.childCount || 0, Number(res.childCount || merged.length)),
             subComments: merged,
-            subCursor: Number(res.nextCursor || 0),
+            subCursor: nextCursor,
+            subHasMore: hasMore,
           };
         })
       );
     } catch (err: unknown) {
+      if (targetDetailSeq !== detailSeqRef.current) return;
       toast(errorMessage(err, "加载回复列表失败"), "error");
     } finally {
-      setLoadingRepliesFor((prev) => ({ ...prev, [parent.commentId]: false }));
+      if (targetDetailSeq === detailSeqRef.current) {
+        setLoadingRepliesFor((prev) => ({ ...prev, [parent.commentId]: false }));
+      }
     }
   };
 
@@ -581,42 +686,50 @@ export function ArticlesPage() {
       toast("仅支持删除 Bot 自己发表的评论", "warning");
       return;
     }
+    const articleId = detailArticle.articleId;
+    const area = currentArea;
+    const channel = currentChannel;
+    const targetDetailSeq = detailSeqRef.current;
     const ok = await confirm("删除评论", "确认删除该条评论？", { okText: "确认删除", danger: true });
     if (!ok) return;
     try {
       await apiReq(
-        `/admin/api/articles/${encodeURIComponent(detailArticle.articleId)}/comments/${encodeURIComponent(comment.commentId)}`,
+        `/admin/api/articles/${encodeURIComponent(articleId)}/comments/${encodeURIComponent(comment.commentId)}`,
         {
           method: "DELETE",
-          body: JSON.stringify({ area: currentArea, channel: currentChannel }),
+          body: JSON.stringify({ area, channel }),
         }
       );
       toast("评论已删除", "warning");
-      const isSub = Boolean(comment.parentId);
-      setComments((prev) =>
-        isSub
-          ? prev.map((parent) =>
-              parent.commentId === comment.parentId
-                ? {
-                    ...parent,
-                    childCount: Math.max(0, (parent.childCount || 0) - 1),
-                    subComments: (parent.subComments || []).filter((s) => s.commentId !== comment.commentId),
-                  }
-                : parent
-            )
-          : prev.filter((c) => c.commentId !== comment.commentId)
-      );
-      setCommentCount((c) => Math.max(0, c - 1));
       setArticles((prev) =>
         prev.map((a) =>
-          a.articleId === detailArticle.articleId
+          a.articleId === articleId
             ? { ...a, commentCount: Math.max(0, (a.commentCount || 0) - 1) }
             : a
         )
       );
-      setDetailArticle((prev) =>
-        prev ? { ...prev, commentCount: Math.max(0, (prev.commentCount || 0) - 1) } : prev
-      );
+      if (targetDetailSeq === detailSeqRef.current) {
+        const isSub = Boolean(comment.parentId);
+        setComments((prev) =>
+          isSub
+            ? prev.map((parent) =>
+                parent.commentId === comment.parentId
+                  ? {
+                      ...parent,
+                      childCount: Math.max(0, (parent.childCount || 0) - 1),
+                      subComments: (parent.subComments || []).filter((s) => s.commentId !== comment.commentId),
+                    }
+                  : parent
+              )
+            : prev.filter((c) => c.commentId !== comment.commentId)
+        );
+        setCommentCount((c) => Math.max(0, c - 1));
+        setDetailArticle((prev) =>
+          prev && prev.articleId === articleId
+            ? { ...prev, commentCount: Math.max(0, (prev.commentCount || 0) - 1) }
+            : prev
+        );
+      }
     } catch (err: unknown) {
       toast(errorMessage(err, "删除评论失败"), "error");
     }
@@ -624,15 +737,18 @@ export function ArticlesPage() {
 
   const toggleLikeComment = async (comment: CommentRecord) => {
     if (!detailArticle) return;
+    const articleId = detailArticle.articleId;
+    const targetDetailSeq = detailSeqRef.current;
     const nextLiked = !comment.liked;
     try {
       await apiReq(
-        `/admin/api/articles/${encodeURIComponent(detailArticle.articleId)}/comments/${encodeURIComponent(comment.commentId)}/like`,
+        `/admin/api/articles/${encodeURIComponent(articleId)}/comments/${encodeURIComponent(comment.commentId)}/like`,
         {
           method: "POST",
           body: JSON.stringify({ area: currentArea, channel: currentChannel, liked: nextLiked }),
         }
       );
+      if (targetDetailSeq !== detailSeqRef.current) return;
       const patchOne = (c: CommentRecord): CommentRecord =>
         c.commentId === comment.commentId
           ? { ...c, liked: nextLiked, likeCount: Math.max(0, (c.likeCount || 0) + (nextLiked ? 1 : -1)) }
@@ -698,6 +814,7 @@ export function ArticlesPage() {
       });
       toast("分区已删除", "warning");
       if (sectionId === sec.id) {
+        viewScopeRef.current = { area: currentArea, channel: currentChannel, sectionId: 0 };
         setSectionId(0);
         await loadArticles(currentArea, currentChannel, 0);
       }
@@ -760,6 +877,7 @@ export function ArticlesPage() {
         areas={areas}
         value={currentArea}
         onChange={(id) => {
+          viewScopeRef.current = { area: id, channel: "", sectionId: 0 };
           setCurrentArea(id);
           void loadChannelsForArea(id);
         }}
@@ -894,7 +1012,7 @@ export function ArticlesPage() {
         uploadingCommentImg={uploadingCommentImg}
         submittingComment={submittingComment}
         loadingRepliesFor={loadingRepliesFor}
-        onClose={() => setDetailArticle(null)}
+        onClose={closeDetail}
         onToggleLikeArticle={toggleLikeArticle}
         onEditArticle={openEditEditor}
         onDeleteArticle={deleteArticle}
@@ -927,15 +1045,21 @@ export function ArticlesPage() {
         sectionOptions={sectionOptions}
         uploadingEditorImg={uploadingEditorImg}
         submittingEditor={submittingEditor}
-        onClose={() => setEditor(null)}
+        onClose={closeEditor}
         onSubmit={submitEditor}
-        onUploadImages={(files) =>
+        onUploadImages={(files) => {
+          const targetEditorSeq = editorSeqRef.current;
           void uploadImages(
             files,
-            (items) => setEditor((prev) => (prev ? { ...prev, attachments: [...prev.attachments, ...items] } : prev)),
-            setUploadingEditorImg
-          )
-        }
+            (items) => {
+              if (targetEditorSeq !== editorSeqRef.current) return;
+              setEditor((prev) => (prev ? { ...prev, attachments: [...prev.attachments, ...items] } : prev));
+            },
+            (busy) => {
+              if (targetEditorSeq === editorSeqRef.current) setUploadingEditorImg(busy);
+            }
+          );
+        }}
       />
 
       <SectionManagerSheet

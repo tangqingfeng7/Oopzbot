@@ -8,6 +8,9 @@ export function AreaConfigCard({
   channels,
   roles,
   showScreenShare,
+  canSave = true,
+  configError = "",
+  onRetryLoad,
   onSave,
   onDelete,
 }: {
@@ -16,6 +19,9 @@ export function AreaConfigCard({
   channels: ChannelItem[];
   roles: RoleItem[];
   showScreenShare: boolean;
+  canSave?: boolean;
+  configError?: string;
+  onRetryLoad?: () => void;
   onSave: () => void;
   onDelete: () => void;
 }) {
@@ -28,10 +34,31 @@ export function AreaConfigCard({
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
         <div className="ed-label"><span>域配置</span></div>
         <div style={{ display: "flex", gap: 8 }}>
-          <EdButton size="sm" variant="primary" onClick={onSave}>保存配置</EdButton>
+          <EdButton size="sm" variant="primary" disabled={!canSave} onClick={onSave}>保存配置</EdButton>
           <EdButton size="sm" variant="danger" onClick={onDelete}>删除配置</EdButton>
         </div>
       </div>
+      {configError && (
+        <div
+          className="ed-mono-sub"
+          style={{
+            marginBottom: 16,
+            padding: "10px 12px",
+            borderRadius: 6,
+            border: "1px solid var(--ed-danger, #dc2626)",
+            background: "rgba(220, 38, 38, 0.08)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+          }}
+        >
+          <span>域配置读取失败（{configError}），已保留上次成功加载的配置供查看，重新读取成功前无法保存。</span>
+          {onRetryLoad && (
+            <EdButton size="sm" variant="ghost" onClick={onRetryLoad}>重新读取</EdButton>
+          )}
+        </div>
+      )}
       <div className="ed-form-grid">
         <div className="ed-field">
           <label className="ed-field__label">域名称</label>
@@ -68,13 +95,17 @@ export function AreaConfigCard({
         <div className="ed-field">
           <label className="ed-field__label">自动分配身份组</label>
           <EditorialSelect
-            value={ac.auto_assign_role_id}
+            value={ac.auto_assign_role_id || (ac.auto_assign_role_name ? "__by_name__" : "")}
             onChange={(v) => {
+              if (v === "__by_name__") return;
               const hit = roles.find((r) => String(r.id) === v);
               setAc({ ...ac, auto_assign_role_id: v, auto_assign_role_name: hit?.name || "" });
             }}
             options={[
-              { value: "", label: "不自动分配" },
+              { value: "", label: "继承全局" },
+              ...(!ac.auto_assign_role_id && ac.auto_assign_role_name
+                ? [{ value: "__by_name__", label: `按名称匹配：${ac.auto_assign_role_name}` }]
+                : []),
               ...roles.map((r) => ({ value: String(r.id), label: `${r.name || r.id} (${r.id})` })),
             ]}
           />

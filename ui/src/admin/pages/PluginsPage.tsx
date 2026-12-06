@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   AnimatedNumber,
@@ -245,6 +245,11 @@ export function PluginsPage() {
   const [editSchema, setEditSchema] = useState<PluginConfigSchema | null>(null);
   const [editObj, setEditObj] = useState<Record<string, unknown>>({});
   const [rawJson, setRawJson] = useState("{}");
+  const [editLoading, setEditLoading] = useState(false);
+  const [editLoaded, setEditLoaded] = useState(false);
+  const [editLoadError, setEditLoadError] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+  const editorSeqRef = useRef(0);
 
   // 删除插件抽屉
   const [removeTarget, setRemoveTarget] = useState<{ name: string; origin: string } | null>(null);
@@ -501,13 +506,31 @@ export function PluginsPage() {
     }
   };
 
+  const closeEditor = useCallback(() => {
+    editorSeqRef.current += 1;
+    setEditName(null);
+    setEditSchema(null);
+    setEditObj({});
+    setRawJson("{}");
+    setEditLoading(false);
+    setEditLoaded(false);
+    setEditLoadError("");
+    setEditSaving(false);
+  }, []);
+
   const openEditor = async (name: string) => {
+    const seq = ++editorSeqRef.current;
     setEditName(name);
     setEditSchema(null);
     setEditObj({});
-    setRawJson("加载中...");
+    setRawJson("");
+    setEditLoading(true);
+    setEditLoaded(false);
+    setEditLoadError("");
+    setEditSaving(false);
     try {
       const data = await apiReq<PluginConfigResponse>(`/admin/api/plugins/${encodeURIComponent(name)}/config`);
+      if (seq !== editorSeqRef.current) return;
       const schemaData = data.schema || null;
       const defaults: Record<string, unknown> = {};
       const normProps = normalizeSchemaProperties(schemaData);
@@ -520,14 +543,25 @@ export function PluginsPage() {
       setEditSchema(schemaData);
       setEditObj(cfg);
       setRawJson(JSON.stringify(cfg, null, 2));
+      setEditLoaded(true);
+      setEditLoadError("");
     } catch (e: unknown) {
-      setRawJson("{}");
-      toast(`读取失败：${errorMessage(e)}`, "error");
+      if (seq !== editorSeqRef.current) return;
+      const msg = errorMessage(e, "读取插件配置失败");
+      setEditLoaded(false);
+      setEditLoadError(msg);
+      toast(`读取失败：${msg}`, "error");
+    } finally {
+      if (seq === editorSeqRef.current) {
+        setEditLoading(false);
+      }
     }
   };
 
   const saveEditor = async () => {
-    if (!editName) return;
+    if (!editName || !editLoaded || editLoading || !!editLoadError || editSaving) return;
+    const targetName = editName;
+    const targetSeq = editorSeqRef.current;
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(rawJson);
@@ -535,15 +569,22 @@ export function PluginsPage() {
       toast(`JSON 格式无效：${errorMessage(e)}`, "error");
       return;
     }
+    setEditSaving(true);
     try {
-      const res = await apiReq<PluginConfigSaveResponse>(`/admin/api/plugins/${encodeURIComponent(editName)}/config`, {
+      const res = await apiReq<PluginConfigSaveResponse>(`/admin/api/plugins/${encodeURIComponent(targetName)}/config`, {
         method: "POST",
         body: JSON.stringify({ config: parsed }),
       });
       toast(res.reload ? `已保存 (${res.reload})` : "插件配置已保存", "success");
-      setEditName(null);
+      if (targetSeq === editorSeqRef.current) {
+        closeEditor();
+      }
     } catch (e: unknown) {
       toast(`保存失败：${errorMessage(e)}`, "error");
+    } finally {
+      if (targetSeq === editorSeqRef.current) {
+        setEditSaving(false);
+      }
     }
   };
 
@@ -1135,46 +1176,77 @@ export function PluginsPage() {
         open={!!editName}
         wide
         title={`配置 · ${editName || ""}`}
-        onClose={() => setEditName(null)}
+        onClose={closeEditor}
         footer={
           <>
-            <EdButton variant="ghost" onClick={() => setEditName(null)}>取消</EdButton>
-            <EdButton variant="primary" onClick={saveEditor}>保存并重载</EdButton>
+            <EdButton variant="ghost" onClick={closeEditor}>取消</EdButton>
+            <EdButton
+              variant="primary"
+              disabled={!editLoaded || editLoading || !!editLoadError || editSaving}
+              onClick={saveEditor}
+            >
+              {editSaving ? "保存中..." : "保存并重载"}
+            </EdButton>
           </>
         }
       >
-        {normalizeSchemaProperties(editSchema) && (
-          <div style={{ marginBottom: 20 }}>
-            <SchemaFields
-              schema={editSchema!}
-              value={editObj}
-              onChange={(next) => {
-                setEditObj(next);
-                setRawJson(JSON.stringify(next, null, 2));
-              }}
-            />
-          </div>
-        )}
-        <details open={!normalizeSchemaProperties(editSchema)} style={{ border: "1px solid var(--rule)", borderRadius: 14, padding: 14 }}>
-          <summary style={{ cursor: "pointer", fontSize: 12.5, fontWeight: 500, color: "var(--ink-soft)" }}>
-            原始 JSON
-          </summary>
-          <textarea
-            className="ed-textarea ed-input--mono"
-            style={{ marginTop: 12, minHeight: 240 }}
-            spellCheck={false}
-            value={rawJson}
-            onChange={(e) => {
-              setRawJson(e.target.value);
-              try {
-                const parsed = JSON.parse(e.target.value);
-                if (parsed && typeof parsed === "object") setEditObj(parsed);
-              } catch {
-                // editing in progress
-              }
+        {editLoading ? (
+          <TableSkeleton rows={4} />
+        ) : editLoadError ? (
+          <div
+            style={{
+              border: "1px solid var(--crimson, #c53030)",
+              borderRadius: 12,
+              padding: "14px 16px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
             }}
-          />
-        </details>
+          >
+            <div style={{ fontSize: 13, color: "var(--ink)" }}>
+              读取插件配置失败，已锁定保存以防清空原配置：{editLoadError}
+            </div>
+            <EdButton size="sm" variant="ghost" onClick={() => { if (editName) void openEditor(editName); }}>
+              重试读取
+            </EdButton>
+          </div>
+        ) : (
+          <>
+            {normalizeSchemaProperties(editSchema) && (
+              <div style={{ marginBottom: 20 }}>
+                <SchemaFields
+                  schema={editSchema!}
+                  value={editObj}
+                  onChange={(next) => {
+                    setEditObj(next);
+                    setRawJson(JSON.stringify(next, null, 2));
+                  }}
+                />
+              </div>
+            )}
+            <details open={!normalizeSchemaProperties(editSchema)} style={{ border: "1px solid var(--rule)", borderRadius: 14, padding: 14 }}>
+              <summary style={{ cursor: "pointer", fontSize: 12.5, fontWeight: 500, color: "var(--ink-soft)" }}>
+                原始 JSON
+              </summary>
+              <textarea
+                className="ed-textarea ed-input--mono"
+                style={{ marginTop: 12, minHeight: 240 }}
+                spellCheck={false}
+                value={rawJson}
+                onChange={(e) => {
+                  setRawJson(e.target.value);
+                  try {
+                    const parsed = JSON.parse(e.target.value);
+                    if (parsed && typeof parsed === "object") setEditObj(parsed);
+                  } catch {
+                    // editing in progress
+                  }
+                }}
+              />
+            </details>
+          </>
+        )}
       </SlideSheet>
 
       {/* 删除插件确认抽屉 */}

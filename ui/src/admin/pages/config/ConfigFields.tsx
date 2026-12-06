@@ -64,10 +64,12 @@ export function QrLoginPanel({
   qr,
   onRefresh,
   onSave,
+  saveDisabled = false,
 }: {
   qr: QrState;
   onRefresh: () => void;
   onSave: () => void;
+  saveDisabled?: boolean;
 }) {
   return (
     <div
@@ -110,7 +112,7 @@ export function QrLoginPanel({
           <EdButton size="sm" variant="primary" disabled={qr.busy} onClick={onRefresh}>
             刷新二维码
           </EdButton>
-          <EdButton size="sm" variant="ghost" disabled={!qr.canSave} onClick={onSave}>
+          <EdButton size="sm" variant="ghost" disabled={!qr.canSave || saveDisabled} onClick={onSave}>
             保存生效
           </EdButton>
         </div>

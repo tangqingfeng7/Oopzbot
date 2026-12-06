@@ -138,6 +138,18 @@ async def _sync_runtime_after_config_change(
 
     cfg.refresh_runtime_dependents(changed_groups)
 
+    if (full_reload or "auto_recall" in changed_groups) and not cfg.AUTO_RECALL_CONFIG.get("enabled", False):
+        sender = _get_sender()
+        scheduler = getattr(sender, "_auto_recall_scheduler", None) if sender is not None else None
+        canceller = getattr(scheduler, "cancel_all", None)
+        if callable(canceller):
+            try:
+                res = canceller()
+                if inspect.isawaitable(res):
+                    await res
+            except Exception as exc:
+                logger.debug("取消待执行自动撤回任务失败: %s", exc)
+
     if full_reload or (
         applied is not None
         and "oopz" in applied

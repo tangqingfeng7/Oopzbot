@@ -48,6 +48,7 @@ export interface PlayingStateSnapshot {
   };
   confirmed: { icon_url: string } | null;
   synced: boolean;
+  pending?: boolean;
   sync_summary: string;
   game_icons: GameIcon[];
 }
@@ -348,6 +349,7 @@ export interface VoiceChannelsResponse {
 
 export interface AreaConfigResponse {
   ok?: boolean;
+  configured?: boolean;
   config?: AreaConfigData;
 }
 
@@ -451,6 +453,7 @@ export interface CommentRecord {
   ipAddress?: string;
   createdAt: number;
   subCursor?: number;
+  subHasMore?: boolean;
   subComments?: CommentRecord[];
 }
 
@@ -499,6 +502,7 @@ export interface ArticleRepliesResponse {
   items?: CommentRecord[];
   childCount?: number;
   nextCursor?: number;
+  hasMore?: boolean;
 }
 
 export interface ArticleUploadImageResponse {
@@ -575,6 +579,7 @@ export interface SongItem {
   platform?: string;
   cover?: string;
   duration?: number;
+  item_token?: string;
   [extra: string]: unknown;
 }
 

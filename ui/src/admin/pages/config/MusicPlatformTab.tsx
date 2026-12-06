@@ -18,6 +18,7 @@ export function MusicPlatformTab({
   biliQr,
   onStartQr,
   onSaveConfig,
+  saveDisabled = false,
 }: {
   vals: ConfigValuesMap;
   configured: ConfiguredSecrets;
@@ -33,6 +34,7 @@ export function MusicPlatformTab({
   biliQr: QrState;
   onStartQr: (platform: "netease" | "bilibili") => void;
   onSaveConfig: () => void;
+  saveDisabled?: boolean;
 }) {
   return (
     <>
@@ -150,7 +152,7 @@ export function MusicPlatformTab({
             />
           </div>
           <div className="ed-field ed-field--wide">
-            <QrLoginPanel qr={neteaseQr} onRefresh={() => onStartQr("netease")} onSave={onSaveConfig} />
+            <QrLoginPanel qr={neteaseQr} onRefresh={() => onStartQr("netease")} onSave={onSaveConfig} saveDisabled={saveDisabled} />
           </div>
           <div className="ed-field">
             <label className="ed-field__label">音频超时（秒）</label>
@@ -283,7 +285,7 @@ export function MusicPlatformTab({
             </div>
           </div>
           <div className="ed-field ed-field--wide">
-            <QrLoginPanel qr={biliQr} onRefresh={() => onStartQr("bilibili")} onSave={onSaveConfig} />
+            <QrLoginPanel qr={biliQr} onRefresh={() => onStartQr("bilibili")} onSave={onSaveConfig} saveDisabled={saveDisabled} />
           </div>
           <div className="ed-field ed-field--wide">
             <label className="ed-field__label">Cookie</label>

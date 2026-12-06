@@ -54,12 +54,95 @@ const INITIAL_SECRETS: ConfiguredSecrets = {
   bili_cookie: false,
 };
 
+const FORMAT_PROXY = (proxy: ProxyFormState): string => {
+  if (proxy.mode === "system") return "";
+  if (proxy.mode === "manual") {
+    const p = Number(proxy.port) || (proxy.scheme === "socks5" ? 7891 : 7890);
+    return `${proxy.scheme}://${proxy.host.trim() || "127.0.0.1"}:${p}`;
+  }
+  return "direct";
+};
+
+type FieldDef = {
+  path: string;
+  group: string;
+  key: string;
+  type: "str" | "int" | "bool";
+  writeOnlySecret?: boolean;
+};
+
+const FORM_FIELDS: FieldDef[] = [
+  { path: "web_player.url", group: "web_player", key: "url", type: "str" },
+  { path: "web_player.host", group: "web_player", key: "host", type: "str" },
+  { path: "web_player.port", group: "web_player", key: "port", type: "int" },
+  { path: "web_player.token_ttl_seconds", group: "web_player", key: "token_ttl_seconds", type: "int" },
+  { path: "web_player.cookie_max_age_seconds", group: "web_player", key: "cookie_max_age_seconds", type: "int" },
+  { path: "web_player.link_idle_release_seconds", group: "web_player", key: "link_idle_release_seconds", type: "int" },
+  { path: "web_player.send_link_enabled", group: "web_player", key: "send_link_enabled", type: "bool" },
+  { path: "web_player.cookie_secure", group: "web_player", key: "cookie_secure", type: "bool" },
+  { path: "web_player.admin_path", group: "web_player", key: "admin_path", type: "str" },
+  { path: "web_player.admin_session_ttl_seconds", group: "web_player", key: "admin_session_ttl_seconds", type: "int" },
+  { path: "web_player.admin_cookie_secure", group: "web_player", key: "admin_cookie_secure", type: "bool" },
+  { path: "web_player.admin_password", group: "web_player", key: "admin_password", type: "str", writeOnlySecret: true },
+
+  { path: "redis.host", group: "redis", key: "host", type: "str" },
+  { path: "redis.port", group: "redis", key: "port", type: "int" },
+  { path: "redis.db", group: "redis", key: "db", type: "int" },
+  { path: "redis.decode_responses", group: "redis", key: "decode_responses", type: "bool" },
+  { path: "redis.password", group: "redis", key: "password", type: "str", writeOnlySecret: true },
+
+  { path: "auto_recall.enabled", group: "auto_recall", key: "enabled", type: "bool" },
+  { path: "auto_recall.delay", group: "auto_recall", key: "delay", type: "int" },
+  { path: "area_join_notify.enabled", group: "area_join_notify", key: "enabled", type: "bool" },
+  { path: "area_join_notify.poll_interval_seconds", group: "area_join_notify", key: "poll_interval_seconds", type: "int" },
+  { path: "area_join_notify.auto_assign_role_id", group: "area_join_notify", key: "auto_assign_role_id", type: "str" },
+  { path: "area_join_notify.auto_assign_role_name", group: "area_join_notify", key: "auto_assign_role_name", type: "str" },
+  { path: "area_join_notify.message_template", group: "area_join_notify", key: "message_template", type: "str" },
+  { path: "area_join_notify.message_template_leave", group: "area_join_notify", key: "message_template_leave", type: "str" },
+  { path: "playing_state.enabled", group: "playing_state", key: "enabled", type: "bool" },
+  { path: "playing_state.sync_music", group: "playing_state", key: "sync_music", type: "bool" },
+  { path: "playing_state.default_display", group: "playing_state", key: "default_display", type: "str" },
+  { path: "playing_state.default_text", group: "playing_state", key: "default_text", type: "str" },
+  { path: "playing_state.default_game_id", group: "playing_state", key: "default_game_id", type: "int" },
+  { path: "playing_state.default_music_app", group: "playing_state", key: "default_music_app", type: "str" },
+  { path: "command_cooldown.enabled", group: "command_cooldown", key: "enabled", type: "bool" },
+  { path: "command_cooldown.default_seconds", group: "command_cooldown", key: "default_seconds", type: "int" },
+  { path: "command_cooldown.exempt_admins", group: "command_cooldown", key: "exempt_admins", type: "bool" },
+
+  { path: "oopz.default_area", group: "oopz", key: "default_area", type: "str" },
+  { path: "oopz.default_channel", group: "oopz", key: "default_channel", type: "str" },
+  { path: "oopz.use_announcement_style", group: "oopz", key: "use_announcement_style", type: "bool" },
+  { path: "oopz.login_phone", group: "oopz", key: "login_phone", type: "str" },
+  { path: "oopz.agora_app_id", group: "oopz", key: "agora_app_id", type: "str" },
+  { path: "oopz.agora_init_timeout", group: "oopz", key: "agora_init_timeout", type: "int" },
+
+  { path: "netease.base_url", group: "netease", key: "base_url", type: "str" },
+  { path: "netease.audio_download_timeout", group: "netease", key: "audio_download_timeout", type: "int" },
+  { path: "netease.audio_download_retries", group: "netease", key: "audio_download_retries", type: "int" },
+  { path: "netease.audio_quality", group: "netease", key: "audio_quality", type: "str" },
+  { path: "netease.cookie", group: "netease", key: "cookie", type: "str" },
+
+  { path: "music.auto_play_enabled", group: "music", key: "auto_play_enabled", type: "bool" },
+  { path: "music.default_volume", group: "music", key: "default_volume", type: "int" },
+
+  { path: "qq_music.enabled", group: "qq_music", key: "enabled", type: "bool" },
+  { path: "qq_music.base_url", group: "qq_music", key: "base_url", type: "str" },
+  { path: "qq_music.cookie", group: "qq_music", key: "cookie", type: "str" },
+
+  { path: "bilibili_music.enabled", group: "bilibili_music", key: "enabled", type: "bool" },
+  { path: "bilibili_music.cookie", group: "bilibili_music", key: "cookie", type: "str" },
+];
+
 export function ConfigPage() {
   const { setStatus, toast, confirm } = useApp();
 
   const [tab, setTab] = useState<TabKey>("basic");
-  const [schema, setSchema] = useState<ConfigSchemaMap>({});
+  const [, setSchema] = useState<ConfigSchemaMap>({});
   const [vals, setVals] = useState<ConfigValuesMap>({});
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const baselineValsRef = useRef<ConfigValuesMap>({});
+  const baselineProxyRef = useRef<string>("direct");
   const [configured, setConfigured] = useState<ConfiguredSecrets>(INITIAL_SECRETS);
   const [proxy, setProxy] = useState<ProxyFormState>({ mode: "direct", scheme: "http", host: "127.0.0.1", port: "7890" });
   const [areaHint, setAreaHint] = useState("");
@@ -119,12 +202,14 @@ export function ConfigPage() {
       const sc = data.schema || {};
       setSchema(sc);
 
-      const get = (path: string, nullish = false): string | number | boolean => {
+      const get = (path: string): string | number | boolean => {
         const [g, k] = path.split(".");
         const raw = cfg[g]?.[k];
         const def = sc[g]?.[k]?.default ?? "";
-        if (sc[g]?.[k]?.type === "bool") return !!raw;
-        const picked = nullish ? (raw ?? def) : (raw || def);
+        if (sc[g]?.[k]?.type === "bool") {
+          return raw === undefined || raw === null ? !!def : !!raw;
+        }
+        const picked = raw !== undefined && raw !== null ? raw : def;
         if (typeof picked === "boolean" || typeof picked === "number" || typeof picked === "string") {
           return picked;
         }
@@ -135,13 +220,13 @@ export function ConfigPage() {
         "web_player.url": get("web_player.url"),
         "web_player.host": get("web_player.host"),
         "web_player.port": get("web_player.port"),
-        "web_player.token_ttl_seconds": get("web_player.token_ttl_seconds", true),
-        "web_player.cookie_max_age_seconds": get("web_player.cookie_max_age_seconds", true),
-        "web_player.link_idle_release_seconds": get("web_player.link_idle_release_seconds", true),
+        "web_player.token_ttl_seconds": get("web_player.token_ttl_seconds"),
+        "web_player.cookie_max_age_seconds": get("web_player.cookie_max_age_seconds"),
+        "web_player.link_idle_release_seconds": get("web_player.link_idle_release_seconds"),
         "web_player.send_link_enabled": get("web_player.send_link_enabled"),
         "web_player.cookie_secure": get("web_player.cookie_secure"),
         "web_player.admin_path": get("web_player.admin_path"),
-        "web_player.admin_session_ttl_seconds": get("web_player.admin_session_ttl_seconds", true),
+        "web_player.admin_session_ttl_seconds": get("web_player.admin_session_ttl_seconds"),
         "web_player.admin_cookie_secure": get("web_player.admin_cookie_secure"),
         "web_player.admin_password": "",
 
@@ -163,10 +248,10 @@ export function ConfigPage() {
         "playing_state.sync_music": get("playing_state.sync_music"),
         "playing_state.default_display": get("playing_state.default_display"),
         "playing_state.default_text": get("playing_state.default_text"),
-        "playing_state.default_game_id": get("playing_state.default_game_id", true),
-        "playing_state.default_music_app": get("playing_state.default_music_app") || "网易云音乐",
+        "playing_state.default_game_id": get("playing_state.default_game_id"),
+        "playing_state.default_music_app": get("playing_state.default_music_app"),
         "command_cooldown.enabled": get("command_cooldown.enabled"),
-        "command_cooldown.default_seconds": get("command_cooldown.default_seconds", true),
+        "command_cooldown.default_seconds": get("command_cooldown.default_seconds"),
         "command_cooldown.exempt_admins": get("command_cooldown.exempt_admins"),
 
         "oopz.default_area": get("oopz.default_area"),
@@ -180,21 +265,26 @@ export function ConfigPage() {
         "netease.audio_download_timeout": get("netease.audio_download_timeout"),
         "netease.audio_download_retries": get("netease.audio_download_retries"),
         "netease.audio_quality": get("netease.audio_quality"),
-        "netease.cookie": cfg.netease?.cookie || "",
+        "netease.cookie": cfg.netease?.cookie ?? "",
 
         "music.auto_play_enabled": get("music.auto_play_enabled"),
-        "music.default_volume": get("music.default_volume", true),
+        "music.default_volume": get("music.default_volume"),
 
         "qq_music.enabled": get("qq_music.enabled"),
         "qq_music.base_url": get("qq_music.base_url"),
-        "qq_music.cookie": cfg.qq_music?.cookie || "",
+        "qq_music.cookie": cfg.qq_music?.cookie ?? "",
 
         "bilibili_music.enabled": get("bilibili_music.enabled"),
-        "bilibili_music.cookie": cfg.bilibili_music?.cookie || "",
+        "bilibili_music.cookie": cfg.bilibili_music?.cookie ?? "",
       };
 
+      const parsedProxy = parseProxy(cfg.oopz?.proxy);
+      baselineValsRef.current = { ...next };
+      baselineProxyRef.current = FORMAT_PROXY(parsedProxy);
       setVals(next);
-      setProxy(parseProxy(cfg.oopz?.proxy));
+      setProxy(parsedProxy);
+      setConfigLoaded(true);
+      setLoadError("");
       setConfigured({
         admin_password: !!cfg.web_player?.admin_password_configured,
         oopz_password: !!cfg.oopz?.login_password_configured,
@@ -225,8 +315,10 @@ export function ConfigPage() {
       void checkAccount("netease", !!cfg.netease?.cookie_configured);
       void checkAccount("bilibili", !!cfg.bilibili_music?.cookie_configured);
     } catch (e: unknown) {
+      const msg = errorMessage(e, "加载配置失败");
+      setLoadError(msg);
       setStatus("加载失败", "error");
-      toast(errorMessage(e, "加载配置失败"), "error");
+      toast(msg, "error");
     }
   }, [checkAccount, setStatus, toast]);
 
@@ -235,98 +327,63 @@ export function ConfigPage() {
   }, [loadConfig]);
 
   const buildUpdates = () => {
-    const num = (k: string, def = 0) => {
-      const n = Number(vals[k]);
-      return Number.isFinite(n) ? Math.trunc(n) : def;
+    const base = baselineValsRef.current;
+    const updates: Record<string, Record<string, string | number | boolean>> = {};
+    const put = (group: string, key: string, value: string | number | boolean) => {
+      if (!updates[group]) updates[group] = {};
+      updates[group][key] = value;
     };
-    const str = (k: string) => String(vals[k] ?? "").trim();
 
-    let proxyValue = "direct";
-    if (proxy.mode === "system") proxyValue = "";
-    else if (proxy.mode === "manual") {
-      const p = Number(proxy.port) || (proxy.scheme === "socks5" ? 7891 : 7890);
-      proxyValue = `${proxy.scheme}://${proxy.host.trim() || "127.0.0.1"}:${p}`;
+    for (const field of FORM_FIELDS) {
+      const curRaw = vals[field.path];
+      const baseRaw = base[field.path];
+      if (field.writeOnlySecret) {
+        const curStr = String(curRaw ?? "").trim();
+        if (curStr) put(field.group, field.key, curStr);
+        continue;
+      }
+      if (field.type === "bool") {
+        const curBool = !!curRaw;
+        const baseBool = !!baseRaw;
+        if (curBool !== baseBool) put(field.group, field.key, curBool);
+        continue;
+      }
+      if (field.type === "int") {
+        const curText = String(curRaw ?? "").trim();
+        const baseText = String(baseRaw ?? "").trim();
+        const curNum = curText === "" ? NaN : Number(curText);
+        const baseNum = baseText === "" ? NaN : Number(baseText);
+        const same =
+          Number.isFinite(curNum) && Number.isFinite(baseNum)
+            ? Math.trunc(curNum) === Math.trunc(baseNum)
+            : curText === baseText;
+        if (!same) {
+          const val = Number.isFinite(curNum)
+            ? field.path === "playing_state.default_game_id"
+              ? Math.max(0, Math.trunc(curNum))
+              : Math.trunc(curNum)
+            : curText;
+          put(field.group, field.key, val);
+        }
+        continue;
+      }
+      const curStr = String(curRaw ?? "").trim();
+      const baseStr = String(baseRaw ?? "").trim();
+      if (curStr !== baseStr) {
+        put(field.group, field.key, curStr);
+      }
     }
 
-    const updates: Record<string, Record<string, string | number | boolean>> = {
-      web_player: {
-        url: str("web_player.url"),
-        host: str("web_player.host") || String(schema.web_player?.host?.default || "0.0.0.0"),
-        port: num("web_player.port") || Number(schema.web_player?.port?.default || 8080),
-        token_ttl_seconds: num("web_player.token_ttl_seconds"),
-        cookie_max_age_seconds: num("web_player.cookie_max_age_seconds"),
-        link_idle_release_seconds: num("web_player.link_idle_release_seconds"),
-        send_link_enabled: !!vals["web_player.send_link_enabled"],
-        cookie_secure: !!vals["web_player.cookie_secure"],
-        admin_path: str("web_player.admin_path") || "/admin",
-        admin_session_ttl_seconds: num("web_player.admin_session_ttl_seconds"),
-        admin_cookie_secure: !!vals["web_player.admin_cookie_secure"],
-      },
-      redis: {
-        host: str("redis.host"),
-        port: num("redis.port", 6379),
-        db: num("redis.db", 0),
-        decode_responses: !!vals["redis.decode_responses"],
-      },
-      auto_recall: {
-        enabled: !!vals["auto_recall.enabled"],
-        delay: num("auto_recall.delay", 30),
-      },
-      area_join_notify: {
-        enabled: !!vals["area_join_notify.enabled"],
-        poll_interval_seconds: num("area_join_notify.poll_interval_seconds", 2),
-        auto_assign_role_id: str("area_join_notify.auto_assign_role_id"),
-        auto_assign_role_name: str("area_join_notify.auto_assign_role_name"),
-        message_template: str("area_join_notify.message_template"),
-        message_template_leave: str("area_join_notify.message_template_leave"),
-      },
-      playing_state: {
-        enabled: !!vals["playing_state.enabled"],
-        sync_music: !!vals["playing_state.sync_music"],
-        default_display: str("playing_state.default_display"),
-        default_text: str("playing_state.default_text"),
-        default_game_id: Math.max(0, num("playing_state.default_game_id", 0)),
-        default_music_app: str("playing_state.default_music_app") || "网易云音乐",
-      },
-      command_cooldown: {
-        enabled: !!vals["command_cooldown.enabled"],
-        default_seconds: num("command_cooldown.default_seconds"),
-        exempt_admins: !!vals["command_cooldown.exempt_admins"],
-      },
-      oopz: {
-        default_area: str("oopz.default_area"),
-        default_channel: str("oopz.default_channel"),
-        use_announcement_style: !!vals["oopz.use_announcement_style"],
-        login_phone: str("oopz.login_phone"),
-        login_password: oopzPwd,
-        agora_app_id: str("oopz.agora_app_id"),
-        agora_init_timeout: num("oopz.agora_init_timeout") || Number(schema.oopz?.agora_init_timeout?.default || 60),
-        proxy: proxyValue,
-      },
-      netease: {
-        base_url: str("netease.base_url"),
-        audio_download_timeout: num("netease.audio_download_timeout", 120),
-        audio_download_retries: num("netease.audio_download_retries", 2),
-        audio_quality: str("netease.audio_quality") || String(schema.netease?.audio_quality?.default || "standard"),
-      },
-      music: {
-        auto_play_enabled: !!vals["music.auto_play_enabled"],
-        default_volume: num("music.default_volume", 100),
-      },
-      qq_music: {
-        enabled: !!vals["qq_music.enabled"],
-        base_url: str("qq_music.base_url"),
-      },
-      bilibili_music: {
-        enabled: !!vals["bilibili_music.enabled"],
-      },
-    };
+    const trimmedOopzPwd = oopzPwd.trim();
+    if (trimmedOopzPwd) {
+      put("oopz", "login_password", trimmedOopzPwd);
+    }
 
-    if (str("web_player.admin_password")) updates.web_player.admin_password = str("web_player.admin_password");
-    if (str("redis.password")) updates.redis.password = str("redis.password");
-    if (str("netease.cookie")) updates.netease.cookie = str("netease.cookie");
-    if (str("qq_music.cookie")) updates.qq_music.cookie = str("qq_music.cookie");
-    if (str("bilibili_music.cookie")) updates.bilibili_music.cookie = str("bilibili_music.cookie");
+    const proxyValue = FORMAT_PROXY(proxy);
+    if (proxyValue !== baselineProxyRef.current) {
+      put("oopz", "proxy", proxyValue);
+    }
+
     return updates;
   };
 
@@ -344,14 +401,27 @@ export function ConfigPage() {
   };
 
   const saveConfig = async () => {
+    if (!configLoaded) {
+      toast("配置尚未加载成功，请先点击刷新重试", "warning");
+      return;
+    }
+    const updates = buildUpdates();
+    if (!updates.playing_state && (playingState?.pending || playingState?.synced === false)) {
+      updates.playing_state = {};
+    }
+    if (Object.keys(updates).length === 0) {
+      toast("没有需要保存的配置变更", "info");
+      return;
+    }
     try {
       const data = await apiReq<ConfigSaveResponse>("/admin/api/config", {
         method: "POST",
-        body: JSON.stringify({ updates: buildUpdates(), persist: true }),
+        body: JSON.stringify({ updates, persist: true }),
       });
       if (Array.isArray(data.errors) && data.errors.length > 0) {
         toast(`部分失败：${data.errors.join(" | ")}`, "error");
       } else {
+        setOopzPwd("");
         toast(
           data.message || "配置已保存",
           data.sync_warning || data.restart_required ? "warning" : "success"
@@ -387,6 +457,12 @@ export function ConfigPage() {
         body: JSON.stringify({ action: "clear", persist: true }),
       });
       setPlayingState(data);
+      baselineValsRef.current = {
+        ...baselineValsRef.current,
+        "playing_state.default_display": data.config.default_display,
+        "playing_state.default_text": data.config.default_text,
+        "playing_state.default_game_id": data.config.default_game_id,
+      };
       setVals((prev) => ({
         ...prev,
         "playing_state.default_display": data.config.default_display,
@@ -539,9 +615,33 @@ export function ConfigPage() {
         <div className="ed-chapter-bar__actions">
           <EdButton size="sm" variant="ghost" onClick={loadConfig}>刷新</EdButton>
           <EdButton size="sm" variant="ghost" onClick={resetConfig}>恢复配置</EdButton>
-          <EdButton size="sm" variant="primary" onClick={saveConfig}>保存并生效</EdButton>
+          <EdButton size="sm" variant="primary" disabled={!configLoaded} onClick={saveConfig}>保存并生效</EdButton>
         </div>
       </div>
+
+      {loadError && (
+        <div
+          className="ed-mono-sub"
+          style={{
+            marginBottom: 14,
+            padding: "10px 12px",
+            borderRadius: 6,
+            border: "1px solid var(--ed-danger, #dc2626)",
+            background: "rgba(220, 38, 38, 0.08)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+          }}
+        >
+          <span>
+            {configLoaded
+              ? `刷新配置失败（${loadError}），当前仍显示上次成功加载的配置。`
+              : `配置加载失败（${loadError}），为避免覆盖现有配置已禁用保存，请重新加载。`}
+          </span>
+          <EdButton size="sm" variant="ghost" onClick={loadConfig}>重新加载</EdButton>
+        </div>
+      )}
 
       <div className="ed-grid ed-grid--split-aside">
         <aside className="ed-chapter-rail">
@@ -616,6 +716,7 @@ export function ConfigPage() {
                   biliQr={biliQr}
                   onStartQr={startQr}
                   onSaveConfig={saveConfig}
+                  saveDisabled={!configLoaded}
                 />
               )}
 

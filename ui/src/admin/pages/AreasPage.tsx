@@ -78,8 +78,13 @@ export function AreasPage() {
   const [voiceChannels, setVoiceChannels] = useState<VoiceChannelItem[]>(initialSnap?.voiceChannels || []);
   const [detailLoading, setDetailLoading] = useState(!initialSnap);
   const detailSeqRef = useRef(0);
+  const currentAreaRef = useRef(currentArea);
+  currentAreaRef.current = currentArea;
 
   const [ac, setAc] = useState<AreaConfigForm>(initialSnap?.ac || EMPTY_AC);
+  const [acAreaId, setAcAreaId] = useState<string>(initialSnap ? initialArea : "");
+  const [acLoaded, setAcLoaded] = useState<boolean>(Boolean(initialSnap));
+  const [acLoadError, setAcLoadError] = useState<string>("");
 
   const [invitesOpen, setInvitesOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
@@ -93,7 +98,7 @@ export function AreasPage() {
   const [dispatchInfo, setDispatchInfo] = useState<DispatchTarget | null>(null);
 
   const loadAreaDetail = useCallback(async (areaId: string, opts?: { force?: boolean }) => {
-    if (!areaId) return;
+    if (!areaId || currentAreaRef.current !== areaId) return;
     const seq = ++detailSeqRef.current;
     const cached = !opts?.force ? _cachedAreaDetails.get(areaId) : undefined;
     const warm = Boolean(cached && Date.now() - cached.ts < AREA_DETAIL_CACHE_TTL_MS);
@@ -103,56 +108,95 @@ export function AreasPage() {
       setChannels(cached.channels);
       setVoiceChannels(cached.voiceChannels);
       setAc(cached.ac);
+      setAcAreaId(areaId);
+      setAcLoaded(true);
+      setAcLoadError("");
       setDetailLoading(false);
     } else {
+      const stale = _cachedAreaDetails.get(areaId);
+      if (stale) {
+        setAc(stale.ac);
+      } else {
+        setAc(EMPTY_AC);
+      }
+      setAcAreaId("");
+      setAcLoaded(false);
+      setAcLoadError("");
       setDetailLoading(true);
     }
 
     try {
-      const [metaRes, chRes, vcRes, cfgRes] = await Promise.all([
+      const cfgPromise = apiReq<AreaConfigResponse>(`/admin/api/area-configs/${encodeURIComponent(areaId)}`)
+        .then((res) => ({ ok: true as const, res }))
+        .catch((err: unknown) => ({ ok: false as const, error: errorMessage(err, "读取域配置失败") }));
+
+      const [metaRes, chRes, vcRes, cfgOutcome] = await Promise.all([
         apiReq<AreaMetaResponse>(`/admin/api/areas/${encodeURIComponent(areaId)}/meta`).catch((): AreaMetaResponse => ({ roles: [] })),
         apiReq<ChannelsListResponse>(`/admin/api/channels?area=${encodeURIComponent(areaId)}`).catch((): ChannelsListResponse => ({ channels: [] })),
         apiReq<VoiceChannelsResponse>(`/admin/api/voice-channels?area=${encodeURIComponent(areaId)}`).catch((): VoiceChannelsResponse => ({ voice_channels: [] })),
-        apiReq<AreaConfigResponse>(`/admin/api/area-configs/${encodeURIComponent(areaId)}`).catch((): AreaConfigResponse => ({ config: {} })),
+        cfgPromise,
       ]);
-      if (seq !== detailSeqRef.current) return;
-      const c: AreaConfigData = cfgRes.config || {};
-      const ann = c.use_announcement_style;
-      const rawPluginSettings =
-        c.plugin_settings && typeof c.plugin_settings === "object"
-          ? { ...c.plugin_settings }
-          : {};
-      const nextAc: AreaConfigForm = {
-        name: c.name || "",
-        default_channel: c.default_channel || "",
-        auto_assign_role_id: c.auto_assign_role_id || "",
-        auto_assign_role_name: c.auto_assign_role_name || "",
-        welcome_message: c.welcome_message || "",
-        leave_message: c.leave_message || "",
-        admin_uids: (c.admin_uids || []).join(", "),
-        plugins_enabled: (c.plugins_enabled || []).join(", "),
-        plugins_disabled: (c.plugins_disabled || []).join(", "),
-        use_announcement_style: ann === true ? "true" : ann === false ? "false" : "",
-        plugin_settings: rawPluginSettings,
-      };
+      if (seq !== detailSeqRef.current || currentAreaRef.current !== areaId) return;
       const nextRoles = metaRes.roles || [];
       const nextChannels = chRes.channels || [];
       const nextVoiceChannels = vcRes.voice_channels || [];
-      _cachedAreaDetails.set(areaId, {
-        roles: nextRoles,
-        channels: nextChannels,
-        voiceChannels: nextVoiceChannels,
-        ac: nextAc,
-        ts: Date.now(),
-      });
       setRoles(nextRoles);
       setChannels(nextChannels);
       setVoiceChannels(nextVoiceChannels);
-      setAc(nextAc);
+
+      if (cfgOutcome.ok) {
+        const c: AreaConfigData = cfgOutcome.res.configured === false ? {} : (cfgOutcome.res.config || {});
+        const ann = c.use_announcement_style;
+        const rawPluginSettings =
+          c.plugin_settings && typeof c.plugin_settings === "object"
+            ? { ...c.plugin_settings }
+            : {};
+        const nextAc: AreaConfigForm = {
+          name: c.name || "",
+          default_channel: c.default_channel || "",
+          auto_assign_role_id: c.auto_assign_role_id || "",
+          auto_assign_role_name: c.auto_assign_role_name || "",
+          welcome_message: c.welcome_message || "",
+          leave_message: c.leave_message || "",
+          admin_uids: (c.admin_uids || []).join(", "),
+          plugins_enabled: (c.plugins_enabled || []).join(", "),
+          plugins_disabled: (c.plugins_disabled || []).join(", "),
+          use_announcement_style: ann === true ? "true" : ann === false ? "false" : "",
+          plugin_settings: rawPluginSettings,
+        };
+        _cachedAreaDetails.set(areaId, {
+          roles: nextRoles,
+          channels: nextChannels,
+          voiceChannels: nextVoiceChannels,
+          ac: nextAc,
+          ts: Date.now(),
+        });
+        setAc(nextAc);
+        setAcAreaId(areaId);
+        setAcLoaded(true);
+        setAcLoadError("");
+      } else {
+        const prevSnap = _cachedAreaDetails.get(areaId);
+        if (prevSnap) {
+          setAc(prevSnap.ac);
+        } else {
+          setAc(EMPTY_AC);
+        }
+        setAcAreaId("");
+        setAcLoaded(false);
+        setAcLoadError(cfgOutcome.error);
+        toast(`读取域配置失败：${cfgOutcome.error}`, "error");
+      }
     } catch (e: unknown) {
-      if (seq === detailSeqRef.current) toast(errorMessage(e, "加载域详情失败"), "error");
+      if (seq === detailSeqRef.current && currentAreaRef.current === areaId) {
+        const msg = errorMessage(e, "加载域详情失败");
+        setAcAreaId("");
+        setAcLoaded(false);
+        setAcLoadError(msg);
+        toast(msg, "error");
+      }
     } finally {
-      if (seq === detailSeqRef.current) setDetailLoading(false);
+      if (seq === detailSeqRef.current && currentAreaRef.current === areaId) setDetailLoading(false);
     }
   }, [toast]);
 
@@ -173,6 +217,7 @@ export function AreasPage() {
         : ordered.some((a) => a.id === currentArea)
           ? currentArea
           : (ordered[0]?.id || "");
+      currentAreaRef.current = target;
       setCurrentArea(target);
       if (target) await loadAreaDetail(target, { force: true });
       else setDetailLoading(false);
@@ -190,10 +235,15 @@ export function AreasPage() {
   const splitList = (s: string) => s.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean);
 
   const saveAreaConfig = async () => {
-    if (!currentArea) return;
+    const targetArea = currentArea;
+    if (!targetArea) return;
+    if (!acLoaded || acLoadError || acAreaId !== targetArea) {
+      toast("域配置尚未读取成功，请先重新加载后再保存", "warning");
+      return;
+    }
     const annVal = ac.use_announcement_style === "true" ? true : ac.use_announcement_style === "false" ? false : null;
     try {
-      await apiReq(`/admin/api/area-configs/${encodeURIComponent(currentArea)}`, {
+      await apiReq(`/admin/api/area-configs/${encodeURIComponent(targetArea)}`, {
         method: "POST",
         body: JSON.stringify({
           name: ac.name.trim(),
@@ -209,6 +259,14 @@ export function AreasPage() {
           use_announcement_style: annVal,
         }),
       });
+      const existingSnap = _cachedAreaDetails.get(targetArea);
+      _cachedAreaDetails.set(targetArea, {
+        roles: existingSnap?.roles || roles,
+        channels: existingSnap?.channels || channels,
+        voiceChannels: existingSnap?.voiceChannels || voiceChannels,
+        ac: { ...ac },
+        ts: Date.now(),
+      });
       toast("域配置已保存", "success");
     } catch (e: unknown) {
       toast(errorMessage(e, "保存域配置失败"), "error");
@@ -216,25 +274,34 @@ export function AreasPage() {
   };
 
   const deleteAreaConfig = async () => {
-    if (!currentArea) return;
+    const targetArea = currentArea;
+    if (!targetArea) return;
     if (!(await confirm("删除域配置", "确认删除该域的独立配置并回退到全局默认？", { okText: "确认删除" }))) return;
     try {
-      await apiReq(`/admin/api/area-configs/${encodeURIComponent(currentArea)}`, { method: "DELETE" });
+      await apiReq(`/admin/api/area-configs/${encodeURIComponent(targetArea)}`, { method: "DELETE" });
+      _cachedAreaDetails.delete(targetArea);
       toast("域配置已删除", "warning");
-      await loadAreaDetail(currentArea, { force: true });
+      if (currentAreaRef.current === targetArea) {
+        await loadAreaDetail(targetArea, { force: true });
+      }
     } catch (e: unknown) {
       toast(errorMessage(e, "删除域配置失败"), "error");
     }
   };
 
   const leaveArea = async () => {
-    if (!currentArea) return;
-    const aName = areas.find((a) => a.id === currentArea)?.name || currentArea;
+    const targetArea = currentArea;
+    if (!targetArea) return;
+    const aName = areas.find((a) => a.id === targetArea)?.name || targetArea;
     if (!(await confirm("退出当前域", `确认让 Bot 退出「${aName}」？`, { okText: "确认退出" }))) return;
     try {
-      await apiReq("/admin/api/areas/leave", { method: "POST", body: JSON.stringify({ area: currentArea }) });
+      await apiReq("/admin/api/areas/leave", { method: "POST", body: JSON.stringify({ area: targetArea }) });
+      _cachedAreaDetails.delete(targetArea);
       toast("已退出域", "warning");
-      setCurrentArea("");
+      if (currentAreaRef.current === targetArea) {
+        currentAreaRef.current = "";
+        setCurrentArea("");
+      }
       await loadAll();
     } catch (e: unknown) {
       toast(errorMessage(e, "退出域失败"), "error");
@@ -433,6 +500,7 @@ export function AreasPage() {
           const oldIdx = areas.findIndex((a) => a.id === currentArea);
           const newIdx = areas.findIndex((a) => a.id === id);
           setSwitchDir(newIdx >= oldIdx ? 1 : -1);
+          currentAreaRef.current = id;
           setCurrentArea(id);
           void loadAreaDetail(id);
         }}
@@ -488,6 +556,9 @@ export function AreasPage() {
                 channels={channels}
                 roles={roles}
                 showScreenShare={showScreenShare}
+                canSave={acLoaded && !acLoadError && acAreaId === currentArea}
+                configError={acLoadError}
+                onRetryLoad={() => void loadAreaDetail(currentArea, { force: true })}
                 onSave={saveAreaConfig}
                 onDelete={deleteAreaConfig}
               />
