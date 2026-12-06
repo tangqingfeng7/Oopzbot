@@ -957,15 +957,61 @@ def setup_redis(install: bool) -> None:
 # --------------------------------------------------------------------------
 
 
+def netease_source_ready(target: Path | None = None) -> bool:
+    """判断网易云 API 源码是否已下载完整。"""
+    root = target or netease_dir()
+    return (root / "app.js").is_file() and (root / "package.json").is_file()
+
+
+def netease_deps_ready(target: Path | None = None) -> bool:
+    """判断网易云 API 声明的运行时 npm 依赖是否已安装完整。"""
+    root = target or netease_dir()
+    pkg_file = root / "package.json"
+    if not pkg_file.is_file():
+        return False
+    try:
+        data = json.loads(pkg_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    deps = data.get("dependencies")
+    if not isinstance(deps, dict):
+        return False
+    if not deps:
+        return True
+    node_modules = root / "node_modules"
+    if not node_modules.is_dir():
+        return False
+    for name in deps:
+        pkg_name = str(name or "").strip()
+        if not pkg_name:
+            continue
+        if not (node_modules.joinpath(*pkg_name.split("/")) / "package.json").is_file():
+            return False
+    return True
+
+
+def netease_ready(target: Path | None = None) -> bool:
+    """源码与运行时依赖均就绪时才认为本地网易云 API 可启动。"""
+    root = target or netease_dir()
+    return netease_source_ready(root) and netease_deps_ready(root)
+
+
 def setup_netease(install: bool) -> None:
     target = netease_dir()
-    if (target / "app.js").exists():
+    if netease_ready(target):
         say(f"网易云 API 已就绪：{target.name}/")
         return
     if not install:
-        warn("没有网易云 API，点歌功能不可用")
+        if netease_source_ready(target):
+            warn("网易云 API 源码已存在但依赖未安装完整，点歌功能不可用")
+        else:
+            warn("没有网易云 API，点歌功能不可用")
         return
-    if shutil.which("git") and (shutil.which("npm") or shutil.which("npm.cmd")):
+    has_npm = bool(shutil.which("npm") or shutil.which("npm.cmd"))
+    has_git = bool(shutil.which("git"))
+    if has_npm and (netease_source_ready(target) or has_git):
         if install_netease_from_source(target):
             say("网易云 API 就绪，Bot 启动时会自动拉起")
             return
@@ -981,22 +1027,30 @@ def setup_netease(install: bool) -> None:
 
 
 def install_netease_from_source(target: Path) -> bool:
-    """拉取维护中的 fork 并装依赖。目录里有 app.js 时 Bot 才会自动拉起它。"""
-    say(f"拉取网易云 API 源码到 {target.name}/")
-    if target.exists() and any(target.iterdir()):
-        warn(f"{target.name}/ 已存在但缺少 app.js，先手动清理再重跑")
-        return False
-    if not run_ok(["git", "clone", "--depth", "1", NETEASE_REPO, str(target)]):
-        return False
-    if not (target / "app.js").exists():
-        warn("拉下来的源码里没有 app.js，可能上游结构变了")
-        return False
+    """拉取维护中的 fork 并装依赖。源码和依赖都完整时 Bot 才会自动拉起它。"""
+    if netease_source_ready(target):
+        say(f"检测到已有网易云 API 源码（{target.name}/），补装依赖")
+    else:
+        say(f"拉取网易云 API 源码到 {target.name}/")
+        if target.exists() and any(target.iterdir()):
+            warn(f"{target.name}/ 已存在但缺少 app.js 或 package.json，先手动清理再重跑")
+            return False
+        if not run_ok(["git", "clone", "--depth", "1", NETEASE_REPO, str(target)]):
+            return False
+        if not netease_source_ready(target):
+            warn("拉下来的源码里缺少 app.js 或 package.json，可能上游结构变了")
+            return False
     say("安装网易云 API 依赖")
     npm = "npm.cmd" if IS_WINDOWS else "npm"
     # 上游的 prepare 脚本会调用只放在 devDependencies 里的 husky。
     # 生产安装省略 devDependencies 后再执行 prepare，必然报 husky: not found。
     # API 的运行只需要 dependencies，因此生产部署不执行这些开发期生命周期脚本。
-    return run_ok([npm, "install", "--omit=dev", "--ignore-scripts"], cwd=target)
+    if not run_ok([npm, "install", "--omit=dev", "--ignore-scripts"], cwd=target):
+        return False
+    if not netease_deps_ready(target):
+        warn("npm install 执行结束但运行时依赖仍不完整")
+        return False
+    return True
 
 
 def start_netease_container() -> bool:
@@ -1156,7 +1210,7 @@ def report(python: Path) -> dict[str, bool]:
         "浏览器（语音）": browser_ready(python),
         "Web 前端（后台 / 播放器）": ui_assets_ready(),
         "Redis（队列持久化 / 屏幕共享）": redis_alive(),
-        "网易云 API（点歌）": (netease_dir() / "app.js").exists(),
+        "网易云 API（点歌）": netease_ready(),
     }
     config_ok = settings_file_path().exists() and has_usable_credentials(read_credentials())
     checks["Oopz 凭据"] = config_ok
