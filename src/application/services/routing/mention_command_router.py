@@ -122,9 +122,9 @@ class MentionCommandRouter:
             ),
         )
 
-    def _raw_rules(self, channel: str, area: str, user: str):
+    def _raw_rules(self, channel: str, area: str, user: str, message_id: str = ""):
         return (
-            (mention_of("mute"), lambda raw: self._actions.moderation.mute_user(raw, channel, area, "用法: @bot 禁言 谁 10")),
+            (mention_of("mute"), lambda raw: self._actions.moderation.mute_user(raw, channel, area, "用法: @bot 禁言 谁 5")),
             (mention_of("unmute"), lambda raw: self._actions.moderation.unmute_user(raw, channel, area, "用法: @bot 解禁 谁")),
             (mention_of("mute_mic"), lambda raw: self._actions.moderation.mute_mic(raw, channel, area, "用法: @bot 禁麦 谁")),
             (mention_of("unmute_mic"), lambda raw: self._actions.moderation.unmute_mic(raw, channel, area, "用法: @bot 解麦 谁")),
@@ -142,7 +142,7 @@ class MentionCommandRouter:
                 ),
             ),
             (mention_of("autorecall"), lambda arg: self._actions.recall.configure_auto_recall(arg, channel, area)),
-            (mention_of("recall"), lambda raw: self._actions.recall.recall(raw or None, channel, area)),
+            (mention_of("recall"), lambda raw: self._actions.recall.recall(raw or None, channel, area, exclude_message_id=message_id)),
             (mention_of("playing_state"), lambda raw: self._actions.interaction.configure_playing_state(raw, channel, area)),
             (mention_of("pick"), lambda raw: self._actions.interaction.handle_pick(raw, channel, area, user, "用法: @bot 选择 <编号>")),
             (mention_of("songsearch"), lambda raw: self._services.interaction.music.search_candidates(raw, channel, area, user)),
@@ -166,7 +166,15 @@ class MentionCommandRouter:
         )
         return True
 
-    async def dispatch(self, text: str, channel: str, area: str, user: str) -> bool:
+    async def dispatch(
+        self,
+        text: str,
+        channel: str,
+        area: str,
+        user: str,
+        *,
+        message_id: str = "",
+    ) -> bool:
         """分发 @bot 命令；返回值保留给调用兼容，当前分支均返回 False。"""
         if await self._plugins.try_dispatch_mention(
             text,
@@ -200,10 +208,15 @@ class MentionCommandRouter:
 
         match = re.match(r"撤回\s*(\d+)\s*条", text.strip())
         if match:
-            await self._actions.recall.recall_multiple(int(match.group(1)), channel, area)
+            await self._actions.recall.recall_multiple(
+                int(match.group(1)),
+                channel,
+                area,
+                exclude_message_id=message_id,
+            )
             return False
 
-        for prefixes, callback in self._raw_rules(channel, area, user):
+        for prefixes, callback in self._raw_rules(channel, area, user, message_id):
             if await self._dispatch_prefixed_raw(text, prefixes, callback):
                 return False
 

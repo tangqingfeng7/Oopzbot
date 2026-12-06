@@ -28,6 +28,7 @@ class CommandRouter:
                 ctx.channel,
                 ctx.area,
                 ctx.user,
+                message_id=ctx.message_id,
             )
         await self._services.safety.recall_scheduler.schedule_user_message_recall(
             ctx.message_id,
@@ -37,7 +38,13 @@ class CommandRouter:
         )
 
     async def _route_slash(self, ctx: MessageContext) -> None:
-        await self._services.routing.slash.dispatch(ctx.content, ctx.channel, ctx.area, ctx.user)
+        await self._services.routing.slash.dispatch(
+            ctx.content,
+            ctx.channel,
+            ctx.area,
+            ctx.user,
+            message_id=ctx.message_id,
+        )
         await self._services.safety.recall_scheduler.schedule_user_message_recall(
             ctx.message_id,
             ctx.channel,

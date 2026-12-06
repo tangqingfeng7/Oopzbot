@@ -177,7 +177,13 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
 
         await router.route(ctx)
 
-        self.mention.dispatch.assert_called_once_with("help", "channel", "area", "user-1")
+        self.mention.dispatch.assert_called_once_with(
+            "help",
+            "channel",
+            "area",
+            "user-1",
+            message_id="msg-1",
+        )
         self.recall_scheduler.schedule_user_message_recall.assert_called_once_with(
             "msg-1",
             "channel",
@@ -201,7 +207,13 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
 
         await router.route(ctx)
 
-        self.slash.dispatch.assert_called_once_with("/help", "channel", "area", "user-1")
+        self.slash.dispatch.assert_called_once_with(
+            "/help",
+            "channel",
+            "area",
+            "user-1",
+            message_id="msg-1",
+        )
         self.recall_scheduler.schedule_user_message_recall.assert_called_once_with(
             "msg-1",
             "channel",

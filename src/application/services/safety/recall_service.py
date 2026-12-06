@@ -37,24 +37,81 @@ class RecallService:
         self._runtime = runtime
         self._sender = sender_of(runtime)
 
-    async def recall_message(self, message_id: str | None, channel: str, area: str) -> None:
+    async def _collect_channel_messages(
+        self,
+        channel: str,
+        area: str,
+        count: int,
+        *,
+        exclude_message_id: str = "",
+    ) -> list[dict] | None:
+        """收集当前频道可撤回消息（优先本地记录，不足时回查频道历史）。"""
+        excluded = str(exclude_message_id or "")
+        channel_messages = [
+            message for message in self._runtime.recent_messages
+            if message.get("channel") == channel
+            and message.get("area") == area
+            and (not excluded or str(message.get("messageId") or "") != excluded)
+        ]
+
+        if len(channel_messages) < count:
+            fetch_count = count + (1 if excluded else 0)
+            try:
+                remote_messages = await self._sender.bot.messages.get_channel_messages(area, channel, fetch_count)
+            except Exception as exc:
+                await self._sender.send_message(f"{Msg.ERR} 查询历史消息失败: {exc}", channel=channel, area=area)
+                return None
+            known_ids = {str(message["messageId"]) for message in channel_messages}
+            for remote in remote_messages:
+                remote_id = str(remote.message_id)
+                if remote_id in known_ids or (excluded and remote_id == excluded):
+                    continue
+                known_ids.add(remote_id)
+                channel_messages.append({
+                    "messageId": remote.message_id,
+                    "channel": remote.channel,
+                    "area": remote.area,
+                    "content": remote.content[:50],
+                    "timestamp": remote.timestamp,
+                })
+            channel_messages.sort(key=lambda message: message.get("timestamp") or "0")
+
+        return channel_messages
+
+    async def recall_message(
+        self,
+        message_id: str | None,
+        channel: str,
+        area: str,
+        *,
+        exclude_message_id: str = "",
+    ) -> None:
         """撤回指定消息。"""
         content_preview = ""
         recent = None
 
         if not message_id or message_id.lower() in ("last", "最后", "最后一条", "上一条"):
-            if not self._runtime.recent_messages:
-                await self._sender.send_message(
-                    f"{Msg.ERR} 没有可撤回的消息记录",
-                    channel=channel,
-                    area=area,
-                )
-                return
-
+            excluded = str(exclude_message_id or "")
             for message in reversed(self._runtime.recent_messages):
-                if message.get("channel") == channel and message.get("area") == area:
+                if (
+                    message.get("channel") == channel
+                    and message.get("area") == area
+                    and (not excluded or str(message.get("messageId") or "") != excluded)
+                ):
                     recent = message
                     break
+
+            if not recent:
+                candidates = await self._collect_channel_messages(
+                    channel,
+                    area,
+                    1,
+                    exclude_message_id=exclude_message_id,
+                )
+                if candidates is None:
+                    return
+                if candidates:
+                    recent = candidates[-1]
 
             if not recent:
                 await self._sender.send_message(
@@ -76,7 +133,11 @@ class RecallService:
             return
 
         try:
-            timestamp = await self._runtime.services.safety.message_lookup.resolve_timestamp(message_id, channel, area)
+            timestamp = (
+                recent.get("timestamp")
+                if recent and recent.get("timestamp")
+                else await self._runtime.services.safety.message_lookup.resolve_timestamp(message_id, channel, area)
+            )
             result = await self._sender.bot.messages.recall_message(message_id, channel=channel, timestamp=timestamp, area=area)
             if not result.ok:
                 raise RuntimeError(result.message or "撤回被拒绝")
@@ -100,7 +161,14 @@ class RecallService:
             area=area,
         )
 
-    async def recall_multiple(self, count: int, channel: str, area: str) -> None:
+    async def recall_multiple(
+        self,
+        count: int,
+        channel: str,
+        area: str,
+        *,
+        exclude_message_id: str = "",
+    ) -> None:
         """批量撤回多条消息。"""
         if count <= 0:
             await self._sender.send_message(f"{Msg.ERR} 撤回数量必须大于 0", channel=channel, area=area)
@@ -110,29 +178,14 @@ class RecallService:
             await self._sender.send_message(f"{Msg.ERR} 最多只能一次撤回 100 条消息", channel=channel, area=area)
             return
 
-        channel_messages = [
-            message for message in self._runtime.recent_messages
-            if message.get("channel") == channel and message.get("area") == area
-        ]
-
-        if len(channel_messages) < count:
-            try:
-                remote_messages = await self._sender.bot.messages.get_channel_messages(area, channel, count)
-            except Exception as exc:
-                await self._sender.send_message(f"{Msg.ERR} 查询历史消息失败: {exc}", channel=channel, area=area)
-                return
-            known_ids = {message["messageId"] for message in channel_messages}
-            for remote in remote_messages:
-                if remote.message_id in known_ids:
-                    continue
-                channel_messages.append({
-                    "messageId": remote.message_id,
-                    "channel": remote.channel,
-                    "area": remote.area,
-                    "content": remote.content[:50],
-                    "timestamp": remote.timestamp,
-                })
-            channel_messages.sort(key=lambda message: message.get("timestamp") or "0")
+        channel_messages = await self._collect_channel_messages(
+            channel,
+            area,
+            count,
+            exclude_message_id=exclude_message_id,
+        )
+        if channel_messages is None:
+            return
 
         if not channel_messages:
             await self._sender.send_message(f"{Msg.ERR} 在当前频道没有找到可撤回的消息", channel=channel, area=area)
@@ -184,20 +237,52 @@ class RecallService:
             )
             return
 
-        if arg in ("关", "关闭", "off"):
+        lowered = arg.lower()
+        if lowered in ("关", "关闭", "off"):
             AUTO_RECALL_CONFIG["enabled"] = False
+            services = getattr(self._runtime, "services", None)
+            safety = getattr(services, "safety", None)
+            scheduler = getattr(safety, "recall_scheduler", None)
+            canceller = getattr(scheduler, "cancel_all", None)
+            if callable(canceller):
+                result = canceller()
+                if asyncio.iscoroutine(result):
+                    await result
             await self._sender.send_message(f"{Msg.OK} 自动撤回已关闭", channel=channel, area=area)
             return
 
-        for prefix in ("开", "on"):
-            if arg.startswith(prefix):
-                rest = arg[len(prefix):].strip()
-                if rest.isdigit():
-                    AUTO_RECALL_CONFIG["delay"] = int(rest)
-                AUTO_RECALL_CONFIG["enabled"] = True
-                delay = AUTO_RECALL_CONFIG["delay"]
-                await self._sender.send_message(f"{Msg.OK} 自动撤回已开启，延迟 {delay} 秒", channel=channel, area=area)
-                return
+        for prefix in ("开启", "开", "on"):
+            if not lowered.startswith(prefix):
+                continue
+            raw_rest = arg[len(prefix):]
+            if prefix == "on" and raw_rest and not raw_rest[0].isspace():
+                continue
+            rest = raw_rest.strip()
+            if rest:
+                if not rest.isdigit() or int(rest) <= 0:
+                    await self._sender.send_message(
+                        f"{Msg.ERR} 延迟秒数必须为大于 0 的整数",
+                        channel=channel,
+                        area=area,
+                    )
+                    return
+                delay = int(rest)
+                AUTO_RECALL_CONFIG["delay"] = delay
+            else:
+                try:
+                    delay = int(AUTO_RECALL_CONFIG.get("delay", 30) or 0)
+                except (TypeError, ValueError):
+                    delay = 0
+                if delay <= 0:
+                    await self._sender.send_message(
+                        f"{Msg.ERR} 当前延迟无效，请指定大于 0 的延迟秒数（例如: 自动撤回 开 30）",
+                        channel=channel,
+                        area=area,
+                    )
+                    return
+            AUTO_RECALL_CONFIG["enabled"] = True
+            await self._sender.send_message(f"{Msg.OK} 自动撤回已开启，延迟 {delay} 秒", channel=channel, area=area)
+            return
 
         if arg.isdigit():
             seconds = int(arg)

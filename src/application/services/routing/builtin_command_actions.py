@@ -148,14 +148,43 @@ class RecallCommandActions:
     def __init__(self, runtime: CommandRuntimeView):
         self._services = runtime.services
 
-    async def recall(self, arg: str | None, channel: str, area: str) -> None:
+    async def recall(
+        self,
+        arg: str | None,
+        channel: str,
+        area: str,
+        *,
+        exclude_message_id: str = "",
+    ) -> None:
         if arg and arg.isdigit():
-            await self._services.safety.recall.recall_multiple(int(arg), channel, area)
+            await self._services.safety.recall.recall_multiple(
+                int(arg),
+                channel,
+                area,
+                exclude_message_id=exclude_message_id,
+            )
             return
-        await self._services.safety.recall.recall_message(arg, channel, area)
+        await self._services.safety.recall.recall_message(
+            arg,
+            channel,
+            area,
+            exclude_message_id=exclude_message_id,
+        )
 
-    async def recall_multiple(self, count: int, channel: str, area: str) -> None:
-        await self._services.safety.recall.recall_multiple(count, channel, area)
+    async def recall_multiple(
+        self,
+        count: int,
+        channel: str,
+        area: str,
+        *,
+        exclude_message_id: str = "",
+    ) -> None:
+        await self._services.safety.recall.recall_multiple(
+            count,
+            channel,
+            area,
+            exclude_message_id=exclude_message_id,
+        )
 
     async def configure_auto_recall(self, arg: str, channel: str, area: str) -> None:
         await self._services.safety.recall.configure_auto_recall(arg, channel, area)
