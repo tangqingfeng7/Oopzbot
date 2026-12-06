@@ -400,7 +400,7 @@ async def _run_join_poll_loop(
     auto_role_id: str = "",
     auto_role_name: str = "",
     message_template_leave: str = "",
-    on_member_change: Callable[[str, str, str], Awaitable[None] | None] | None = None,
+    on_member_change: Callable[..., Awaitable[None] | None] | None = None,
     member_fetch_max: int = 5000,
     event_source: str = EVENT_SOURCE_OPERATE_LOGS,
     stop_event: asyncio.Event | None = None,
@@ -419,11 +419,28 @@ async def _run_join_poll_loop(
     base_interval = max(5 if source == EVENT_SOURCE_MEMBER_SNAPSHOT else 2, int(interval_seconds))
     current_interval = base_interval
 
-    async def notify(action: str, area_id: str, uid: str) -> None:
+    accepts_channel_arg = False
+    if on_member_change is not None:
+        try:
+            params = list(inspect.signature(on_member_change).parameters.values())
+            positional_count = sum(
+                1
+                for p in params
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            )
+            accepts_channel_arg = positional_count >= 4 or any(p.name == "channel" for p in params)
+        except (TypeError, ValueError):
+            accepts_channel_arg = False
+
+    async def notify(action: str, area_id: str, uid: str, channel: str = "") -> None:
         if on_member_change is None:
             return
         try:
-            result = on_member_change(action, area_id, uid)
+            result = (
+                on_member_change(action, area_id, uid, channel)
+                if accepts_channel_arg
+                else on_member_change(action, area_id, uid)
+            )
             if inspect.isawaitable(result):
                 await result
         except Exception as exc:
@@ -436,14 +453,20 @@ async def _run_join_poll_loop(
             )
 
     async def handle_join(area_id: str, channel: str, uid: str, area_cfg) -> None:
+        area_role_id = (area_cfg.auto_assign_role_id or "").strip()
+        area_role_name = (area_cfg.auto_assign_role_name or "").strip()
+        if area_role_id or area_role_name:
+            effective_role_id, effective_role_name = area_role_id, area_role_name
+        else:
+            effective_role_id, effective_role_name = auto_role_id, auto_role_name
         await _try_assign_role(
             sender,
             uid,
             area_id,
-            area_cfg.auto_assign_role_id or auto_role_id,
-            area_cfg.auto_assign_role_name or auto_role_name,
+            effective_role_id,
+            effective_role_name,
         )
-        await notify("join", area_id, uid)
+        await notify("join", area_id, uid, channel)
         if not channel:
             logger.warning("域成员欢迎跳过: 域 %s 未获取到文字频道 uid=%s", area_id[:8], uid[:8])
             return
@@ -475,7 +498,7 @@ async def _run_join_poll_loop(
                 logger.info("域成员退出通知已发送 area=%s channel=%s uid=%s", area_id, channel, uid)
         except Exception as exc:
             logger.warning("域成员退出通知发送失败 area=%s uid=%s: %s", area_id[:8], uid[:8], exc)
-        await notify("leave", area_id, uid)
+        await notify("leave", area_id, uid, channel)
 
     async def handle_operate_log(area_id: str, channel: str, area_cfg) -> int:
         changes, rate_limited, error = await fetch_operate_log_changes(sender, area_id)
@@ -713,10 +736,15 @@ async def _publish_onebot_v11_payload(adapter, payload: dict) -> None:
 
 def make_onebot_member_change_callback(
     sender: SenderGateway,
-) -> Callable[[str, str, str], Awaitable[None]]:
+) -> Callable[..., Awaitable[None]]:
     """构造轮询成员变更 → OneBot v11 群成员增减事件转发回调。"""
 
-    async def on_member_change(action: str, area_id: str, uid: str) -> None:
+    async def on_member_change(
+        action: str,
+        area_id: str,
+        uid: str,
+        channel: str = "",
+    ) -> None:
         normalized_action = str(action or "").strip().lower()
         normalized_area = str(area_id or "").strip()
         normalized_uid = str(uid or "").strip()
@@ -733,13 +761,15 @@ def make_onebot_member_change_callback(
             make_user_source,
         )
 
-        try:
-            channel = await _resolve_area_channel(sender, normalized_area)
-        except Exception as exc:
-            logger.debug("OneBot 成员变更解析域频道失败 area=%s: %s", normalized_area[:8], exc)
-            channel = ""
+        resolved_channel = str(channel or "").strip()
+        if not resolved_channel:
+            try:
+                resolved_channel = await _resolve_area_channel(sender, normalized_area)
+            except Exception as exc:
+                logger.debug("OneBot 成员变更解析域频道失败 area=%s: %s", normalized_area[:8], exc)
+                resolved_channel = ""
 
-        group_source = make_group_source(area=normalized_area, channel=channel or normalized_area)
+        group_source = make_group_source(area=normalized_area, channel=resolved_channel or normalized_area)
         user_source = make_user_source(normalized_uid)
         notice_type = "group_increase" if normalized_action == "join" else "group_decrease"
         sub_type = "approve" if normalized_action == "join" else "leave"
@@ -886,7 +916,7 @@ def start_area_join_notifier(
     sender: SenderGateway | None = None,
     message_template_join: str = "欢迎 {name} 加入域~",
     message_template_leave: str = "{name} 已退出域",
-    on_member_change: Callable[[str, str, str], Awaitable[None] | None] | None = None,
+    on_member_change: Callable[..., Awaitable[None] | None] | None = None,
     supervisor=None,
 ) -> AreaJoinNotifier | None:
     spec = read_area_join_notify_spec(

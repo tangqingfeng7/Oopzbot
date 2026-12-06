@@ -34,6 +34,7 @@ from infrastructure.storage.onebot_migration import migrate_onebot_v11_database
 logger = get_logger("OopzSession")
 
 _VOICE_CHAT_POLL_SECONDS = 3
+_VOICE_CHAT_RETRY_SECONDS = 15.0
 _SESSION_READY_TIMEOUT = 30.0
 
 
@@ -295,6 +296,9 @@ class OopzSession:
         # 已发现的全部语音频道；发送网关据此决定语音频道消息走 v2。
         self._voice_chat_history: dict[str, _VoiceChatHistory] = {}
         self._voice_chat_active: set[str] = set()
+        self._voice_chat_areas_pending: set[str] = set()
+        self._voice_chat_areas_need_reload = False
+        self._voice_chat_retry_at = 0.0
         self._voice_chat_since: tuple[int, str] = (time.time_ns() // 1000, "")
         self._accepting_ingress = True
         self._task_supervisor: TaskSupervisor | None = None
@@ -355,12 +359,36 @@ class OopzSession:
         self._voice_chat_active.discard(event.channel)
         self._voice_chat_history.pop(event.channel, None)
 
-    async def _load_voice_channels(self) -> None:
-        """启动时取一次各语音频道成员，之后靠进出事件维护有人的频道。"""
-        for area in await self.bot.areas.get_joined_areas():
-            members = await self.bot.channels.get_voice_channel_members(area.area_id)
+    async def _load_voice_channels(self, area_ids: list[str] | None = None) -> None:
+        """启动时取一次各语音频道成员，按域容错并在后续轮询中重试失败域。"""
+        if area_ids is None:
+            try:
+                joined = await self.bot.areas.get_joined_areas()
+            except OopzError as exc:
+                self._voice_chat_areas_need_reload = True
+                self._voice_chat_retry_at = time.monotonic() + _VOICE_CHAT_RETRY_SECONDS
+                logger.warning("读取已加入域列表失败，将稍后重试语音频道登记: %s", exc)
+                return
+            self._voice_chat_areas_need_reload = False
+            target_areas = [area.area_id for area in joined if getattr(area, "area_id", None)]
+        else:
+            target_areas = list(area_ids)
+
+        failed: set[str] = set()
+        for area_id in target_areas:
+            try:
+                members = await self.bot.channels.get_voice_channel_members(area_id)
+            except OopzError as exc:
+                failed.add(area_id)
+                logger.warning("读取域 %s 语音频道成员失败，将稍后重试: %s", area_id[:8], exc)
+                continue
+            self._voice_chat_areas_pending.discard(area_id)
             for channel, people in members.channel_members.items():
-                self._track_voice_channel(area.area_id, channel, [person.uid for person in people])
+                self._track_voice_channel(area_id, channel, [person.uid for person in people])
+
+        if failed:
+            self._voice_chat_areas_pending.update(failed)
+            self._voice_chat_retry_at = time.monotonic() + _VOICE_CHAT_RETRY_SECONDS
 
     async def _poll_voice_chat(self, channel: str, history: _VoiceChatHistory) -> None:
         messages = await self.bot.messages.get_channel_messages(history.area, channel)
@@ -373,12 +401,16 @@ class OopzSession:
             history.advance(_message_position(messages[-1]))
 
     async def _run_voice_chat_history(self) -> None:
-        try:
-            await self._load_voice_channels()
-        except OopzError as exc:
-            logger.warning("读取语音频道成员失败，仅按进出事件读取: %s", exc)
+        await self._load_voice_channels()
         logger.info("已开始读取语音频道文字消息: %d 个语音频道", len(self._voice_chat_history))
         while True:
+            if (
+                self._voice_chat_areas_need_reload or self._voice_chat_areas_pending
+            ) and time.monotonic() >= self._voice_chat_retry_at:
+                if self._voice_chat_areas_need_reload:
+                    await self._load_voice_channels()
+                else:
+                    await self._load_voice_channels(list(self._voice_chat_areas_pending))
             for channel in list(self._voice_chat_active):
                 history = self._voice_chat_history.get(channel)
                 if history is None:
