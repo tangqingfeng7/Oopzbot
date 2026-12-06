@@ -24,12 +24,12 @@ import {
 } from "../lib/types";
 
 const MUTE_DURATIONS = [
-  { label: "5", unit: "分钟", sec: 300 },
-  { label: "10", unit: "分钟", sec: 600 },
-  { label: "30", unit: "分钟", sec: 1800 },
-  { label: "1", unit: "小时", sec: 3600 },
-  { label: "12", unit: "小时", sec: 43200 },
-  { label: "24", unit: "小时", sec: 86400 },
+  { label: "60", unit: "秒", minutes: 1 },
+  { label: "5", unit: "分钟", minutes: 5 },
+  { label: "1", unit: "小时", minutes: 60 },
+  { label: "1", unit: "天", minutes: 1440 },
+  { label: "3", unit: "天", minutes: 4320 },
+  { label: "7", unit: "天", minutes: 10080 },
 ];
 
 interface MembersSnapshot {
@@ -88,7 +88,7 @@ export function MembersPage() {
   const [detailLoading, setDetailLoading] = useState(false);
 
   // Duration & cross-area picker sheets
-  const [durPicker, setDurPicker] = useState<{ mode: "text" | "mic"; resolve: (sec: number) => void } | null>(null);
+  const [durPicker, setDurPicker] = useState<{ mode: "text" | "mic"; resolve: (minutes: number) => void } | null>(null);
   const [areaPicker, setAreaPicker] = useState<{ list: MemberAreaRef[]; resolve: (id: string) => void } | null>(null);
 
   // Broadcast composer
@@ -262,11 +262,11 @@ export function MembersPage() {
     const area = await resolveMemberArea(uid);
     if (!area) return;
     try {
-      await apiReq(`/admin/api/members/${encodeURIComponent(uid)}/${action}`, {
+      const res = await apiReq<ApiMessageResponse>(`/admin/api/members/${encodeURIComponent(uid)}/${action}`, {
         method: "POST",
         body: JSON.stringify({ area, ...(extra || {}) }),
       });
-      toast(`已${label}`, "success");
+      toast(res.message || `已${label}`, "success");
       _cachedMembers.clear();
       if (closeAfter) setDetailUid(null);
       else if (detailUid === uid) openDetail(uid, area);
@@ -277,13 +277,13 @@ export function MembersPage() {
   };
 
   const doMute = async (uid: string) => {
-    const sec = await pickDuration("text");
-    if (sec) await moderate(uid, "mute", "禁言", { duration: sec });
+    const minutes = await pickDuration("text");
+    if (minutes) await moderate(uid, "mute", "禁言", { duration: minutes });
   };
 
   const doMuteMic = async (uid: string) => {
-    const sec = await pickDuration("mic");
-    if (sec) await moderate(uid, "mute-mic", "禁麦", { duration: sec });
+    const minutes = await pickDuration("mic");
+    if (minutes) await moderate(uid, "mute-mic", "禁麦", { duration: minutes });
   };
 
   const doKick = async (uid: string) => {
@@ -735,7 +735,7 @@ export function MembersPage() {
         <div className="ed-grid ed-grid--3">
           {MUTE_DURATIONS.map((d) => (
             <button
-              key={d.sec}
+              key={d.minutes}
               type="button"
               style={{
                 padding: "20px 12px",
@@ -748,7 +748,7 @@ export function MembersPage() {
               onClick={() => {
                 const fn = durPicker?.resolve;
                 setDurPicker(null);
-                fn?.(d.sec);
+                fn?.(d.minutes);
               }}
             >
               <div style={{ fontSize: 28, fontWeight: 300 }}>{d.label}</div>

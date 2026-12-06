@@ -1,3 +1,5 @@
+from oopz_sdk.models.moderation import TextMuteInterval, VoiceMuteInterval
+
 from application.services.runtime import CommandRuntimeView, sender_of
 from infrastructure.config.constants import Msg
 from infrastructure.oopz.name_resolver import NameResolver, get_resolver
@@ -13,15 +15,23 @@ class ModerationService:
     async def mute_user(self, uid: str, duration: int, channel: str, area: str) -> None:
         """执行禁言。"""
         name = NameResolver().user(uid) or uid[:8]
+        minutes = int(duration)
+        if minutes <= 0:
+            await self._sender.send_message(f"{Msg.ERR} 禁言时长必须大于 0 分钟", channel=channel, area=area)
+            return
+        picked = TextMuteInterval.pick(minutes)
         try:
-            result = await self._sender.bot.moderation.mute_user(area, uid, duration=duration)
+            result = await self._sender.bot.moderation.mute_user(area, uid, duration=picked.minutes)
             if not result.ok:
                 raise RuntimeError(result.message or "操作被拒绝")
             invalidate_members_cache(self._sender.bot, area)
         except Exception as exc:
             await self._sender.send_message(f"{Msg.ERR} 禁言 {name} 失败: {exc}", channel=channel, area=area)
             return
-        await self._sender.send_message(f"{Msg.OK} {(result.message or f'已禁言 {name}')}", channel=channel, area=area)
+        base_msg = result.message or f"已禁言 {name}"
+        if picked.label not in base_msg:
+            base_msg = f"{base_msg}（{picked.label}）"
+        await self._sender.send_message(f"{Msg.OK} {base_msg}", channel=channel, area=area)
 
     async def unmute_user(self, uid: str, channel: str, area: str) -> None:
         """执行解除禁言。"""
@@ -40,18 +50,26 @@ class ModerationService:
             area=area,
         )
 
-    async def mute_mic(self, uid: str, channel: str, area: str, duration: int = 10) -> None:
+    async def mute_mic(self, uid: str, channel: str, area: str, duration: int = 5) -> None:
         """执行禁麦。"""
         name = NameResolver().user(uid) or uid[:8]
+        minutes = int(duration)
+        if minutes <= 0:
+            await self._sender.send_message(f"{Msg.ERR} 禁麦时长必须大于 0 分钟", channel=channel, area=area)
+            return
+        picked = VoiceMuteInterval.pick(minutes)
         try:
-            result = await self._sender.bot.moderation.mute_mic(area, uid, duration=duration)
+            result = await self._sender.bot.moderation.mute_mic(area, uid, duration=picked.minutes)
             if not result.ok:
                 raise RuntimeError(result.message or "操作被拒绝")
             invalidate_members_cache(self._sender.bot, area)
         except Exception as exc:
             await self._sender.send_message(f"{Msg.ERR} 禁麦 {name} 失败: {exc}", channel=channel, area=area)
             return
-        await self._sender.send_message(f"{Msg.OK} {(result.message or f'已禁麦 {name}')}", channel=channel, area=area)
+        base_msg = result.message or f"已禁麦 {name}"
+        if picked.label not in base_msg:
+            base_msg = f"{base_msg}（{picked.label}）"
+        await self._sender.send_message(f"{Msg.OK} {base_msg}", channel=channel, area=area)
 
     async def unmute_mic(self, uid: str, channel: str, area: str) -> None:
         """执行解除禁麦。"""

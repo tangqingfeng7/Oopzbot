@@ -101,19 +101,19 @@ class TargetResolutionService:
         return await self._resolve_from_area_members(token, area)
 
     async def parse_mute_args(self, text: str, area: str | None = None) -> tuple[str | None, int]:
-        """解析禁言/禁麦参数，返回 `(uid, duration)`。"""
+        """解析禁言/禁麦参数，返回 `(uid, duration)`（单位：分钟）。"""
         text = text.strip()
         match = re.match(MENTION_PATTERN + r"\s*(\d+)?", text)
         if match:
-            # mention 形式如果没写时长，默认按 10 分钟处理。
-            duration = int(match.group(2)) if match.group(2) else 10
+            # mention 形式如果没写时长，默认按受支持的 5 分钟档位处理。
+            duration = int(match.group(2)) if match.group(2) else 5
             return match.group(1), duration
 
         parts = text.rsplit(None, 1)
         if len(parts) == 2 and parts[1].isdigit():
             name_part, duration = parts[0], int(parts[1])
         else:
-            name_part, duration = text, 10
+            name_part, duration = text, 5
 
         uid = await self.resolve_target(name_part, area=area)
         return uid, duration

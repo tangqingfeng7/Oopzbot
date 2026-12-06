@@ -995,8 +995,8 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             role_count=[],
         )
 
-        async def _fake_get_members(area: str, **_kwargs):
-            return area_a_page if area == "a1" else area_b_page
+        async def _fake_get_all_members(area: str, **_kwargs):
+            return area_a_page.members if area == "a1" else area_b_page.members
 
         fake_persons = [
             SimpleNamespace(uid="u_off_hi", name="OfflineHigh", avatar="", pid="1"),
@@ -1011,8 +1011,7 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
                         SimpleNamespace(area_id="a1", name="域A", code="", avatar=""),
                         SimpleNamespace(area_id="a2", name="域B", code="", avatar=""),
                     ]),
-                    get_area_members=AsyncMock(side_effect=_fake_get_members),
-                    get_all_area_members=AsyncMock(return_value=area_a_page.members),
+                    get_all_area_members=AsyncMock(side_effect=_fake_get_all_members),
                     get_area_info=AsyncMock(return_value=SimpleNamespace(home_page_channel_id="", role_list=[])),
                 ),
                 person=SimpleNamespace(get_person_infos_batch=AsyncMock(return_value=fake_persons)),

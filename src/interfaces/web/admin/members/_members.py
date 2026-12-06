@@ -3,7 +3,7 @@ import time
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from oopz_sdk.models import AreaMembersPage, UserInfo
+from oopz_sdk.models import AreaMemberInfo, UserInfo
 
 from infrastructure.runtime.cache import blocks_response_cache as _blocks_resp_cache
 from interfaces.web.admin.shared import (
@@ -299,12 +299,11 @@ async def _members_across_all_areas(*, offset: int, limit: int, keyword: str, re
             if not names:
                 return {"empty_areas": True}
 
-            async def one(area_id: str) -> tuple[str, AreaMembersPage | None]:
+            async def one(area_id: str) -> tuple[str, list[AreaMemberInfo] | None]:
                 try:
-                    return area_id, await sender.bot.areas.get_area_members(
-                        area=area_id,
-                        offset_start=0,
-                        offset_end=_CROSS_AREA_FETCH_LIMIT - 1,
+                    return area_id, await sender.bot.areas.get_all_area_members(
+                        area_id,
+                        page_size=_CROSS_AREA_FETCH_LIMIT,
                         force=refresh,
                     )
                 except Exception as exc:
@@ -318,11 +317,11 @@ async def _members_across_all_areas(*, offset: int, limit: int, keyword: str, re
             failed = [names.get(area_id, area_id) for area_id, result in results if result is None]
             fetched = [(area_id, result) for area_id, result in results if result is not None]
             person_map = await _person_map(
-                sender, list(dict.fromkeys(m.uid for _, result in fetched for m in result.members if m.uid)),
+                sender, list(dict.fromkeys(m.uid for _, area_members in fetched for m in area_members if m.uid)),
             )
             resolver = get_resolver()
-            for area_id, result in fetched:
-                for m in result.members:
+            for area_id, area_members in fetched:
+                for m in area_members:
                     uid = m.uid
                     if not uid:
                         continue
@@ -542,11 +541,22 @@ async def _moderate(
     body = await read_json_body(request)
     area = await _extract_area(body)
     kwargs = {}
+    picked = None
     if default_duration is not None:
+        raw_duration = body.get("duration", default_duration)
+        if isinstance(raw_duration, bool):
+            return JSONResponse({"ok": False, "error": "duration 必须为正整数（分钟）"}, status_code=400)
         try:
-            kwargs["duration"] = int(body.get("duration", default_duration))
+            duration = int(raw_duration)
         except (TypeError, ValueError):
-            return JSONResponse({"ok": False, "error": "duration 必须为整数"}, status_code=400)
+            return JSONResponse({"ok": False, "error": "duration 必须为正整数（分钟）"}, status_code=400)
+        if duration <= 0:
+            return JSONResponse({"ok": False, "error": "duration 必须大于 0（分钟）"}, status_code=400)
+        from oopz_sdk.models.moderation import TextMuteInterval, VoiceMuteInterval
+
+        interval_cls = VoiceMuteInterval if operation == "mute_mic" else TextMuteInterval
+        picked = interval_cls.pick(duration)
+        kwargs["duration"] = picked.minutes
     try:
         result = await getattr(sender.bot.moderation, operation)(area, uid, **kwargs)
     except Exception as exc:
@@ -554,7 +564,15 @@ async def _moderate(
     if not result.ok:
         return JSONResponse({"ok": False, "error": result.message or "操作被拒绝"})
     _invalidate_members_cache(area)
-    return JSONResponse({"ok": True, "message": result.message or done})
+    payload: dict = {"ok": True, "message": result.message or done}
+    if picked is not None:
+        if not result.message:
+            payload["message"] = f"{done}（{picked.label}）"
+        elif picked.label not in result.message:
+            payload["message"] = f"{result.message}（{picked.label}）"
+        payload["duration_minutes"] = picked.minutes
+        payload["duration_label"] = picked.label
+    return JSONResponse(payload)
 
 
 @router.post("/admin/api/members/{uid}/mute")
@@ -572,7 +590,7 @@ async def admin_member_unmute(uid: str, request: Request):
 @router.post("/admin/api/members/{uid}/mute-mic")
 @require_sender
 async def admin_member_mute_mic(uid: str, request: Request):
-    return await _moderate(uid, request, "mute_mic", "已禁麦", default_duration=10)
+    return await _moderate(uid, request, "mute_mic", "已禁麦", default_duration=5)
 
 
 @router.post("/admin/api/members/{uid}/unmute-mic")
