@@ -129,9 +129,15 @@ export async function apiUpload<T = Record<string, unknown>>(url: string, formDa
     cache: "no-store",
     body: formData,
   });
+  if (response.status === 401 && url !== "/admin/api/login") {
+    notifyAdminUnauthorized();
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${response.status}`);
+    const detail = Array.isArray(data.errors) && data.errors.length > 0
+      ? data.errors.join(" | ")
+      : "";
+    throw new Error(data.error || data.message || detail || `HTTP ${response.status}`);
   }
   return data as T;
 }
