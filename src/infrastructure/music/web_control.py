@@ -147,22 +147,38 @@ class WebControlExecutor:
             self.h.voice.cancel_preloads()
         await self._stop_voice_audio("执行 stop 时")
         cleaned = await self.h.playback.clear_current_playback(area, queue)
-        await self.h._leave_current_voice_channel()
+        left_voice = True
+        try:
+            await self.h._leave_current_voice_channel()
+        except Exception as exc:
+            left_voice = False
+            logger.warning("停止播放后退出语音频道失败 area=%s: %s", area, exc)
         self.h.playback.notify_playing_state_stopped()
+        queue_cleared = True
         try:
             await queue.clear_queue()
         except Exception as exc:
+            queue_cleared = False
             logger.warning("停止播放后清空待播队列失败 area=%s: %s", area, exc)
+
+        if not left_voice or not queue_cleared:
+            failures: list[str] = []
+            if not left_voice:
+                failures.append("退出语音频道失败")
+            if not queue_cleared:
+                failures.append("队列清空失败")
             return {
                 "ok": False,
                 "stopped": True,
-                "queue_cleared": False,
+                "left_voice": left_voice,
+                "queue_cleared": queue_cleared,
                 "cleaned": cleaned,
-                "error": "播放已停止，队列清空失败",
+                "error": f"播放已停止，{'且'.join(failures)}",
             }
         return {
             "ok": True,
             "stopped": True,
+            "left_voice": True,
             "queue_cleared": True,
             "cleaned": cleaned,
             "message": "已停止播放并清空队列",

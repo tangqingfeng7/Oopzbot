@@ -2,7 +2,8 @@ import asyncio
 import os
 import sys
 import time
-from typing import cast
+from typing import Any, cast
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -30,6 +31,7 @@ from interfaces.web.admin.shared import (
     _require_music_area,
     _set_liked_ids_cache,
     _tail_file,
+    _top_song_leader_plays,
     _top_songs_from_play_history,
     cfg,
     clear_token,
@@ -101,6 +103,11 @@ async def admin_statistics(
 ):
     top_items, top_total = await _top_songs_from_play_history(page=top_page, page_size=top_page_size)
     top_pages = max(1, (top_total + top_page_size - 1) // top_page_size) if top_total else 1
+    top_leader_plays = (
+        int(top_items[0]["play_count"] or 0)
+        if top_page == 1 and top_items
+        else (await _top_song_leader_plays() if top_total else 0)
+    )
     return JSONResponse({
         "ok": True,
         "today": (await Statistics.get_today()) or {},
@@ -111,6 +118,7 @@ async def admin_statistics(
         "top_page": top_page,
         "top_pages": top_pages,
         "top_page_size": top_page_size,
+        "top_leader_plays": top_leader_plays,
         "recent_songs": await SongCache.get_recent_songs(limit=10),
     })
 
@@ -230,22 +238,36 @@ async def admin_queue_action(request: Request):
     return JSONResponse(result)
 
 
-@router.get("/admin/api/player/link")
-async def admin_player_link(runtime: WebRuntimeDep):
-    token = await get_token(redis_client=await _get_redis())
-    path = f"/w/{token}" if token else ""
+async def _build_admin_player_link_payload(token: str, runtime: WebRuntimeDep) -> dict[str, Any]:
+    area_ctx = await _music_area_context()
+    area = str(area_ctx.get("area") or "").strip()
+    query = f"?{urlencode({'area': area})}" if area else ""
+    path = f"/w/{token}{query}" if token else ""
     base_url = cfg.display_web_base_url(
         host=runtime.active_web_host,
         port=runtime.active_web_port,
     )
     full_url = f"{base_url}{path}" if token else ""
-    return JSONResponse({
+    warning = (
+        ""
+        if area
+        else "当前尚未解析到音乐域，请先在配置中设置默认域或在频道内点歌，否则打开链接后无法点歌"
+    )
+    return {
         "ok": True,
         "has_token": bool(token),
+        "area": area,
         "path": path,
         "url": full_url,
         "base_url": base_url,
-    })
+        "warning": warning,
+    }
+
+
+@router.get("/admin/api/player/link")
+async def admin_player_link(runtime: WebRuntimeDep):
+    token = await get_token(redis_client=await _get_redis())
+    return JSONResponse(await _build_admin_player_link_payload(token, runtime))
 
 
 @router.post("/admin/api/player/link/rotate")
@@ -253,11 +275,7 @@ async def admin_player_link_rotate(runtime: WebRuntimeDep):
     r = await _get_redis()
     await clear_token(redis_client=r)
     token = await ensure_token(redis_client=r, ttl_seconds=cfg.token_ttl_seconds())
-    base_url = cfg.display_web_base_url(
-        host=runtime.active_web_host,
-        port=runtime.active_web_port,
-    )
-    return JSONResponse({"ok": True, "url": f"{base_url}/w/{token}"})
+    return JSONResponse(await _build_admin_player_link_payload(token, runtime))
 
 
 @router.get("/admin/api/search")

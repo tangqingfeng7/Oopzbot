@@ -57,6 +57,9 @@ export function PlayerApp() {
   const lastErrTsRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
   const lyricAbortRef = useRef<AbortController | null>(null);
+  const statusEpochRef = useRef(0);
+  const queueEpochRef = useRef(0);
+  const sseOpenRef = useRef(false);
 
   const toast = useCallback((text: string) => {
     setToastMsg({ id: Date.now(), text });
@@ -64,17 +67,26 @@ export function PlayerApp() {
     toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2400);
   }, []);
 
-  const syncQueue = useCallback(async () => {
+  const applyQueue = useCallback((list: QueueSong[]) => {
+    queueEpochRef.current += 1;
+    setWaitQueue(list);
+  }, []);
+
+  const syncQueue = useCallback(async (): Promise<boolean> => {
+    const epoch = queueEpochRef.current;
     try {
       const list = await fetchPlayerQueue();
-      setWaitQueue(list);
+      if (queueEpochRef.current !== epoch) return true;
+      applyQueue(list);
+      return true;
     } catch {
-      // ignore transient network errors
+      return queueEpochRef.current !== epoch;
     }
-  }, []);
+  }, [applyQueue]);
 
   const applyStatus = useCallback(
     (d: PlayerStatus, { fetchQueueOnTrackChange = true, retryFailedLyric = false } = {}) => {
+      statusEpochRef.current += 1;
       setConnected(true);
       setStatus(d);
 
@@ -141,16 +153,23 @@ export function PlayerApp() {
   );
 
   const syncStatus = useCallback(
-    async ({ retryFailedLyric = false } = {}) => {
+    async ({ retryFailedLyric = false } = {}): Promise<boolean> => {
+      const epoch = statusEpochRef.current;
       try {
         const d = await fetchPlayerStatus();
+        if (statusEpochRef.current !== epoch) return true;
         applyStatus(d, { fetchQueueOnTrackChange: true, retryFailedLyric });
+        return true;
       } catch {
-        const now = Date.now();
-        if (now - lastErrTsRef.current > 4000) {
-          lastErrTsRef.current = now;
-          setConnected(false);
+        if (statusEpochRef.current !== epoch) return true;
+        if (!sseOpenRef.current) {
+          const now = Date.now();
+          if (now - lastErrTsRef.current > 4000) {
+            lastErrTsRef.current = now;
+            setConnected(false);
+          }
         }
+        return false;
       }
     },
     [applyStatus]
@@ -162,7 +181,7 @@ export function PlayerApp() {
     let reconnectTimer: number | null = null;
     let fallbackPollTimer: number | null = null;
     let backoffMs = 1000;
-    let sseOpen = false;
+    sseOpenRef.current = false;
 
     const clearReconnect = () => {
       if (reconnectTimer !== null) {
@@ -181,7 +200,7 @@ export function PlayerApp() {
     const startFallbackPolling = () => {
       if (fallbackPollTimer !== null || closed) return;
       fallbackPollTimer = window.setInterval(() => {
-        if (!document.hidden && !sseOpen) {
+        if (!document.hidden && !sseOpenRef.current) {
           syncStatus();
           syncQueue();
         }
@@ -206,7 +225,7 @@ export function PlayerApp() {
       source = es;
 
       es.addEventListener("open", () => {
-        sseOpen = true;
+        sseOpenRef.current = true;
         backoffMs = 1000;
         stopFallbackPolling();
         setConnected(true);
@@ -218,14 +237,14 @@ export function PlayerApp() {
             status?: PlayerStatus;
             queue?: QueueSong[];
           };
-          sseOpen = true;
+          sseOpenRef.current = true;
           backoffMs = 1000;
           stopFallbackPolling();
           if (payload.status) {
             applyStatus(payload.status, { fetchQueueOnTrackChange: false });
           }
           if (Array.isArray(payload.queue)) {
-            setWaitQueue(payload.queue);
+            applyQueue(payload.queue);
           }
         } catch {
           // ignore malformed event payload
@@ -233,7 +252,7 @@ export function PlayerApp() {
       });
 
       es.addEventListener("unauthorized", () => {
-        sseOpen = false;
+        sseOpenRef.current = false;
         setConnected(false);
         es.close();
         source = null;
@@ -241,7 +260,7 @@ export function PlayerApp() {
       });
 
       es.onerror = () => {
-        sseOpen = false;
+        sseOpenRef.current = false;
         es.close();
         if (source === es) source = null;
         if (closed) return;
@@ -262,7 +281,7 @@ export function PlayerApp() {
 
     const onVis = () => {
       if (document.hidden) return;
-      if (!sseOpen) {
+      if (!sseOpenRef.current) {
         backoffMs = 1000;
         connectStream();
       }
@@ -272,13 +291,14 @@ export function PlayerApp() {
     document.addEventListener("visibilitychange", onVis);
     return () => {
       closed = true;
+      sseOpenRef.current = false;
       clearReconnect();
       stopFallbackPolling();
       if (source) source.close();
       document.removeEventListener("visibilitychange", onVis);
       lyricAbortRef.current?.abort();
     };
-  }, [applyStatus, syncStatus, syncQueue]);
+  }, [applyQueue, applyStatus, syncStatus, syncQueue]);
 
   useEffect(() => {
     if (!status?.playing || status.paused || status.loading || !status.duration) return;
@@ -588,10 +608,16 @@ export function PlayerApp() {
             <button
               type="button"
               className="pl-pill-btn pl-pill-btn--icon"
-              onClick={() => {
-                syncStatus({ retryFailedLyric: true });
-                syncQueue();
-                toast("已同步");
+              onClick={async () => {
+                const [statusOk, queueOk] = await Promise.all([
+                  syncStatus({ retryFailedLyric: true }),
+                  syncQueue(),
+                ]);
+                if (statusOk && queueOk) {
+                  toast("已同步");
+                } else {
+                  toast("同步失败，请稍后重试");
+                }
               }}
               title="刷新状态"
             >

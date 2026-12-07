@@ -162,9 +162,12 @@ class NeteaseCloud:
         path: str,
         params: dict | None = None,
         include_cookie_param: bool = False,
+        raise_on_error: bool = False,
     ) -> dict | None:
         """发起网易云 API 请求；需要登录态的接口用 POST body 携带 cookie。"""
         if not self.base_url:
+            if raise_on_error:
+                raise RuntimeError("网易云 API 地址未配置")
             return None
         try:
             request_params = dict(params or {})
@@ -191,6 +194,8 @@ class NeteaseCloud:
             )
         except Exception as e:
             logger.error(f"网易云 API 请求失败: {e}")
+            if raise_on_error:
+                raise
             return None
 
     async def _get(self, path: str, params: dict | None = None) -> dict | None:
@@ -233,15 +238,30 @@ class NeteaseCloud:
             self._search_cache.put(cache_key, dict(result))
         return result
 
-    async def search_many(self, keyword: str, limit: int = 10, offset: int = 0) -> list[dict]:
+    async def search_many(
+        self,
+        keyword: str,
+        limit: int = 10,
+        offset: int = 0,
+        *,
+        raise_on_error: bool = False,
+    ) -> list[dict]:
         """搜索歌曲，返回多条结果列表"""
-        data = await self._get("/cloudsearch", params={
-            "keywords": keyword,
-            "limit": limit,
-            "offset": max(0, int(offset or 0)),
-            "type": 1,
-        })
+        data = await self._request(
+            "GET",
+            "/cloudsearch",
+            params={
+                "keywords": keyword,
+                "limit": limit,
+                "offset": max(0, int(offset or 0)),
+                "type": 1,
+            },
+            raise_on_error=raise_on_error,
+        )
         if not data or data.get("code") != 200:
+            if raise_on_error:
+                code = data.get("code") if isinstance(data, dict) else None
+                raise RuntimeError(f"网易云搜索服务返回异常 (code={code})")
             return []
 
         songs = data.get("result", {}).get("songs", [])

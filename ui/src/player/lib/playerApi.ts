@@ -141,13 +141,20 @@ export function playerStreamUrl(): string {
 export async function fetchPlayerStatus(signal?: AbortSignal): Promise<PlayerStatus> {
   const r = await fetch(apiUrl("/api/status"), { signal, cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
+  const d = await r.json();
+  if (d && typeof d.error === "string" && d.error) {
+    throw new Error(d.error);
+  }
+  return d;
 }
 
 export async function fetchPlayerQueue(signal?: AbortSignal): Promise<QueueSong[]> {
   const r = await fetch(apiUrl("/api/queue"), { signal, cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const d = await r.json();
+  if (d && typeof d.error === "string" && d.error) {
+    throw new Error(d.error);
+  }
   return Array.isArray(d.queue) ? d.queue : [];
 }
 
@@ -206,6 +213,9 @@ export async function searchTracks(keyword: string, signal?: AbortSignal): Promi
   const r = await fetch(apiUrl(`/api/search?keyword=${encodeURIComponent(keyword)}`), { signal });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const d = await r.json();
+  if (d && typeof d.error === "string" && d.error) {
+    throw new Error(d.error);
+  }
   return (Array.isArray(d.results) ? d.results : []).filter((s: QueueSong) => s && s.id);
 }
 

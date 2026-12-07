@@ -104,12 +104,14 @@ async def ensure_token(redis_client=None, ttl_seconds=None) -> str:
     ttl = _normalize_ttl(ttl_seconds)
     token = await get_token(redis_client=redis_client)
     if token:
-        # 有效令牌存在时，按需刷新 Redis 过期时间（滑动续期）
-        if redis_client is not None and ttl > 0:
+        # 有效令牌存在时，按当前 TTL 同步 Redis 键（ttl=0 时清除旧过期时间）。
+        if redis_client is not None:
             await set_token(token, redis_client=redis_client, ttl_seconds=ttl)
         return token
     token = secrets.token_urlsafe(18)
     await set_token(token, redis_client=redis_client, ttl_seconds=ttl)
+    # 新签发令牌以签发时间作为初始访问起点，避免队列已空闲时刚生成就被回收。
+    await touch_access(redis_client=redis_client)
     return token
 
 

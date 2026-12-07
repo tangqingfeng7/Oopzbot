@@ -22,6 +22,7 @@ from application.services.playback import (
 from infrastructure.config.constants import compact_json
 from infrastructure.config.logger import get_logger
 from infrastructure.config.paths import WEB_ASSETS_DIR as _WEB_ASSETS_DIR
+from infrastructure.music.netease import NeteaseCloud
 from infrastructure.redis.client import is_degraded
 from infrastructure.redis.keys import (
     CURRENT as KEY_CURRENT,
@@ -310,7 +311,7 @@ def create_player_router() -> APIRouter:
             return _area_unavailable_response()
         except Exception as e:
             logger.error(f"/api/status 异常: {e}")
-            return JSONResponse({"playing": False, "error": str(e)})
+            return JSONResponse({"playing": False, "error": str(e)}, status_code=503)
 
     @router.get("/api/queue")
     async def api_queue(
@@ -326,7 +327,7 @@ def create_player_router() -> APIRouter:
             return _area_unavailable_response()
         except Exception as e:
             logger.error(f"/api/queue 异常: {e}")
-            return JSONResponse({"queue": [], "error": str(e)})
+            return JSONResponse({"queue": [], "error": str(e)}, status_code=503)
 
     @router.get("/api/stream")
     async def api_stream(
@@ -577,11 +578,14 @@ def create_player_router() -> APIRouter:
         """搜索歌曲，返回列表。platform 可选 netease / qq / bilibili。"""
         try:
             p = runtime.resolve_platform(platform)
-            results = await p.search_many(keyword, limit=limit)
+            if isinstance(p, NeteaseCloud):
+                results = await p.search_many(keyword, limit=limit, raise_on_error=True)
+            else:
+                results = await p.search_many(keyword, limit=limit)
             return JSONResponse({"results": results, "platform": platform})
         except Exception as e:
             logger.error(f"/api/search 异常: {e}")
-            return JSONResponse({"results": [], "error": str(e)})
+            return JSONResponse({"results": [], "error": str(e)}, status_code=503)
 
     @router.post("/api/add")
     async def api_add(

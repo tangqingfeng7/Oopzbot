@@ -155,6 +155,7 @@ class MusicHandler:
         self._voice_enter_time: float = 0
         self._playlist_idle_since: float = 0
         self._web_link_released_due_to_idle: bool = False
+        self._released_web_token: str = ""
         self.playback = PlaybackEngine(self)
         self._web_control = WebControlExecutor(self)
         self.platforms = PlatformRegistry()
@@ -250,6 +251,7 @@ class MusicHandler:
             return
         self._active_area_cache = area
         self._web_link_released_due_to_idle = False
+        self._released_web_token = ""
         try:
             q = queue or self._get_queue(area)
             await set_active_area(area, redis_client=await q.client())
@@ -351,6 +353,7 @@ class MusicHandler:
         link = await _web_player_link(redis_client=redis_client, area=q.area)
         if link:
             self._web_link_released_due_to_idle = False
+            self._released_web_token = ""
         return link
 
     async def _release_web_link_if_needed(self, queue: QueueManager | None = None) -> None:
@@ -359,6 +362,7 @@ class MusicHandler:
         if timeout <= 0:
             self._playlist_idle_since = 0
             self._web_link_released_due_to_idle = False
+            self._released_web_token = ""
             return
 
         q = queue
@@ -378,28 +382,34 @@ class MusicHandler:
             if self._playlist_idle_since <= 0:
                 self._playlist_idle_since = time.time()
                 return
-            if self._web_link_released_due_to_idle:
-                return
             idle_for = time.time() - self._playlist_idle_since
             if idle_for >= timeout:
                 try:
                     client = await q.client()
+                    token = await get_token(redis_client=client)
+                    if not token:
+                        self._web_link_released_due_to_idle = True
+                        return
+                    released_token = getattr(self, "_released_web_token", "")
+                    if self._web_link_released_due_to_idle and token == released_token:
+                        return
+                    self._web_link_released_due_to_idle = False
                     since_access = await seconds_since_access(redis_client=client)
                     if since_access < timeout:
                         logger.debug(
                             "播放列表空闲但播放器 %.0fs 前仍在使用，暂不释放链接", since_access
                         )
                         return
-                    token = await get_token(redis_client=client)
-                    if token:
-                        await clear_token(redis_client=client)
-                        logger.info("播放列表空闲超时且播放器无人使用，已释放 Web 访问链接令牌")
+                    await clear_token(redis_client=client)
+                    self._released_web_token = token
+                    self._web_link_released_due_to_idle = True
+                    logger.info("播放列表空闲超时且播放器无人使用，已释放 Web 访问链接令牌")
                 except Exception as e:
                     logger.debug(f"释放 Web 播放器链接令牌失败: {e}")
-                self._web_link_released_due_to_idle = True
         else:
             self._playlist_idle_since = 0
             self._web_link_released_due_to_idle = False
+            self._released_web_token = ""
 
     # ------------------------------------------------------------------
     # 公共命令
@@ -626,18 +636,21 @@ class MusicHandler:
         """调用方须已持有 _voice_lock：退出 Bot 当前所在的语音频道。"""
         if not self._voice_channel_id:
             return
-        
+
+        channel_id = self._voice_channel_id
         self._playback_generation += 1
 
-        # 先断开 Agora RTC 连接
-        if self.voice and self.voice.available:
-            self.voice.cancel_preloads()
-            self.voice.set_playing(False)
-            await self.voice.service.leave()
-
-        logger.info("Bot 已退出语音频道: %s", self.names.channel(self._voice_channel_id))
-        self._voice_channel_id = None
-        self._voice_channel_area = None
+        try:
+            # 先断开 Agora RTC 连接
+            if self.voice and self.voice.available:
+                self.voice.cancel_preloads()
+                self.voice.set_playing(False)
+                await self.voice.service.leave()
+            logger.info("Bot 已退出语音频道: %s", self.names.channel(channel_id))
+        finally:
+            # 即使远端退房失败或超时，也清除本地播放会话，阻止自动播放监控继续续播。
+            self._voice_channel_id = None
+            self._voice_channel_area = None
 
     async def invalidate_voice_session(self) -> None:
         """语音服务销毁前使当前播放会话失效，避免旧推流任务继续写入旧频道。"""
@@ -729,17 +742,25 @@ class MusicHandler:
             "user": user,
         }
 
-    async def play_song_choice(self, song: dict, channel: str, area: str, user: str) -> None:
-        """播放用户从候选列表中选中的歌曲。"""
+    async def play_song_choice(
+        self,
+        song: dict,
+        channel: str,
+        area: str,
+        user: str,
+        *,
+        on_committed: Callable[[], None] | None = None,
+    ) -> bool:
+        """播放用户从候选列表中选中的歌曲，提交成功返回 True。"""
         platform = song.get("platform") or _PLATFORM_NETEASE
         p = self.platforms.get(platform)
         if not p:
             await self.sender.send_message(f"错误: 未知或未启用的音乐平台: {platform}", channel=channel, area=area)
-            return
+            return False
         song_id = song.get("id") or song.get("song_id") or song.get("mid")
         if not song_id:
             await self.sender.send_message("错误: 无法识别歌曲 ID", channel=channel, area=area)
-            return
+            return False
 
         data = None
         if song.get("url"):
@@ -752,7 +773,7 @@ class MusicHandler:
                         channel=channel,
                         area=area,
                     )
-                    return
+                    return False
                 try:
                     netease_song_id = int(str(song_id))
                 except ValueError:
@@ -761,7 +782,7 @@ class MusicHandler:
                         channel=channel,
                         area=area,
                     )
-                    return
+                    return False
                 raw_duration = song.get("duration_ms") or song.get("duration", 0)
                 duration_ms = (
                     raw_duration
@@ -778,23 +799,27 @@ class MusicHandler:
             if not url:
                 detail = getattr(p, "last_song_url_error", "") or "无法获取播放链接"
                 await self.sender.send_message(f"错误: {detail}", channel=channel, area=area)
-                return
+                return False
             data = dict(song)
             data["url"] = url
         else:
             result = await p.summarize_by_id(song_id)
             if result["code"] != "success":
                 await self.sender.send_message(f"错误: {result['message']}", channel=channel, area=area)
-                return
+                return False
             data = result["data"]
 
         song_data = self._build_song_data_from_platform_data(data, platform, song_id, channel, area, user)
         self._kickoff_cover_prefetch(song_data)
         if not await self._check_and_enter_voice_channel(user, channel, area):
-            return
+            return False
         user_name = await self._requester_name(user)
         result = await self._commit_song_request(song_data, prefix=f"{user_name} 从搜歌结果中选择了")
+        committed = result.get("code") == "success"
+        if committed and on_committed is not None:
+            on_committed()
         await self.sender.send_message(text=result["message"], attachments=result.get("attachments", []), channel=channel, area=area)
+        return committed
 
     async def play_song(self, keyword: str, platform: str, channel: str, area: str, user: str) -> None:
         """通用的多平台点歌入口。"""
