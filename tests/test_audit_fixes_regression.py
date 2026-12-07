@@ -2180,5 +2180,286 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(emitted[0]["group_id"], expected_group)
 
 
+class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_redis_keyspace_isolation_blocks_admin_session_forgery(self) -> None:
+        from domain.playback.web_command import AreaId
+        from infrastructure.redis.keys import ADMIN_SESSION, PLAY_MODE, area_key
+        from interfaces.web.runtime import WebRuntimeState, is_admin_authorized
+
+        self.assertFalse(ADMIN_SESSION.startswith("music:"))
+        with self.assertRaises(ValueError):
+            AreaId("admin_session:forged")
+        with self.assertRaises(ValueError):
+            area_key(PLAY_MODE, "admin_session:forged")
+
+        redis = _InMemoryRedis()
+        runtime = WebRuntimeState(redis_override=redis)
+        await redis.set(cfg.admin_session_key("forged:play_mode"), "list")
+        await redis.set(cfg.admin_session_key("valid-token"), "1")
+
+        fake_req_forged = SimpleNamespace(cookies={cfg.admin_cookie_name(): "forged:play_mode"})
+        fake_req_valid = SimpleNamespace(cookies={cfg.admin_cookie_name(): "valid-token"})
+        with patch.object(cfg, "admin_enabled", return_value=True):
+            self.assertFalse(await is_admin_authorized(fake_req_forged, runtime))  # type: ignore[arg-type]
+            self.assertTrue(await is_admin_authorized(fake_req_valid, runtime))  # type: ignore[arg-type]
+
+    async def test_admin_overview_stream_exits_promptly_when_runtime_closes(self) -> None:
+        from interfaces.web.admin.music import admin_overview_stream
+        from interfaces.web.runtime import WebRuntimeState
+
+        runtime = WebRuntimeState(redis_override=_InMemoryRedis())
+        req = SimpleNamespace(
+            cookies={cfg.admin_cookie_name(): "tok"},
+            is_disconnected=AsyncMock(return_value=False),
+        )
+        with (
+            patch.object(cfg, "admin_enabled", return_value=True),
+            patch(
+                "interfaces.web.admin.music._overview_payload",
+                AsyncMock(return_value={"ok": True, "uptime_seconds": 1}),
+            ),
+        ):
+            resp = await admin_overview_stream(req, runtime)  # type: ignore[arg-type]
+            gen = cast(Any, resp.body_iterator)
+            first_chunk = await asyncio.wait_for(gen.__anext__(), timeout=1.0)
+            self.assertIn("event: overview", str(first_chunk))
+
+            async def _close_soon() -> None:
+                await asyncio.sleep(0.05)
+                await runtime.close()
+
+            closer = asyncio.create_task(_close_soon())
+            started = time.monotonic()
+            with self.assertRaises(StopAsyncIteration):
+                await asyncio.wait_for(gen.__anext__(), timeout=0.6)
+            elapsed = time.monotonic() - started
+            await closer
+            self.assertLess(elapsed, 0.5)
+
+    async def test_voice_chat_history_poll_survives_non_oopz_errors_and_bad_timestamp(self) -> None:
+        from application.lifecycle.oopz_session import (
+            OopzSession,
+            _message_position,
+            _VoiceChatHistory,
+        )
+
+        bad_msg = SimpleNamespace(timestamp="not-a-number", message_id="m1")
+        self.assertEqual(_message_position(bad_msg), (0, "m1"))  # type: ignore[arg-type]
+
+        session = OopzSession.__new__(OopzSession)
+        session._voice_chat_history = {"ch-1": _VoiceChatHistory("area-1", (0, ""))}
+        session._voice_chat_active = {"ch-1"}
+        session._voice_chat_areas_need_reload = False
+        session._voice_chat_areas_pending = set()
+        session._voice_chat_retry_at = 0.0
+        session._load_voice_channels = AsyncMock()
+        poll_calls = 0
+
+        async def _flaky_poll(_channel: str, _history: Any) -> None:
+            nonlocal poll_calls
+            poll_calls += 1
+            if poll_calls == 1:
+                raise ValueError("unexpected payload")
+            raise asyncio.CancelledError
+
+        session._poll_voice_chat = _flaky_poll  # type: ignore[method-assign]
+        with (
+            patch("application.lifecycle.oopz_session._VOICE_CHAT_POLL_SECONDS", 0.0),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await session._run_voice_chat_history()
+        self.assertEqual(poll_calls, 2)
+
+    async def test_audio_playback_stops_browser_when_aborted_after_publish(self) -> None:
+        from infrastructure.music.audio_playback import AudioPlayback, PlaybackAbortedError
+
+        allow = True
+        voice_service = SimpleNamespace(
+            play_bytes=AsyncMock(),
+            stop=AsyncMock(),
+        )
+
+        async def _slow_play_bytes(_data: bytes, **_kwargs: Any) -> dict[str, Any]:
+            nonlocal allow
+            allow = False
+            return {"ok": True}
+
+        voice_service.play_bytes.side_effect = _slow_play_bytes
+        playback = AudioPlayback(voice_service)
+        playback._preloaded["https://example.test/a.mp3"] = (b"mp3", "audio/mpeg")
+
+        with self.assertRaises(PlaybackAbortedError):
+            await playback.play_audio(
+                "https://example.test/a.mp3",
+                should_play=lambda: allow,
+            )
+        voice_service.stop.assert_awaited_once()
+
+    async def test_refetch_passes_netease_duration_and_updates_current_url(self) -> None:
+        from domain.playback import AreaId, PlaybackSessionSnapshot
+        from infrastructure.music.playback_engine import PlaybackEngine
+
+        redis = _InMemoryRedis()
+        queue = QueueManager("AREA1")
+        play_urls: list[str] = []
+
+        async def _fake_play_audio(url: str, **kwargs: Any) -> dict[str, Any]:
+            play_urls.append(url)
+            if url == "https://example.test/expired.mp3":
+                raise RuntimeError("403 expired")
+            on_started = kwargs.get("on_started")
+            if on_started is not None:
+                await cast(Any, on_started)()
+            return {"ok": True}
+
+        netease = SimpleNamespace(get_song_url=AsyncMock(return_value="https://example.test/fresh.mp3"))
+        host = SimpleNamespace(
+            voice=SimpleNamespace(available=True, play_audio=_fake_play_audio),
+            sender=SimpleNamespace(),
+            platforms=SimpleNamespace(get=lambda name: netease if name == "netease" else None),
+            netease=netease,
+            _playback_lock=asyncio.Lock(),
+            _service_stop_event=asyncio.Event(),
+            _voice_channel_id="vc-1",
+            _voice_channel_area="AREA1",
+            _voice_enter_time=time.time(),
+            _play_start_time=0.0,
+            _play_duration=0.0,
+            _stream_tasks=set(),
+            _get_queue=lambda _a: queue,
+            _mark_web_active_area=AsyncMock(),
+            _playback_snapshot_is_current_locked=lambda _s: True,
+            notify_state_changed=Mock(),
+        )
+        engine = PlaybackEngine(host)  # type: ignore[arg-type]
+        song = {
+            "song_id": 123,
+            "name": "测试曲",
+            "platform": "netease",
+            "url": "https://example.test/expired.mp3",
+            "duration_ms": 215000,
+        }
+        session = PlaybackSessionSnapshot(area=AreaId("AREA1"), channel="vc-1", generation=1)
+
+        with (
+            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("infrastructure.music.playback_engine.SongCache.record_play", AsyncMock()),
+        ):
+            await engine.set_current_song(song, "AREA1", queue)
+            await engine.stream_to_voice_channel(
+                "https://example.test/expired.mp3",
+                "测试曲",
+                session,
+                song_id="123",
+                platform_name="netease",
+                song=song,
+            )
+            saved = await queue.get_current()
+
+        engine.close_sync_hook()
+        netease.get_song_url.assert_awaited_once_with(
+            "123",
+            expected_duration_ms=215000,
+            song_name="测试曲",
+        )
+        self.assertEqual(play_urls, ["https://example.test/expired.mp3", "https://example.test/fresh.mp3"])
+        self.assertIsNotNone(saved)
+        assert saved is not None
+        self.assertEqual(saved["url"], "https://example.test/fresh.mp3")
+
+    async def test_web_next_autoplay_does_not_hold_playback_lock_during_fetch(self) -> None:
+        from domain.playback import AreaId, AreaWebCommand
+        from infrastructure.music.web_control import WebControlExecutor
+
+        redis = _InMemoryRedis()
+        queue = QueueManager("AREA1")
+        lock = asyncio.Lock()
+        lock_was_held = {"value": True}
+        handler = SimpleNamespace(
+            _playback_lock=lock,
+            voice=SimpleNamespace(
+                available=True,
+                set_playing=Mock(),
+                cancel_preloads=Mock(),
+                service=SimpleNamespace(stop=AsyncMock()),
+            ),
+            sender=SimpleNamespace(send_message=AsyncMock()),
+            _playback_generation=1,
+            _voice_channel_id="vc-1",
+            _voice_channel_area="AREA1",
+        )
+
+        def _snap():
+            from domain.playback import PlaybackSessionSnapshot
+
+            return PlaybackSessionSnapshot(
+                area=AreaId("AREA1"),
+                channel="vc-1",
+                generation=handler._playback_generation,
+            )
+
+        def _advance():
+            handler._playback_generation += 1
+            return _snap()
+
+        async def _build_autoplay(_cur: Any) -> dict[str, Any]:
+            lock_was_held["value"] = lock.locked()
+            return {"song_id": "99", "name": "续播歌", "url": "https://example.test/99.mp3"}
+
+        handler._playback_snapshot_locked = _snap
+        handler._playback_snapshot_is_current_locked = (
+            lambda s: s.generation == handler._playback_generation and s.area == AreaId("AREA1")
+        )
+        handler._advance_playback_generation_locked = _advance
+        handler._dequeue_manual_next = AsyncMock(return_value=(None, "autoplay"))
+        handler._build_autoplay_song = _build_autoplay
+        handler.playback = SimpleNamespace(
+            set_current_song=AsyncMock(),
+            start_stream_task=Mock(),
+            preload_next_song_if_any=AsyncMock(),
+            ensure_notify_attachments=AsyncMock(return_value=[]),
+            build_now_playing_text=AsyncMock(return_value="切换到下一首"),
+            notify_playing_state_stopped=Mock(),
+        )
+        executor = WebControlExecutor(handler)
+
+        with patch(
+            "infrastructure.redis.music_queue.redis_client_store.get_redis_client",
+            AsyncMock(return_value=redis),
+        ):
+            res = await executor.execute(AreaWebCommand(AreaId("AREA1"), "next", {}), queue=queue)
+
+        self.assertFalse(lock_was_held["value"])
+        self.assertIsInstance(res, dict)
+        assert isinstance(res, dict)
+        self.assertTrue(res.get("ok"))
+        self.assertTrue(res.get("switched"))
+
+    def test_deploy_env_local_overrides_env_file(self) -> None:
+        import os
+        import tempfile
+
+        import deploy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text('TEST_DEPLOY_A=from_env\nTEST_DEPLOY_B="keep"\n', encoding="utf-8")
+            (root / ".env.local").write_text('export TEST_DEPLOY_A="from_local"\n', encoding="utf-8")
+            saved_a = os.environ.pop("TEST_DEPLOY_A", None)
+            saved_b = os.environ.pop("TEST_DEPLOY_B", None)
+            try:
+                with patch.object(deploy, "ROOT", root), patch.object(deploy, "say"):
+                    deploy.load_env_files()
+                self.assertEqual(os.environ.get("TEST_DEPLOY_A"), "from_local")
+                self.assertEqual(os.environ.get("TEST_DEPLOY_B"), "keep")
+            finally:
+                os.environ.pop("TEST_DEPLOY_A", None)
+                os.environ.pop("TEST_DEPLOY_B", None)
+                if saved_a is not None:
+                    os.environ["TEST_DEPLOY_A"] = saved_a
+                if saved_b is not None:
+                    os.environ["TEST_DEPLOY_B"] = saved_b
+
+
 if __name__ == "__main__":
     unittest.main()
