@@ -106,6 +106,7 @@ from ._snapshots import (
     _overview_payload,
     _queue_snapshot,
     _tail_file,
+    _top_song_leader_plays,
     _top_songs_from_play_history,
 )
 
@@ -170,6 +171,7 @@ __all__ = [
     "_set_admin_session_token",
     "_set_liked_ids_cache",
     "_tail_file",
+    "_top_song_leader_plays",
     "_top_songs_from_play_history",
     "cfg",
     "clear_token",

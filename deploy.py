@@ -28,6 +28,8 @@ NETEASE_REPO = "https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git
 NETEASE_DOCKER_IMAGE = "moefurina/ncm-api:latest"
 NETEASE_DEFAULT_DIR = "NeteaseCloudMusicApi"
 REDIS_HOST, REDIS_PORT = "127.0.0.1", 6379
+REDIS_CONTAINER_NAME = "oopzbot-redis"
+REDIS_VOLUME_NAME = "oopzbot-redis-data"
 UI_DIR = ROOT / "ui"
 UI_PUBLIC_DIR = UI_DIR / "public"
 UI_COMPILED_ASSETS = (
@@ -863,12 +865,34 @@ def configured_redis_password() -> str:
     return config_section_string("redis", "password", "").strip()
 
 
+def docker_container_exists(name: str) -> bool:
+    return quiet_ok(["docker", "container", "inspect", name])
+
+
 def start_redis_container() -> bool:
-    quiet_ok(["docker", "rm", "-f", "oopzbot-redis"])
+    if docker_container_exists(REDIS_CONTAINER_NAME):
+        try:
+            res = run(
+                ["docker", "start", REDIS_CONTAINER_NAME],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            warn(f"启动已有 Redis 容器 {REDIS_CONTAINER_NAME} 失败（已保留原容器）: {exc}")
+            return False
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip()
+            suffix = f": {detail}" if detail else ""
+            warn(f"启动已有 Redis 容器 {REDIS_CONTAINER_NAME} 失败（已保留原容器）{suffix}")
+            return False
+        return wait_for_redis()
+
     password = configured_redis_password()
     cmd = [
-        "docker", "run", "-d", "--name", "oopzbot-redis",
+        "docker", "run", "-d", "--name", REDIS_CONTAINER_NAME,
         "--restart", "unless-stopped",
+        "-v", f"{REDIS_VOLUME_NAME}:/data",
         "-p", f"127.0.0.1:{REDIS_PORT}:6379",
     ]
     if password:

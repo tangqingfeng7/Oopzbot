@@ -4,6 +4,8 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
+from oopz_sdk.exceptions import OopzAuthError
+
 from application.lifecycle.oopz_session import OopzSession
 from application.lifecycle.task_supervisor import TaskSupervisor
 from application.runtime import env_flag
@@ -177,7 +179,15 @@ class AppContextBuilder:
             )
             await session.start(supervisor)
             resolver = get_resolver()
-            await gateway.bot.areas.populate_names(set_area=resolver.set_area, set_channel=resolver.set_channel)
+            try:
+                await gateway.bot.areas.populate_names(
+                    set_area=resolver.set_area,
+                    set_channel=resolver.set_channel,
+                )
+            except OopzAuthError:
+                raise
+            except Exception as exc:
+                logger.warning("启动预热域和频道名称失败，将继续启动: %s", exc)
 
             member_change_callback = make_onebot_member_change_callback(gateway)
             notifier = start_area_join_notifier(

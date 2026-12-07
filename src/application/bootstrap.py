@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import signal
+from typing import Any
 
 from application.lifecycle import (
     AppContext,
@@ -63,6 +64,28 @@ class BotApplication:
                     ),
                 )
 
+    async def _await_startup_step(
+        self,
+        coro: Any,
+        stop_waiter: asyncio.Task[bool],
+        *,
+        name: str,
+    ) -> tuple[bool, Any]:
+        """执行启动步骤并监听停止事件；收到停止信号时立即取消该步骤。"""
+        if self._stop_event.is_set():
+            coro.close()
+            return False, None
+        step_task = asyncio.create_task(coro, name=name)
+        done, _pending = await asyncio.wait(
+            {step_task, stop_waiter},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if step_task in done:
+            return True, await step_task
+        step_task.cancel()
+        await asyncio.gather(step_task, return_exceptions=True)
+        return False, None
+
     async def run(self) -> None:
         logger.info("=" * 50)
         logger.info("Oopz Bot 正在启动...")
@@ -71,20 +94,45 @@ class BotApplication:
         self._install_signal_handlers()
 
         failure_waiter: asyncio.Task | None = None
-        stop_waiter: asyncio.Task | None = None
+        stop_waiter: asyncio.Task[bool] | None = None
         try:
-            await self._startup_resources.build()
-            await self._netease_runtime.start()
-            self._context = await self._context_builder.build(self._supervisor)
-            await self._background_services.start(self._context)
+            stop_waiter = asyncio.create_task(
+                self._stop_event.wait(),
+                name="application-stop-waiter",
+            )
+            ok, _ = await self._await_startup_step(
+                self._startup_resources.build(),
+                stop_waiter,
+                name="startup-resources",
+            )
+            if not ok:
+                return
+            ok, _ = await self._await_startup_step(
+                self._netease_runtime.start(),
+                stop_waiter,
+                name="startup-netease",
+            )
+            if not ok:
+                return
+            ok, context = await self._await_startup_step(
+                self._context_builder.build(self._supervisor),
+                stop_waiter,
+                name="startup-context",
+            )
+            if not ok or context is None:
+                return
+            self._context = context
+            ok, _ = await self._await_startup_step(
+                self._background_services.start(context),
+                stop_waiter,
+                name="startup-background",
+            )
+            if not ok or self._stop_event.is_set():
+                return
 
             failure_waiter = asyncio.create_task(
                 self._supervisor.wait_failure(),
                 name="application-failure-waiter",
-            )
-            stop_waiter = asyncio.create_task(
-                self._stop_event.wait(),
-                name="application-stop-waiter",
             )
             done, _pending = await asyncio.wait(
                 {failure_waiter, stop_waiter},

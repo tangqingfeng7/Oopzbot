@@ -16,10 +16,11 @@ oopz:
   voice_chat: true              # 读取语音频道自带的文字聊天
   use_announcement_style: false # 发消息默认是否用公告卡片样式（可在域配置单独覆盖）
 
-  # 以下三项由账号密码登录自动写入，手动抓包填凭据时才需修改
+  # 以下几项由账号密码登录自动写入，手动抓包填凭据时才需修改
   device_id: ""
   person_uid: ""
   jwt_token: ""
+  credential_phone: ""
 
   # 协议与语音底参数，一般保持默认
   base_url: "https://gateway.oopz.cn"

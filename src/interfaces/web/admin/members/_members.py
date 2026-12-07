@@ -54,15 +54,18 @@ async def _coalesce(key: str, factory):
 async def _joined_areas(sender) -> list[dict]:
     areas = _areas_cache.get("all")
     if areas is None:
+        request_bot = sender.bot
+
         async def _fetch() -> list[dict]:
             result = [
                 {"id": a.area_id, "name": a.name, "code": a.code, "avatar": a.avatar}
-                for a in await sender.bot.areas.get_joined_areas()
+                for a in await request_bot.areas.get_joined_areas()
             ]
-            _areas_cache.set("all", result)
+            if sender.bot is request_bot:
+                _areas_cache.set("all", result)
             return result
 
-        areas = await _coalesce("joined_areas", _fetch)
+        areas = await _coalesce(f"joined_areas:{id(request_bot)}", _fetch)
     return areas
 
 

@@ -82,6 +82,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "device_id": "",
         "person_uid": "",
         "jwt_token": "",
+        "credential_phone": "",
         "default_area": "",
         "default_channel": "",
         "voice_chat": True,

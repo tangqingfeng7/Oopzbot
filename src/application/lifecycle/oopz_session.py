@@ -74,11 +74,15 @@ def _login_account() -> tuple[str, str]:
     return str(phone).strip(), str(password or "")
 
 
-async def _persist_credentials(credentials: OopzLoginCredentials) -> None:
+async def _persist_credentials(
+    credentials: OopzLoginCredentials,
+    *,
+    login_phone: str = "",
+) -> None:
     # SDK 负责登录；项目仅把结果写回既有 config.py/private_key.py 格式。
     from infrastructure.oopz.credentials import persist_credentials
 
-    await persist_credentials(credentials)
+    await persist_credentials(credentials, login_phone=login_phone)
 
 
 def _sdk_proxy(settings: ProxySettings) -> ProxyConfig:
@@ -192,6 +196,8 @@ def _resolve_agora_app_id() -> str:
 
 async def build_bot_config(
     credentials: OopzLoginCredentials | None = None,
+    *,
+    login_account: tuple[str, str] | None = None,
 ) -> tuple[OopzConfig, ProxySettings, object]:
     """构建 SDK 配置，并在配置了账号密码时刷新和原子保存凭据。"""
 
@@ -235,31 +241,60 @@ async def build_bot_config(
     if credentials is not None:
         config._apply_login_credentials(credentials)
 
-    phone, password = _login_account()
+    if login_account is not None:
+        phone = str(login_account[0] or "").strip()
+        password = str(login_account[1] or "")
+    else:
+        phone, password = _login_account()
     if phone and password:
 
-        async def _relogin() -> OopzLoginCredentials:
+        async def _login_once(*, check_uid: bool, reuse_device_id: bool = True) -> OopzLoginCredentials:
+            expected_uid = str(config.person_uid or "").strip()
             refreshed = await login_with_password(
                 phone,
                 password,
-                device_id=config.device_id or None,
+                device_id=(config.device_id or None) if reuse_device_id else None,
                 timeout=20,
             )
-            await _persist_credentials(refreshed)
+            refreshed_uid = str(refreshed.person_uid or "").strip()
+            if check_uid and expected_uid and refreshed_uid and refreshed_uid != expected_uid:
+                raise OopzAuthError(
+                    f"续期登录返回了其他账号 ({refreshed_uid} != {expected_uid})，已阻止覆盖当前会话"
+                )
+            await _persist_credentials(refreshed, login_phone=phone)
             return refreshed
 
-        config._auth_relogin = _relogin
+        async def _relogin() -> OopzLoginCredentials:
+            return await _login_once(check_uid=True)
 
-        if credentials is None and _startup_login_needed(config):
+        saved_phone = str(OOPZ_CONFIG.get("credential_phone") or "").strip()
+        # 归属未知（老配置或抓包写入）或与配置账号不一致时，不能直接复用旧 JWT。
+        account_mismatch = bool(credentials is None and saved_phone != phone)
+        bind_relogin = True
+
+        if credentials is None and (account_mismatch or _startup_login_needed(config)):
             try:
-                credentials = await _relogin()
+                credentials = await _login_once(
+                    check_uid=False,
+                    reuse_device_id=not account_mismatch,
+                )
             except Exception as exc:
-                # 刷新失败时允许仍有效的已有凭据继续启动；凭据本就不可用的话，
-                # 下面的 ensure_credentials() 会给出明确的致命错误。
-                logger.warning("SDK 账号密码刷新失败，尝试继续使用已有凭据: %s", exc)
+                if account_mismatch:
+                    bind_relogin = False
+                    logger.warning(
+                        "已保存凭据归属账号与配置自动登录账号不一致且启动重登失败，本轮暂不启用自动续期: %s",
+                        exc,
+                    )
+                else:
+                    # 刷新失败时允许仍有效的已有凭据继续启动；凭据本就不可用的话，
+                    # 下面的 ensure_credentials() 会给出明确的致命错误。
+                    logger.warning("SDK 账号密码刷新失败，尝试继续使用已有凭据: %s", exc)
             else:
                 config._apply_login_credentials(credentials)
                 logger.info("已通过 Oopz-SDK 刷新并保存登录凭据")
+
+        if bind_relogin:
+            config._auth_relogin = _relogin
 
     try:
         config.ensure_credentials()
@@ -298,6 +333,7 @@ class OopzSession:
         self._voice_chat_active: set[str] = set()
         self._voice_chat_areas_pending: set[str] = set()
         self._voice_chat_areas_need_reload = False
+        self._voice_chat_loaded_once = False
         self._voice_chat_retry_at = 0.0
         self._voice_chat_since: tuple[int, str] = (time.time_ns() // 1000, "")
         self._accepting_ingress = True
@@ -383,9 +419,18 @@ class OopzSession:
                 logger.warning("读取域 %s 语音频道成员失败，将稍后重试: %s", area_id[:8], exc)
                 continue
             self._voice_chat_areas_pending.discard(area_id)
+            occupied_in_area: set[str] = set()
             for channel, people in members.channel_members.items():
-                self._track_voice_channel(area_id, channel, [person.uid for person in people])
+                person_uids = [person.uid for person in people]
+                self._track_voice_channel(area_id, channel, person_uids)
+                if any(person != self.bot.config.person_uid for person in person_uids):
+                    occupied_in_area.add(channel)
+            for channel in list(self._voice_chat_active):
+                history = self._voice_chat_history.get(channel)
+                if history is not None and history.area == area_id and channel not in occupied_in_area:
+                    self._voice_chat_active.discard(channel)
 
+        self._voice_chat_loaded_once = True
         if failed:
             self._voice_chat_areas_pending.update(failed)
             self._voice_chat_retry_at = time.monotonic() + _VOICE_CHAT_RETRY_SECONDS
@@ -430,6 +475,9 @@ class OopzSession:
     async def _handle_sdk_ready(self, _ctx) -> None:
         self._ready.set()
         logger.info("Oopz-SDK WebSocket ready")
+        if self._voice_chat_enabled and self._voice_chat_loaded_once:
+            self._voice_chat_areas_need_reload = True
+            self._voice_chat_retry_at = 0.0
         sender = getattr(self, "sender", None)
         playing_state = getattr(sender, "playing_state", None)
         if playing_state is not None:
@@ -478,12 +526,16 @@ class OopzSession:
     async def rebuild_credentials(
         self, credentials: OopzLoginCredentials, *,
         persist: Callable[[OopzLoginCredentials], Awaitable[list[str]]] | None = None,
+        login_account: tuple[str, str] | None = None,
     ) -> list[str]:
         """新会话就绪后保存凭据并接管消息，启动或保存失败时恢复旧会话。"""
         async with self._rebuild_lock:
             if self._stop_requested:
                 raise RuntimeError("Oopz 会话正在关闭")
-            config, proxy, proxy_value = await build_bot_config(credentials)
+            if login_account is not None:
+                config, proxy, proxy_value = await build_bot_config(credentials, login_account=login_account)
+            else:
+                config, proxy, proxy_value = await build_bot_config(credentials)
             old_bot = self.bot
             was_running = self._run_task is not None and not self._run_task.done()
             connected, committed = asyncio.Event(), asyncio.Event()
