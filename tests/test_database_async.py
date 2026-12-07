@@ -205,6 +205,31 @@ class MusicCacheTest(AsyncDatabaseTestCase):
         self.assertEqual(len(await Statistics.get_recent(days=7)), 1)
         self.assertEqual((await Statistics.get_summary())["total_plays"], 3)
 
+    async def test_statistics_get_recent_filters_by_cn_date_window(self) -> None:
+        from datetime import datetime, timedelta
+
+        from infrastructure.storage.database import CN_TZ, db_connection
+
+        today = datetime.now(CN_TZ).date()
+        dates = [
+            today.isoformat(),
+            (today - timedelta(days=6)).isoformat(),
+            (today - timedelta(days=7)).isoformat(),
+            (today - timedelta(days=17)).isoformat(),
+            (today - timedelta(days=50)).isoformat(),
+        ]
+        async with db_connection() as conn:
+            for d in dates:
+                await conn.execute(
+                    "INSERT OR REPLACE INTO statistics (date, total_plays, cache_hits, cache_misses, platform_breakdown) "
+                    "VALUES (?, 1, 0, 1, '{}')",
+                    (d,),
+                )
+            await conn.commit()
+
+        recent = await Statistics.get_recent(days=7)
+        self.assertEqual([item["date"] for item in recent], dates[:2])
+
     async def test_admin_top_songs_snapshot_reads_play_history(self) -> None:
         from interfaces.web.admin.shared._snapshots import _top_songs_from_play_history
 

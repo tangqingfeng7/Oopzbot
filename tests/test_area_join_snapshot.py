@@ -238,6 +238,68 @@ class AreaOperateLogPollingTest(unittest.IsolatedAsyncioTestCase):
             "new-user", 42, add=True, area="configured-area",
         )
 
+    async def test_operate_log_recovers_after_permission_granted_when_snapshot_truncated(self) -> None:
+        sender = Mock()
+        sender.bot.areas.get_area_channels = AsyncMock(return_value=[ChannelGroupInfo.model_validate({
+            "channels": [{"id": "text-channel", "type": "TEXT"}],
+        })])
+        sender.get_person_detail_full = AsyncMock(return_value={"name": "新人"})
+        sender.send_message = AsyncMock()
+        sender.edit_user_role = AsyncMock(return_value=OperationResult())
+        registry = Mock()
+        registry.get_all_area_ids.return_value = ["big-area"]
+        registry.get.return_value = AreaConfig("big-area", auto_assign_role_id="42")
+        stop_event = asyncio.Event()
+        wait_count = 0
+
+        async def wait_three_rounds(event: asyncio.Event, _seconds: float) -> None:
+            nonlocal wait_count
+            wait_count += 1
+            if wait_count >= 3:
+                event.set()
+
+        baseline = parse_area_operate_log_changes(
+            "big-area",
+            [AreaOperateLogEntry.from_api({"optUid": "old-user", "content": "加入域", "createTime": 100})],
+        )
+        with_new = parse_area_operate_log_changes(
+            "big-area",
+            [
+                AreaOperateLogEntry.from_api({"optUid": "old-user", "content": "加入域", "createTime": 100}),
+                AreaOperateLogEntry.from_api({"optUid": "fresh-user", "content": "加入域", "createTime": 200}),
+            ],
+        )
+
+        with (
+            patch("infrastructure.config.area_config.get_area_registry", return_value=registry),
+            patch("application.services.area_join_notifier.OPERATE_LOG_REPROBE_SECONDS", 0.0),
+            patch(
+                "application.services.area_join_notifier.fetch_operate_log_changes",
+                AsyncMock(side_effect=[
+                    (None, 0, OopzApiError("暂无进行此操作的权限")),
+                    (baseline, 0, ""),
+                    (with_new, 0, ""),
+                ]),
+            ),
+            patch(
+                "application.services.area_join_notifier.fetch_member_uid_snapshot",
+                AsyncMock(return_value=({"u1"}, 0, True)),
+            ),
+            patch("application.services.area_join_notifier._wait_or_stop", side_effect=wait_three_rounds),
+        ):
+            await _run_join_poll_loop(
+                sender,
+                "welcome {name}",
+                2,
+                "bot-uid",
+                member_fetch_max=200,
+                event_source="operate_logs",
+                stop_event=stop_event,
+            )
+
+        sender.send_message.assert_awaited_once()
+        sender.edit_user_role.assert_awaited_once_with("fresh-user", 42, add=True, area="big-area")
+
     async def test_permission_fallback_assigns_role_without_text_channel(self) -> None:
         sender = Mock()
         sender.bot.areas.get_area_channels = AsyncMock(return_value=[])
@@ -376,6 +438,43 @@ class AreaChannelResolutionTest(unittest.IsolatedAsyncioTestCase):
         with patch("infrastructure.config.area_config.get_area_registry", return_value=registry):
             channel = await _resolve_area_channel(sender, "target-area")
         self.assertEqual(channel, "text-1")
+
+    async def test_default_area_stays_in_target_list_after_saving_other_area_config(self) -> None:
+        from application.services.area_join_notifier import make_ws_handler
+
+        with patch.object(AreaConfigRegistry, "_load"):
+            registry = AreaConfigRegistry()
+        registry._global_default_area = "area-A"
+        registry._global_default_channel = "ch-A"
+
+        self.assertEqual(registry.get_all_area_ids(), ["area-A"])
+
+        # 只给 B 保存一条独立配置，全局默认域 A 仍必须保留在目标域列表中且去重
+        registry.update_config("area-B", {"plugins_disabled": ["stats"]})
+        ids = registry.get_all_area_ids()
+        self.assertEqual(set(ids), {"area-A", "area-B"})
+        self.assertEqual(len(ids), 2)
+
+        # 再给 A 本身保存配置，不能出现重复
+        registry.update_config("area-A", {"name": "默认域"})
+        self.assertEqual(len(registry.get_all_area_ids()), 2)
+
+        # 验证移除 A 独立配置后，WebSocket 成员通知依然放行全局默认域 A
+        registry.remove_config("area-A")
+        sender = Mock()
+        sender.bot.config.person_uid = "bot-uid"
+        sender.send_message = AsyncMock()
+        with (
+            patch("infrastructure.config.area_config.get_area_registry", return_value=registry),
+            patch("application.services.area_join_notifier._parse_member_event", return_value=("join", "area-A", "user-1")),
+            patch("application.services.area_join_notifier._resolve_area_channel", AsyncMock(return_value="ch-A")),
+            patch("application.services.area_join_notifier._resolve_display_name", AsyncMock(return_value="新人")),
+        ):
+            handler = make_ws_handler(sender, "欢迎 {name}", "{name} 离开")
+            await handler(0, {})
+        sender.send_message.assert_awaited_once()
+        assert sender.send_message.await_args is not None
+        self.assertEqual(sender.send_message.await_args.kwargs["area"], "area-A")
 
 
 if __name__ == "__main__":

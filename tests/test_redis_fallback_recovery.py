@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -553,22 +554,30 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
             config.cfg.reload_config_from_file()
             queue = QueueManager("A")
             await queue.add_to_queue({"name": "离线歌曲"})
+            request = cast(
+                Any,
+                SimpleNamespace(
+                    cookies={},
+                    url=SimpleNamespace(scheme="http"),
+                    headers={},
+                ),
+            )
             for content in ("redis: {db: 0}\n", "music: {default_volume: 37}\n"):
                 path.write_text(content, encoding="utf-8")
-                response = await config.admin_reset_config_overrides(runtime)
+                response = await config.admin_reset_config_overrides(request, runtime)
                 self.assertTrue(json.loads(bytes(response.body))["ok"])
                 runtime.reset_redis.assert_not_awaited()
                 self.assertEqual([s["name"] for s in await queue.get_queue()], ["离线歌曲"])
             fallback = qm._redis_client
             path.write_text("redis: {socket_timeout: 10}\n", encoding="utf-8")
-            response = await config.admin_reset_config_overrides(runtime)
+            response = await config.admin_reset_config_overrides(request, runtime)
             self.assertTrue(json.loads(bytes(response.body))["ok"])
             runtime.reset_redis.assert_awaited_once_with(force=True)
             self.assertIs(qm._redis_client, fallback)
             self.assertEqual([s["name"] for s in await queue.get_queue()], ["离线歌曲"])
             runtime.reset_redis.reset_mock()
             path.write_text("redis: {db: 1}\n", encoding="utf-8")
-            response = await config.admin_reset_config_overrides(runtime)
+            response = await config.admin_reset_config_overrides(request, runtime)
             self.assertTrue(json.loads(bytes(response.body))["ok"])
             runtime.reset_redis.assert_awaited_once_with(force=True)
             self.assertEqual(await queue.get_queue(), [])

@@ -337,6 +337,33 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([message["messageId"] for message in messages], ["2", "3"])
         self.assertEqual([message["area"] for message in messages], ["area", "area"])
 
+    async def test_voice_chat_reloads_members_after_ws_reconnect_and_preserves_cursor(self):
+        session, _dispatch = await self._voice_chat_session()
+        existing_history = session._voice_chat_history["voice"]
+        existing_history.advance((500, "msg-500"))
+        self.assertEqual(session._voice_chat_active, {"voice"})
+
+        # WebSocket 重连就绪：标记重载并立刻可重试
+        await session._handle_sdk_ready(None)
+        self.assertTrue(session._voice_chat_areas_need_reload)
+
+        # 断线期间：原空频道 empty 进人，原有人频道 voice 变空
+        reloaded_members = Mock(channel_members={
+            "voice": [],
+            "empty": [Mock(uid="user-after-reconnect")],
+        })
+        with (
+            patch.object(session.bot.areas, "get_joined_areas", AsyncMock(return_value=[Mock(area_id="area")])),
+            patch.object(session.bot.channels, "get_voice_channel_members", AsyncMock(return_value=reloaded_members)),
+        ):
+            await session._load_voice_channels()
+
+        self.assertFalse(session._voice_chat_areas_need_reload)
+        self.assertEqual(session._voice_chat_active, {"empty"})
+        # 已登记频道沿用原游标，不重置历史位置
+        self.assertIs(session._voice_chat_history["voice"], existing_history)
+        self.assertEqual(session._voice_chat_history["voice"].cursor, (500, "msg-500"))
+
     async def test_sender_uses_v2_for_voice_channels(self):
         session, _dispatch = await self._voice_chat_session()
         with patch.object(session.bot.messages, "send_message", AsyncMock()) as send:
@@ -428,3 +455,294 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
                     await supervisor.close(timeout=1.0)
         finally:
             settings_store.set_env_locked_fields(saved_locked)
+
+    async def test_relogin_uses_temporary_admin_account_and_blocks_uid_mismatch(self):
+        from cryptography.hazmat.primitives import serialization
+        from oopz_sdk.auth import OopzLoginCredentials
+        from oopz_sdk.exceptions import OopzAuthError
+
+        import infrastructure.config.settings as settings_store
+        from interfaces.web.admin import config as admin_config
+
+        pem = make_config().private_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("utf-8")
+
+        creds_b = OopzLoginCredentials(
+            device_id="dev-b",
+            person_uid="uid-b",
+            jwt_token="jwt-b-1",
+            private_key_pem=pem,
+            app_version="69514",
+        )
+        creds_b_refreshed = OopzLoginCredentials(
+            device_id="dev-b",
+            person_uid="uid-b",
+            jwt_token="jwt-b-2",
+            private_key_pem=pem,
+            app_version="69514",
+        )
+        creds_a_wrong = OopzLoginCredentials(
+            device_id="dev-a",
+            person_uid="uid-a",
+            jwt_token="jwt-a-9",
+            private_key_pem=pem,
+            app_version="69514",
+        )
+
+        # 1) 后台登录路由应把本次输入的账号密码传给 _refresh_oopz_runtime
+        req = Mock()
+        req.json = AsyncMock(return_value={"phone": "13800000002", "password": "pw-b"})
+        with (
+            patch.dict(admin_config.cfg.OOPZ_CONFIG, {"login_phone": "13800000001", "login_password": "pw-a"}, clear=True),
+            patch("oopz_sdk.auth.login_with_password", AsyncMock(return_value=creds_b)) as route_login,
+            patch.object(admin_config, "_refresh_oopz_runtime", AsyncMock(return_value=({"config": True, "sdk_session": True}, ["settings.yaml"]))) as refresh_mock,
+        ):
+            resp = await admin_config.admin_oopz_login(req)
+        self.assertEqual(resp.status_code, 200)
+        route_login.assert_awaited_once_with("13800000002", "pw-b", timeout=90.0)
+        assert refresh_mock.await_args is not None
+        self.assertEqual(refresh_mock.await_args.kwargs["login_account"], ("13800000002", "pw-b"))
+
+        # 2) 配置里仍是账号 A，但传入 login_account=(B) 后，续期应使用 B，且不改配置里的账密
+        fake_oopz = {
+            "device_id": "dev-a",
+            "person_uid": "uid-a",
+            "jwt_token": "jwt-a",
+            "login_phone": "13800000001",
+            "login_password": "pw-a",
+            "base_url": "https://gateway.oopz.cn",
+            "app_version": "69514",
+            "proxy": False,
+        }
+        login_mock = AsyncMock(side_effect=[creds_b_refreshed, creds_a_wrong])
+        persist_mock = AsyncMock()
+        with (
+            patch.dict(settings_store.OOPZ_CONFIG, fake_oopz, clear=True),
+            patch.object(oopz_session, "login_with_password", login_mock),
+            patch.object(oopz_session, "_persist_credentials", persist_mock),
+            patch.object(oopz_session, "_load_private_key", return_value=None),
+        ):
+            config, _proxy, _raw = await oopz_session.build_bot_config(
+                creds_b,
+                login_account=("13800000002", "pw-b"),
+            )
+            assert config._auth_relogin is not None
+
+            refreshed = await config._auth_relogin()
+            self.assertEqual(refreshed.person_uid, "uid-b")
+            self.assertEqual(login_mock.await_args_list[0].args, ("13800000002", "pw-b"))
+            persist_mock.assert_awaited_once_with(creds_b_refreshed, login_phone="13800000002")
+            self.assertEqual(settings_store.OOPZ_CONFIG["login_phone"], "13800000001")
+            self.assertEqual(settings_store.OOPZ_CONFIG["login_password"], "pw-a")
+
+            # 3) 若续期意外返回了另一个 UID，必须在写回凭据前报错拦截
+            persist_mock.reset_mock()
+            with self.assertRaises(OopzAuthError):
+                await config._auth_relogin()
+            persist_mock.assert_not_awaited()
+
+    async def test_restart_after_temp_account_switch_relogins_configured_account(self):
+        import base64
+        import json
+        import tempfile
+        import time
+
+        from cryptography.hazmat.primitives import serialization
+        from oopz_sdk.auth import OopzLoginCredentials
+
+        import infrastructure.config.settings as settings_store
+        from infrastructure.oopz import credentials as creds_store
+
+        def _make_jwt(exp_ts: int) -> str:
+            header = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
+            body = base64.urlsafe_b64encode(json.dumps({"exp": exp_ts}).encode()).decode().rstrip("=")
+            return f"{header}.{body}.sig"
+
+        pem = make_config().private_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("utf-8")
+        fresh_exp = int(time.time()) + 86400 * 7
+        jwt_b = _make_jwt(fresh_exp)
+        jwt_a = _make_jwt(fresh_exp)
+        creds_a = OopzLoginCredentials(
+            device_id="dev-a",
+            person_uid="uid-a",
+            jwt_token=jwt_a,
+            private_key_pem=pem,
+            app_version="69514",
+        )
+        creds_b = OopzLoginCredentials(
+            device_id="dev-b",
+            person_uid="uid-b",
+            jwt_token=jwt_b,
+            private_key_pem=pem,
+            app_version="69514",
+        )
+
+        # 1) save_credentials 记录 credential_phone，且不把密码写入 settings.yaml
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = str(Path(tmpdir) / "settings.yaml")
+            key_path = str(Path(tmpdir) / "private_key.pem")
+            Path(cfg_path).write_text("oopz:\n  login_phone: '13800000001'\n  login_password: 'pw-a'\n", encoding="utf-8")
+            with (
+                patch.object(creds_store, "CONFIG_PATH", cfg_path),
+                patch.object(creds_store, "PRIVATE_KEY_PATH", key_path),
+                patch.dict(settings_store.OOPZ_CONFIG, {"login_phone": "13800000001", "login_password": "pw-a"}, clear=True),
+            ):
+                creds_store.save_credentials(creds_b, login_phone="13800000002")
+                self.assertEqual(settings_store.OOPZ_CONFIG["credential_phone"], "13800000002")
+                saved_yaml = Path(cfg_path).read_text(encoding="utf-8")
+                self.assertIn("credential_phone: '13800000002'", saved_yaml)
+                self.assertIn("login_phone: '13800000001'", saved_yaml)
+
+                # 抓包工具未传手机号写入其他账号凭据时，必须清空残留的旧 credential_phone
+                creds_store.save_credentials(
+                    {"person_uid": "uid-b", "device_id": "dev-b", "jwt_token": jwt_b},
+                    require_private_key=False,
+                )
+                self.assertEqual(settings_store.OOPZ_CONFIG["credential_phone"], "")
+                cleared_yaml = Path(cfg_path).read_text(encoding="utf-8")
+                self.assertIn("credential_phone: ''", cleared_yaml)
+                self.assertNotIn("credential_phone: '13800000002'", cleared_yaml)
+
+        # 2) 重启时磁盘里是未过期的 B JWT，但配置账号是 A：应启动阶段切回 A，后续续期不触发 UID 冲突
+        mismatch_oopz = {
+            "device_id": "dev-b",
+            "person_uid": "uid-b",
+            "jwt_token": jwt_b,
+            "credential_phone": "13800000002",
+            "login_phone": "13800000001",
+            "login_password": "pw-a",
+            "base_url": "https://gateway.oopz.cn",
+            "app_version": "69514",
+            "proxy": False,
+        }
+        login_mock = AsyncMock(side_effect=[creds_a, creds_a])
+        persist_mock = AsyncMock()
+        with (
+            patch.dict(settings_store.OOPZ_CONFIG, mismatch_oopz, clear=True),
+            patch.object(oopz_session, "login_with_password", login_mock),
+            patch.object(oopz_session, "_persist_credentials", persist_mock),
+            patch.object(oopz_session, "_load_private_key", return_value=make_config().private_key),
+        ):
+            config, _proxy, _raw = await oopz_session.build_bot_config()
+            self.assertEqual(config.person_uid, "uid-a")
+            self.assertEqual(login_mock.await_args_list[0].args, ("13800000001", "pw-a"))
+            self.assertIsNone(login_mock.await_args_list[0].kwargs["device_id"])
+            persist_mock.assert_awaited_once_with(creds_a, login_phone="13800000001")
+            assert config._auth_relogin is not None
+            relogged = await config._auth_relogin()
+            self.assertEqual(relogged.person_uid, "uid-a")
+
+        # 3) 归属账号与配置账号一致且 JWT 未过期时，启动直接复用，不打登录接口
+        matched_oopz = {**mismatch_oopz, "device_id": "dev-a", "person_uid": "uid-a", "jwt_token": jwt_a, "credential_phone": "13800000001"}
+        login_matched = AsyncMock()
+        with (
+            patch.dict(settings_store.OOPZ_CONFIG, matched_oopz, clear=True),
+            patch.object(oopz_session, "login_with_password", login_matched),
+            patch.object(oopz_session, "_load_private_key", return_value=make_config().private_key),
+        ):
+            config_matched, _proxy, _raw = await oopz_session.build_bot_config()
+            self.assertEqual(config_matched.person_uid, "uid-a")
+            login_matched.assert_not_awaited()
+            self.assertIsNotNone(config_matched._auth_relogin)
+
+        # 4) 老配置或抓包写入后 credential_phone 为空且配置了自动登录账号时，启动应重登并写回归属
+        unknown_owner_oopz = {**mismatch_oopz, "credential_phone": ""}
+        login_unknown = AsyncMock(return_value=creds_a)
+        persist_unknown = AsyncMock()
+        with (
+            patch.dict(settings_store.OOPZ_CONFIG, unknown_owner_oopz, clear=True),
+            patch.object(oopz_session, "login_with_password", login_unknown),
+            patch.object(oopz_session, "_persist_credentials", persist_unknown),
+            patch.object(oopz_session, "_load_private_key", return_value=make_config().private_key),
+        ):
+            config_unknown, _proxy, _raw = await oopz_session.build_bot_config()
+            self.assertEqual(config_unknown.person_uid, "uid-a")
+            login_unknown.assert_awaited_once_with("13800000001", "pw-a", device_id=None, timeout=20)
+            persist_unknown.assert_awaited_once_with(creds_a, login_phone="13800000001")
+
+        # 5) 账号不一致且启动重登失败时，不把错配的续期回调绑到旧账号会话上
+        login_failed = AsyncMock(side_effect=RuntimeError("network down"))
+        with (
+            patch.dict(settings_store.OOPZ_CONFIG, mismatch_oopz, clear=True),
+            patch.object(oopz_session, "login_with_password", login_failed),
+            patch.object(oopz_session, "_load_private_key", return_value=make_config().private_key),
+        ):
+            config_degraded, _proxy, _raw = await oopz_session.build_bot_config()
+            self.assertEqual(config_degraded.person_uid, "uid-b")
+            self.assertIsNone(config_degraded._auth_relogin)
+
+    async def test_refresh_oopz_runtime_invalidates_joined_areas_cache_on_account_switch(self):
+        from types import SimpleNamespace
+
+        from interfaces.web.admin.members import _members as members_mod
+        from interfaces.web.admin.shared import _oopz as admin_oopz
+
+        members_mod._areas_cache.invalidate()
+        members_mod._area_meta_cache.invalidate()
+        self.addCleanup(members_mod._areas_cache.invalidate)
+        self.addCleanup(members_mod._area_meta_cache.invalidate)
+
+        bot_a = SimpleNamespace(
+            config=SimpleNamespace(person_uid="uid-a"),
+            areas=SimpleNamespace(
+                get_joined_areas=AsyncMock(
+                    return_value=[SimpleNamespace(area_id="area-a", name="域A", code="A", avatar="")]
+                )
+            ),
+        )
+        bot_b = SimpleNamespace(
+            config=SimpleNamespace(person_uid="uid-b"),
+            areas=SimpleNamespace(
+                get_joined_areas=AsyncMock(
+                    return_value=[SimpleNamespace(area_id="area-b", name="域B", code="B", avatar="")]
+                )
+            ),
+        )
+
+        gateway: Any = SimpleNamespace(bot=bot_a, rebuild_credentials=None)
+
+        async def _rebuild_same(_creds, **_kwargs):
+            return []
+
+        async def _rebuild_switch(_creds, **_kwargs):
+            gateway.bot = bot_b
+            return ["settings.yaml"]
+
+        # 先用账号 A 填充已加入域缓存与域元数据缓存
+        areas_before = await members_mod._joined_areas(gateway)
+        self.assertEqual([a["id"] for a in areas_before], ["area-a"])
+        members_mod._area_meta_cache.set("area-a", {"ok": True, "area": "area-a", "roles": []})
+
+        # 同账号刷新凭据不应清空缓存
+        gateway.rebuild_credentials = _rebuild_same
+        with (
+            patch.object(admin_oopz, "_get_sender", return_value=gateway),
+            patch.object(admin_oopz, "_apply_oopz_config_updates", return_value=True),
+        ):
+            await admin_oopz._refresh_oopz_runtime(cast(Any, {"person_uid": "uid-a", "jwt_token": "tok-a2"}))
+        self.assertIsNotNone(members_mod._areas_cache.get("all"))
+        self.assertIsNotNone(members_mod._area_meta_cache.get("area-a"))
+
+        # 切换到不同账号 B 时，缓存必须失效并立即查出新账号的域
+        gateway.rebuild_credentials = _rebuild_switch
+        with (
+            patch.object(admin_oopz, "_get_sender", return_value=gateway),
+            patch.object(admin_oopz, "_apply_oopz_config_updates", return_value=True),
+        ):
+            await admin_oopz._refresh_oopz_runtime(
+                cast(Any, {"person_uid": "uid-b", "jwt_token": "tok-b"}),
+                login_account=("13800000002", "pw-b"),
+            )
+        self.assertIsNone(members_mod._areas_cache.get("all"))
+        self.assertIsNone(members_mod._area_meta_cache.get("area-a"))
+
+        areas_after = await members_mod._joined_areas(gateway)
+        self.assertEqual([a["id"] for a in areas_after], ["area-b"])
+        bot_b.areas.get_joined_areas.assert_awaited_once()

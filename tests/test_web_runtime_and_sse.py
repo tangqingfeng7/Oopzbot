@@ -711,6 +711,111 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 disconnected.set()
                 await asyncio.wait_for(stream_task, timeout=3.0)
 
+    async def test_rotated_link_idle_release_and_zero_ttl_clearing(self) -> None:
+        import time
+        from typing import cast
+
+        from infrastructure.music.handler import MusicHandler
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
+        from infrastructure.redis.music_queue import QueueManager
+        from interfaces.web import web_link_token
+
+        redis = _InMemoryRedis()
+        q = QueueManager("area-1")
+        q.client = AsyncMock(return_value=redis)  # type: ignore[method-assign]
+        handler = MusicHandler.__new__(MusicHandler)
+        handler._playlist_idle_since = time.time() - 3600
+        handler._web_link_released_due_to_idle = False
+        handler._released_web_token = ""
+        handler.playback = cast(Any, SimpleNamespace(is_playing=AsyncMock(return_value=False)))
+
+        # 1) token_ttl_seconds 改为 0 后复用令牌，必须清除 Redis 中的旧 TTL
+        await web_link_token.clear_token(redis_client=redis)
+        tok1 = await web_link_token.ensure_token(redis_client=redis, ttl_seconds=60)
+        self.assertIn(web_link_token.KEY_WEB_ACCESS_TOKEN, redis._expires_at)
+        tok1_reused = await web_link_token.ensure_token(redis_client=redis, ttl_seconds=0)
+        self.assertEqual(tok1_reused, tok1)
+        self.assertNotIn(web_link_token.KEY_WEB_ACCESS_TOKEN, redis._expires_at)
+
+        # 2) 队列已空闲超时，后台重置令牌后应以新令牌签发时间为起点，不立即回收
+        with patch("infrastructure.music.handler.WEB_PLAYER_CONFIG", {"link_idle_release_seconds": 300}):
+            await web_link_token.clear_token(redis_client=redis)
+            tok2 = await web_link_token.ensure_token(redis_client=redis, ttl_seconds=0)
+            await handler._release_web_link_if_needed(queue=q)
+            self.assertEqual(await web_link_token.get_token(redis_client=redis), tok2)
+
+            # 超过空闲阈值后应回收 tok2
+            stale_ts = time.time() - 400
+            await redis.set(web_link_token.KEY_WEB_LAST_ACCESS, str(stale_ts))
+            web_link_token._memory_last_access = stale_ts
+            await handler._release_web_link_if_needed(queue=q)
+            self.assertEqual(await web_link_token.get_token(redis_client=redis), "")
+            self.assertTrue(handler._web_link_released_due_to_idle)
+
+            # 3) 已回收后再次后台重置签发 tok3：刚签发时保留，超时后照常回收（不因旧标记永久跳过）
+            await web_link_token.clear_token(redis_client=redis)
+            tok3 = await web_link_token.ensure_token(redis_client=redis, ttl_seconds=0)
+            await handler._release_web_link_if_needed(queue=q)
+            self.assertEqual(await web_link_token.get_token(redis_client=redis), tok3)
+
+            await redis.set(web_link_token.KEY_WEB_LAST_ACCESS, str(stale_ts))
+            web_link_token._memory_last_access = stale_ts
+            await handler._release_web_link_if_needed(queue=q)
+            self.assertEqual(await web_link_token.get_token(redis_client=redis), "")
+
+    async def test_admin_player_link_includes_resolved_area_or_returns_warning(self) -> None:
+        from infrastructure.redis.memory_fallback import _InMemoryRedis
+        from interfaces.web import web_link_token, web_player
+        from interfaces.web.admin import music as admin_music
+
+        redis = _InMemoryRedis()
+        await web_link_token.clear_token(redis_client=redis)
+        runtime = self._make_runtime(redis)
+        app = web_player.create_web_app(runtime)
+        transport = httpx.ASGITransport(app=app)
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            with (
+                patch.object(web_player.cfg, "admin_enabled", return_value=True),
+                patch.object(web_player, "is_admin_authorized", return_value=True),
+                patch.object(admin_music, "_get_redis", AsyncMock(return_value=redis)),
+                patch.object(
+                    admin_music,
+                    "_music_area_context",
+                    AsyncMock(return_value={"area": "area-default", "source": "default_area"}),
+                ),
+            ):
+                rot = await client.post("/admin/api/player/link/rotate", json={})
+                self.assertEqual(rot.status_code, 200)
+                rot_body = rot.json()
+                self.assertEqual(rot_body["area"], "area-default")
+                self.assertEqual(rot_body["warning"], "")
+                self.assertIn("?area=area-default", rot_body["url"])
+
+                # 用返回的相对路径打开播放器页面，状态接口应直接返回 200 而非 409
+                page = await client.get(rot_body["path"])
+                self.assertEqual(page.status_code, 200)
+                self.assertIn('"area-default"', page.text)
+                status = await client.get("/api/status?area=area-default")
+                self.assertEqual(status.status_code, 200)
+
+            # 无法解析域时应给出明确提示
+            with (
+                patch.object(web_player.cfg, "admin_enabled", return_value=True),
+                patch.object(web_player, "is_admin_authorized", return_value=True),
+                patch.object(admin_music, "_get_redis", AsyncMock(return_value=redis)),
+                patch.object(
+                    admin_music,
+                    "_music_area_context",
+                    AsyncMock(return_value={"area": "", "source": "none"}),
+                ),
+            ):
+                link_res = await client.get("/admin/api/player/link")
+                self.assertEqual(link_res.status_code, 200)
+                link_body = link_res.json()
+                self.assertEqual(link_body["area"], "")
+                self.assertTrue(link_body["warning"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -201,6 +201,48 @@ class AreaInvitePersistenceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await AreaInviteRequestDB.mark_processed("kz0nlt", "accepted"))
         self.assertEqual(await AreaInviteRequestDB.list_pending(), [])
 
+    async def test_unverified_invite_captured_on_timeout_and_resolved_on_list_and_expiry_persisted(self) -> None:
+        from application.services.area_invite_inbox import UNVERIFIED_INVITE_STATUS
+
+        sender = SimpleNamespace(
+            get_area_invite_detail=AsyncMock(side_effect=TimeoutError("codeDetail timeout")),
+            bot=SimpleNamespace(areas=SimpleNamespace(get_joined_areas=AsyncMock(return_value=[]))),
+        )
+        resolver = SimpleNamespace(
+            ensure_users=AsyncMock(return_value={"user-1": "邀请人"}),
+            user_cached=Mock(return_value="邀请人"),
+        )
+        with patch("application.services.area_invite_inbox.get_resolver", return_value=resolver):
+            captured = await capture_private_area_invites(
+                sender,
+                {
+                    "content": "https://oopz.cn/i/kz0nlt",
+                    "person": "user-1",
+                    "messageId": "m-1",
+                    "timestamp": "1770000000000",
+                },
+            )
+        self.assertEqual(captured, 1)
+        rows = await AreaInviteRequestDB.list_pending()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["invite_status"], UNVERIFIED_INVITE_STATUS)
+
+        # 详情接口恢复后，更新待核验记录并持久化失效状态
+        self.assertTrue(await AreaInviteRequestDB.update_pending_detail("kz0nlt", INVITE_DETAIL))
+        refreshed = await AreaInviteRequestDB.get_pending("kz0nlt")
+        assert refreshed is not None
+        self.assertEqual(refreshed["invite_status"], "INVITE_NORMAL")
+        self.assertEqual(refreshed["area_id"], "area-1")
+
+        self.assertTrue(
+            await AreaInviteRequestDB.update_pending_detail(
+                "kz0nlt", {**INVITE_DETAIL, "status": "INVITE_EXPIRED"}
+            )
+        )
+        expired = await AreaInviteRequestDB.get_pending("kz0nlt")
+        assert expired is not None
+        self.assertEqual(expired["invite_status"], "INVITE_EXPIRED")
+
 
 class AdminAreaInviteApiTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -303,6 +345,54 @@ class AdminAreaInviteApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         mark_processed.assert_awaited_once_with("kz0nlt", "rejected")
         sender.bot.areas.enter_area.assert_not_awaited()
+
+    def test_list_rechecks_unverified_and_accept_persists_expired_status(self) -> None:
+        from application.services.area_invite_inbox import UNVERIFIED_INVITE_STATUS
+
+        unverified_row = {
+            **PENDING_ROW,
+            "invite_status": UNVERIFIED_INVITE_STATUS,
+            "area_id": "",
+            "area_name": "",
+            "is_area_invite": 0,
+        }
+        sender = SimpleNamespace(
+            get_area_invite_detail=AsyncMock(
+                side_effect=[
+                    INVITE_DETAIL,
+                    {**INVITE_DETAIL, "status": "INVITE_EXPIRED"},
+                ]
+            ),
+            bot=SimpleNamespace(
+                areas=SimpleNamespace(
+                    get_joined_areas=AsyncMock(return_value=[]),
+                    enter_area=AsyncMock(),
+                )
+            ),
+        )
+        with (
+            patch.object(AreaInviteRequestDB, "list_pending", new=AsyncMock(return_value=[unverified_row])),
+            patch.object(AreaInviteRequestDB, "update_pending_detail", new=AsyncMock(return_value=True)) as update_detail,
+        ):
+            list_resp = self._request(sender, "GET", "/admin/api/area-invites")
+
+        self.assertEqual(list_resp.status_code, 200)
+        item = list_resp.json()["invites"][0]
+        self.assertTrue(item["canAccept"])
+        self.assertEqual(item["area"], "area-1")
+        update_detail.assert_awaited_once()
+
+        with (
+            patch.object(AreaInviteRequestDB, "get_pending", new=AsyncMock(return_value=PENDING_ROW)),
+            patch.object(AreaInviteRequestDB, "update_pending_detail", new=AsyncMock(return_value=True)) as update_expired,
+        ):
+            accept_resp = self._request(sender, "POST", "/admin/api/area-invites/accept", {"code": "kz0nlt"})
+
+        self.assertEqual(accept_resp.status_code, 409)
+        self.assertFalse(accept_resp.json()["invite"]["canAccept"])
+        update_expired.assert_awaited_once()
+        assert update_expired.await_args is not None
+        self.assertEqual(update_expired.await_args.args[1]["status"], "INVITE_EXPIRED")
 
     def test_join_area_by_direct_id(self) -> None:
         areas_svc = SimpleNamespace(

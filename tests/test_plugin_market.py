@@ -784,6 +784,102 @@ class PluginMarketCoreTest(unittest.IsolatedAsyncioTestCase):
         finally:
             settings_store.set_env_locked_fields(saved_locked)
 
+    async def test_update_all_rechecks_running_state_after_download_and_serializes_with_toggle(self) -> None:
+        import asyncio
+
+        zip_v1, sha_v1 = _make_plugin_zip("demo_race", "1.0.0")
+        zip_v2, sha_v2 = _make_plugin_zip("demo_race", "2.0.0")
+        zip_v3, sha_v3 = _make_plugin_zip("demo_race", "3.0.0")
+        reg_url = "https://registry.example.test/race.json"
+        dl_v1 = "https://registry.example.test/demo_race-1.0.0.zip"
+        dl_v2 = "https://registry.example.test/demo_race-2.0.0.zip"
+        dl_v3 = "https://registry.example.test/demo_race-3.0.0.zip"
+
+        self._configure_sources([{"id": "official", "name": "官方", "url": reg_url, "enabled": True}])
+        registry_doc: dict[str, object] = {
+            "schema_version": 1,
+            "plugins": [
+                {
+                    "id": "demo_race",
+                    "name": "Demo Race",
+                    "version": "1.0.0",
+                    "description": "v1",
+                    "author": "Test",
+                    "download_url": dl_v1,
+                    "sha256": sha_v1,
+                    "size": len(zip_v1),
+                }
+            ],
+        }
+        fetcher = _MemoryFetcher({reg_url: registry_doc}, {dl_v1: zip_v1, dl_v2: zip_v2, dl_v3: zip_v3})
+        market = PluginMarketService(
+            plugins_dir=self.plugins_dir,
+            project_root=str(self.root),
+            settings_path=str(self.settings_path),
+            http_fetcher=fetcher,
+        )
+        runtime = PluginRuntime(plugins_dir=str(self.plugins_dir), state_path=self.state_path, market=market)
+        self.addAsyncCleanup(runtime.stop)
+
+        res_install = await market.install("demo_race", runtime=runtime)
+        self.assertTrue(res_install.ok, res_install.message)
+        res_unload = await runtime.unload("demo_race")
+        self.assertTrue(res_unload.ok, res_unload.message)
+        self.assertIsNone(runtime.registry.get("demo_race"))
+
+        # 1) 停用状态下点批量升级，下载期间手动启用旧版 -> 升级后必须重载为 v2.0.0
+        plugins_list = registry_doc["plugins"]
+        assert isinstance(plugins_list, list)
+        plugins_list[0].update(version="2.0.0", download_url=dl_v2, sha256=sha_v2, size=len(zip_v2))
+        orig_stage = market._stage_entry
+        download_started = asyncio.Event()
+        allow_finish = asyncio.Event()
+
+        async def _paused_stage(entry, *, installed_at=None):
+            download_started.set()
+            await allow_finish.wait()
+            return await orig_stage(entry, installed_at=installed_at)
+
+        with patch.object(market, "_stage_entry", side_effect=_paused_stage):
+            update_task = asyncio.create_task(market.update_all(runtime=runtime))
+            await download_started.wait()
+            load_res = await runtime.load("demo_race")
+            self.assertTrue(load_res.ok, load_res.message)
+            loaded_v1 = runtime.registry.get("demo_race")
+            assert loaded_v1 is not None
+            self.assertEqual(loaded_v1.metadata.version, "1.0.0")
+
+            allow_finish.set()
+            summary = await update_task
+
+        self.assertTrue(summary["ok"], summary)
+        self.assertEqual(summary["updated"], 1)
+        loaded_v2 = runtime.registry.get("demo_race")
+        assert loaded_v2 is not None
+        self.assertEqual(loaded_v2.metadata.version, "2.0.0")
+
+        # 2) 运行状态下升级，下载期间手动停用 -> 升级后磁盘是 v3.0.0，内存保持停用
+        plugins_list[0].update(version="3.0.0", download_url=dl_v3, sha256=sha_v3, size=len(zip_v3))
+        download_started.clear()
+        allow_finish.clear()
+
+        with patch.object(market, "_stage_entry", side_effect=_paused_stage):
+            update_task2 = asyncio.create_task(market.update("demo_race", runtime=runtime))
+            await download_started.wait()
+            unload_res = await runtime.unload("demo_race")
+            self.assertTrue(unload_res.ok, unload_res.message)
+            self.assertIsNone(runtime.registry.get("demo_race"))
+
+            allow_finish.set()
+            res_v3 = await update_task2
+
+        self.assertTrue(res_v3.ok, res_v3.message)
+        self.assertFalse(res_v3.loaded)
+        self.assertIsNone(runtime.registry.get("demo_race"))
+        meta = read_install_meta(self.plugins_dir / "demo_race")
+        assert meta is not None
+        self.assertEqual(meta.version, "3.0.0")
+
 
 if __name__ == "__main__":
     unittest.main()

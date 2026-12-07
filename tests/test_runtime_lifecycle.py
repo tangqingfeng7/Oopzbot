@@ -478,6 +478,94 @@ class WebPlayerSignalAndStartupLifecycleTest(unittest.IsolatedAsyncioTestCase):
             await service.stop(timeout=2.0)
             signal.signal(signal.SIGINT, prev_sigint)
 
+    async def test_context_builder_continues_when_populate_names_fails_but_reraises_auth_error(self) -> None:
+        from oopz_sdk.exceptions import OopzApiError, OopzAuthError
+
+        from application.lifecycle.context_builder import AppContextBuilder
+        from application.lifecycle.task_supervisor import TaskSupervisor
+
+        async def _build_with(error: Exception):
+            populate_mock = AsyncMock(side_effect=error)
+            gateway = SimpleNamespace(
+                _proxy_value=False,
+                bot=SimpleNamespace(
+                    voice=mock.Mock(),
+                    areas=SimpleNamespace(populate_names=populate_mock),
+                ),
+                bind_auto_recall_scheduler=mock.Mock(),
+            )
+            fake_session = SimpleNamespace(
+                sender=gateway,
+                voice=None,
+                on_voice_disconnect=None,
+                start=AsyncMock(),
+                stop=AsyncMock(),
+            )
+            fake_handler = SimpleNamespace(
+                start=AsyncMock(),
+                services=SimpleNamespace(safety=SimpleNamespace(recall_scheduler=mock.Mock())),
+                infrastructure=SimpleNamespace(
+                    music=SimpleNamespace(invalidate_voice_session=AsyncMock()),
+                    plugins=SimpleNamespace(stop=AsyncMock()),
+                ),
+            )
+            supervisor = TaskSupervisor()
+            with (
+                mock.patch("application.lifecycle.context_builder.env_flag", return_value=True),
+                mock.patch("application.lifecycle.context_builder.OopzSession.create", AsyncMock(return_value=fake_session)),
+                mock.patch("application.lifecycle.context_builder.CommandHandler", return_value=fake_handler),
+                mock.patch("application.lifecycle.context_builder.get_resolver", return_value=SimpleNamespace(bind_gateway=AsyncMock(), set_area=mock.Mock(), set_channel=mock.Mock())),
+                mock.patch("application.lifecycle.context_builder.start_area_join_notifier", return_value=None),
+            ):
+                ctx = await AppContextBuilder().build(supervisor)
+                return ctx, fake_session, supervisor
+
+        # 1) 单个域 403 不应中断启动
+        ctx, session_ok, sup_ok = await _build_with(OopzApiError("403 forbidden"))
+        try:
+            session_ok.stop.assert_not_awaited()
+            self.assertIs(ctx.client, session_ok)
+        finally:
+            assert ctx.dispatcher is not None
+            await ctx.dispatcher.stop(timeout=1.0)
+            await sup_ok.close(timeout=1.0)
+
+        # 2) 鉴权异常仍必须向上抛出并清理已建资源
+        with self.assertRaises(OopzAuthError):
+            await _build_with(OopzAuthError("401 unauthorized"))
+
+    async def test_bootstrap_cancels_startup_step_and_stops_when_signal_arrives(self) -> None:
+        from application.bootstrap import BotApplication
+
+        app = BotApplication()
+        started_netease = asyncio.Event()
+        netease_cancelled = asyncio.Event()
+
+        async def _slow_netease_start() -> None:
+            started_netease.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                netease_cancelled.set()
+                raise
+
+        app._install_signal_handlers = mock.Mock()  # type: ignore[method-assign]
+        app._startup_resources = cast(Any, SimpleNamespace(build=AsyncMock()))
+        app._netease_runtime = cast(Any, SimpleNamespace(start=AsyncMock(side_effect=_slow_netease_start), stop=AsyncMock()))
+        app._context_builder = cast(Any, SimpleNamespace(build=AsyncMock()))
+        app._background_services = cast(Any, SimpleNamespace(start=AsyncMock()))
+        app._shutdown = cast(Any, SimpleNamespace(stop=AsyncMock()))
+
+        run_task = asyncio.create_task(app.run())
+        await asyncio.wait_for(started_netease.wait(), timeout=2.0)
+        app._stop_event.set()
+        await asyncio.wait_for(run_task, timeout=2.0)
+
+        self.assertTrue(netease_cancelled.is_set())
+        app._context_builder.build.assert_not_awaited()
+        app._background_services.start.assert_not_awaited()
+        app._shutdown.stop.assert_awaited_once()
+
 
 if __name__ == "__main__":
     unittest.main()

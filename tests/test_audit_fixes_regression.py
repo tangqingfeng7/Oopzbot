@@ -619,6 +619,33 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(handler._voice_channel_id)
         self.assertIn("AREA1", changed)
 
+    async def test_stop_clears_session_and_queue_even_when_voice_leave_times_out(self) -> None:
+        redis = _InMemoryRedis()
+        handler = self._make_handler(redis)
+        queue = QueueManager("AREA1")
+        handler._queue_cache["AREA1"] = queue
+        handler.voice.service.leave = AsyncMock(side_effect=asyncio.TimeoutError("leave timeout"))
+
+        with (
+            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
+        ):
+            await queue.set_current({"song_id": "1", "name": "Playing"})
+            await queue.add_to_queue({"song_id": "2", "name": "Queued"})
+
+            svc = PlaybackControlService(redis, command_dispatcher=handler.dispatch_web_command)
+            res = await svc.control(action="stop", payload={}, area="AREA1")
+
+            self.assertFalse(res["ok"])
+            self.assertTrue(res["stopped"])
+            self.assertFalse(res["left_voice"])
+            self.assertTrue(res["queue_cleared"])
+            self.assertEqual(res["error"], "播放已停止，退出语音频道失败")
+            self.assertIsNone(handler._voice_channel_id)
+            self.assertIsNone(handler._voice_channel_area)
+            self.assertEqual(await queue.get_queue_length(), 0)
+            self.assertIsNone(await queue.get_current())
+
     async def test_worth_3_empty_next_delete_timeout_does_not_misreport_or_replay_in_single_loop(self) -> None:
         redis = _InMemoryRedis()
         handler = self._make_handler(redis)
@@ -1231,13 +1258,36 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         from application.services.safety.recall_service import MessageLookupService, RecallService
 
         recall_mock = AsyncMock(return_value=SimpleNamespace(ok=True, message=""))
-        remote_messages = [
+        remote_last_messages = [
+            SimpleNamespace(
+                message_id="m-normal-1",
+                channel="CH1",
+                area="AREA1",
+                content="hello",
+                timestamp="150",
+            ),
+            SimpleNamespace(
+                message_id="m-cmd-last",
+                channel="CH1",
+                area="AREA1",
+                content="/recall last",
+                timestamp="200",
+            ),
+        ]
+        remote_multi_messages = [
             SimpleNamespace(
                 message_id="m-remote",
                 channel="CH1",
                 area="AREA1",
                 content="older remote",
                 timestamp="100",
+            ),
+            SimpleNamespace(
+                message_id="m-normal-2",
+                channel="CH1",
+                area="AREA1",
+                content="second",
+                timestamp="250",
             ),
             SimpleNamespace(
                 message_id="m-cmd-multi",
@@ -1247,7 +1297,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
                 timestamp="300",
             ),
         ]
-        get_messages_mock = AsyncMock(return_value=remote_messages)
+        get_messages_mock = AsyncMock(side_effect=[remote_last_messages, remote_multi_messages, []])
         sender = SimpleNamespace(
             send_message=AsyncMock(),
             bot=SimpleNamespace(
@@ -1362,7 +1412,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         recalled_ids = [call.args[0] for call in recall_mock.await_args_list]
         self.assertEqual(recalled_ids, ["m-normal-2", "m-remote"])
         self.assertNotIn("m-cmd-multi", recalled_ids)
-        get_messages_mock.assert_awaited_once_with("AREA1", "CH1", 3)
+        self.assertEqual(get_messages_mock.await_args_list[-1].args, ("AREA1", "CH1", 12))
 
         # 3) 指定消息 ID 时保持原样撤回
         recall_mock.reset_mock()
@@ -1505,6 +1555,60 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("install", called_cmds[0])
             self.assertTrue(deploy.netease_deps_ready(target))
             self.assertTrue(deploy.netease_ready(target))
+
+    def test_deploy_start_redis_container_reuses_existing_and_mounts_named_volume(self) -> None:
+        import subprocess
+
+        import deploy
+
+        # 1) 同名容器已存在：直接 docker start 恢复，不执行 docker rm -f
+        cmds_existing: list[list[str]] = []
+
+        def _fake_run_start_ok(cmd: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            cmds_existing.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="oopzbot-redis\n", stderr="")
+
+        with (
+            patch.object(deploy, "docker_container_exists", return_value=True),
+            patch.object(deploy, "run", side_effect=_fake_run_start_ok),
+            patch.object(deploy, "wait_for_redis", return_value=True),
+        ):
+            self.assertTrue(deploy.start_redis_container())
+        self.assertEqual(cmds_existing, [["docker", "start", "oopzbot-redis"]])
+
+        # 2) 同名容器启动失败：报错并保留容器，不删不重建
+        cmds_fail: list[list[str]] = []
+
+        def _fake_run_start_fail(cmd: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+            cmds_fail.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="port in use")
+
+        with (
+            patch.object(deploy, "docker_container_exists", return_value=True),
+            patch.object(deploy, "run", side_effect=_fake_run_start_fail),
+            patch.object(deploy, "warn") as warn_mock,
+        ):
+            self.assertFalse(deploy.start_redis_container())
+        self.assertEqual(cmds_fail, [["docker", "start", "oopzbot-redis"]])
+        self.assertIn("port in use", warn_mock.call_args.args[0])
+
+        # 3) 首次创建：挂载固定命名卷 /data，不执行 docker rm -f
+        cmds_create: list[list[str]] = []
+
+        def _fake_quiet_ok(cmd: list[str]) -> bool:
+            cmds_create.append(cmd)
+            return True
+
+        with (
+            patch.object(deploy, "docker_container_exists", return_value=False),
+            patch.object(deploy, "configured_redis_password", return_value=""),
+            patch.object(deploy, "quiet_ok", side_effect=_fake_quiet_ok),
+            patch.object(deploy, "wait_for_redis", return_value=True),
+        ):
+            self.assertTrue(deploy.start_redis_container())
+        self.assertEqual(len(cmds_create), 1)
+        self.assertEqual(cmds_create[0][:4], ["docker", "run", "-d", "--name"])
+        self.assertIn(f"{deploy.REDIS_VOLUME_NAME}:/data", cmds_create[0])
 
     async def test_liked_list_chat_index_remains_bound_after_web_refresh(self) -> None:
         from infrastructure.music.handler import MusicHandler
@@ -1725,7 +1829,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         recall_svc = RecallService(runtime)
 
         await recall_svc.recall_message("last", "CH1", "AREA1", exclude_message_id="m-cmd-after-restart")
-        get_messages_mock.assert_awaited_once_with("AREA1", "CH1", 2)
+        get_messages_mock.assert_awaited_once_with("AREA1", "CH1", 11)
         recall_mock.assert_awaited_once_with(
             "m-before-restart",
             channel="CH1",
