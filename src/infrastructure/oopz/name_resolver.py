@@ -102,12 +102,17 @@ class NameResolver:
     def find_uid_by_name(self, name: str) -> str | None:
         if not name:
             return None
-        expected = name.casefold()
+        expected = name.strip().casefold()
+        if not expected:
+            return None
+        matches: list[str] = []
         for uid in dict.fromkeys([*self._config_users, *self._data["user_overrides"], *self._data["users"]]):
             current = self.user_cached(uid, fallback=False)
-            if current and current.casefold() == expected:
-                return uid
-        return None
+            if current and current.strip().casefold() == expected:
+                matches.append(uid)
+                if len(matches) > 1:
+                    return None
+        return matches[0] if len(matches) == 1 else None
 
     def register_id(self, category: str, id_val: str) -> None:
         if not category or not id_val:

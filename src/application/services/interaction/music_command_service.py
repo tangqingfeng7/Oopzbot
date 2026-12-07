@@ -49,14 +49,6 @@ class MusicCommandService:
             item = dict(song)
             item["platform"] = platform
             items.append(item)
-        self._runtime.services.interaction.selection.store(
-            user=user,
-            channel=channel,
-            area=area,
-            kind="song",
-            query=keyword,
-            items=items,
-        )
         lines = [f'搜歌 "{keyword}" - 找到 {len(results)} 首候选', "---"]
         for index, song in enumerate(items, 1):
             lines.append(
@@ -68,6 +60,14 @@ class MusicCommandService:
             "发送 `@bot 选歌 <编号>`、`@bot 选择 <编号>` 或 `/pick <编号>` 继续",
         ]
         await self._sender.send_message("\n".join(lines), channel=channel, area=area)
+        self._runtime.services.interaction.selection.store(
+            user=user,
+            channel=channel,
+            area=area,
+            kind="song",
+            query=keyword,
+            items=items,
+        )
 
     async def _play(self, keyword: str, channel: str, area: str, user: str) -> None:
         """解析平台前缀后调用多平台点歌。"""
@@ -115,8 +115,23 @@ class MusicCommandService:
         if not item:
             await self._sender.send_message(f"编号超出范围，请输入 1-{len(selection.items)}", channel=channel, area=area)
             return True
-        self._runtime.services.interaction.selection.clear(user, channel, area)
-        await self._music.play_song_choice(item, channel, area, user)
+        cleared = False
+
+        def _consume_selection() -> None:
+            nonlocal cleared
+            if not cleared:
+                cleared = True
+                self._runtime.services.interaction.selection.clear(user, channel, area)
+
+        committed = await self._music.play_song_choice(
+            item,
+            channel,
+            area,
+            user,
+            on_committed=_consume_selection,
+        )
+        if not cleared and committed is not False:
+            _consume_selection()
         return True
 
     async def handle_mention(self, text: str, channel: str, area: str, user: str) -> bool:

@@ -132,11 +132,27 @@ class ModerationService:
             await self._sender.send_message(f"{area_name} 当前无封禁用户。", channel=channel, area=area)
             return
 
+        entries: list[tuple[str, str]] = []
+        name_counts: dict[str, int] = {}
+        for item in blocks:
+            uid = str(item.uid).strip()
+            name = (
+                str(getattr(item, "name", "") or "").strip()
+                or str(resolver.user_cached(uid, fallback=False) or "").strip()
+            )
+            entries.append((uid, name))
+            if name:
+                key = name.casefold()
+                name_counts[key] = name_counts.get(key, 0) + 1
+
         lines = [f"{area_name} - 封禁列表（共 {len(blocks)} 人）", "---"]
-        for index, item in enumerate(blocks, 1):
-            uid = item.uid
-            name = resolver.user(uid)
-            display = f"{name} ({uid[:8]}...)" if name else uid[:16] + "..."
+        for index, (uid, name) in enumerate(entries, 1):
+            if name and name_counts.get(name.casefold(), 0) == 1:
+                display = f"{name} ({uid[:8]}...)"
+            elif name:
+                display = f"{name} ({uid})"
+            else:
+                display = uid
             lines.append(f"{index}. {display}")
 
         lines.append("--- 使用 /unblock 用户 或 @bot 解封 用户 解除封禁")

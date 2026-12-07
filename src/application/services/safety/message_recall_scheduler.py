@@ -25,12 +25,38 @@ class MessageRecallScheduler:
     """用单个 asyncio task 管理所有延迟撤回。"""
 
     def __init__(self, runtime: CommandRuntimeView):
+        self._runtime = runtime
         self._sender = sender_of(runtime)
         self._pending: list[_ScheduledRecall] = []
         self._worker: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._sequence = 0
         self._stopped = False
+
+    def _forget_recent_message(self, message_id: str) -> None:
+        target = str(message_id or "").strip()
+        if not target:
+            return
+        recent_messages = getattr(self._runtime, "recent_messages", None)
+        if recent_messages is None:
+            return
+        remove_by_id = getattr(recent_messages, "remove_by_id", None)
+        if callable(remove_by_id):
+            remove_by_id(target)
+            return
+        if isinstance(recent_messages, list):
+            recent_messages[:] = [
+                message for message in recent_messages
+                if str(message.get("messageId") or "") != target
+            ]
+            return
+        if hasattr(recent_messages, "clear") and hasattr(recent_messages, "extend"):
+            kept = [
+                message for message in list(recent_messages)
+                if str(message.get("messageId") or "") != target
+            ]
+            recent_messages.clear()
+            recent_messages.extend(kept)
 
     async def schedule_user_message_recall(
         self,
@@ -150,6 +176,7 @@ class MessageRecallScheduler:
                 result = await self._sender.bot.messages.recall_message(message_id=job.message_id, channel=job.channel, timestamp=job.timestamp, area=job.area)
                 if not result.ok:
                     raise RuntimeError(result.message or "撤回被拒绝")
+                self._forget_recent_message(job.message_id)
             except asyncio.CancelledError:
                 raise
             except Exception:

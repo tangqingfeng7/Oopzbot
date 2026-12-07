@@ -171,6 +171,13 @@ class MemberService:
             if candidates:
                 selection = self._selection_service()
                 if selection:
+                    lines = [f'找到多个匹配 "{target}" 的成员，请发送 `选择 <编号>` 继续:']
+                else:
+                    lines = [f'找到多个匹配 "{target}" 的成员:']
+                for index, candidate in enumerate(candidates, 1):
+                    lines.append(f"  {index}. {candidate['name']} ({candidate['uid'][:8]})")
+                await self._sender.send_message("\n".join(lines), channel=channel, area=area)
+                if selection:
                     selection.store(
                         user=user,
                         channel=channel,
@@ -179,12 +186,6 @@ class MemberService:
                         query=target,
                         items=candidates,
                     )
-                    lines = [f'找到多个匹配 "{target}" 的成员，请发送 `选择 <编号>` 继续:']
-                else:
-                    lines = [f'找到多个匹配 "{target}" 的成员:']
-                for index, candidate in enumerate(candidates, 1):
-                    lines.append(f"  {index}. {candidate['name']} ({candidate['uid'][:8]})")
-                await self._sender.send_message("\n".join(lines), channel=channel, area=area)
                 return
             await self._sender.send_message(f"找不到用户: {target}", channel=channel, area=area)
             return
@@ -216,21 +217,21 @@ class MemberService:
         if len(members) > 20:
             lines.append(f"  ... 还有 {len(members) - 20} 人")
 
-        if selection_items:
-            selection = self._selection_service()
-            if selection:
-                selection.store(
-                    user=user,
-                    channel=channel,
-                    area=area,
-                    kind="member",
-                    query=keyword,
-                    items=selection_items,
-                )
-                lines.append("")
-                lines.append("发送 `@bot 选择 <编号>` 或 `/pick <编号>` 查看对应成员资料")
+        selection = self._selection_service() if selection_items else None
+        if selection:
+            lines.append("")
+            lines.append("发送 `@bot 选择 <编号>` 或 `/pick <编号>` 查看对应成员资料")
 
         await self._sender.send_message("\n".join(lines), channel=channel, area=area)
+        if selection:
+            selection.store(
+                user=user,
+                channel=channel,
+                area=area,
+                kind="member",
+                query=keyword,
+                items=selection_items,
+            )
 
     async def handle_pick(self, index: int, channel: str, area: str, user: str) -> bool:
         """处理成员候选编号选择。"""

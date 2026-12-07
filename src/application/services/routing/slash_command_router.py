@@ -71,7 +71,15 @@ class SlashCommandRouter:
             (slash_of("plugin_remove"), lambda raw: self._actions.plugins.remove_plugin(raw, channel, area), "用法: /removeplugin <名> [--purge]"),
         )
 
-    def _exact_rules(self, channel: str, area: str, user: str, raw: str, message_id: str = ""):
+    def _exact_rules(
+        self,
+        channel: str,
+        area: str,
+        user: str,
+        raw: str,
+        message_id: str = "",
+        message_timestamp: str = "",
+    ):
         return (
             (slash_of("members"), lambda: self._actions.community.show_members(channel, area)),
             (slash_of("profile"), lambda: self._actions.community.show_profile(channel, area, user)),
@@ -95,7 +103,16 @@ class SlashCommandRouter:
             ),
             (slash_of("blocklist"), lambda: self._actions.moderation.show_block_list(channel, area)),
             (slash_of("autorecall"), lambda: self._actions.recall.configure_auto_recall(raw, channel, area)),
-            (slash_of("recall"), lambda: self._actions.recall.recall(raw or None, channel, area, exclude_message_id=message_id)),
+            (
+                slash_of("recall"),
+                lambda: self._actions.recall.recall(
+                    raw or None,
+                    channel,
+                    area,
+                    exclude_message_id=message_id,
+                    before_timestamp=message_timestamp,
+                ),
+            ),
             (slash_of("playing_state"), lambda: self._actions.interaction.configure_playing_state(raw, channel, area)),
             (slash_of("plugin_market"), lambda: self._actions.plugins.show_plugin_market(raw, channel, area)),
         )
@@ -156,6 +173,7 @@ class SlashCommandRouter:
         user: str,
         *,
         message_id: str = "",
+        message_timestamp: str = "",
     ) -> None:
         parts = content.split()
         if not parts:
@@ -193,7 +211,7 @@ class SlashCommandRouter:
         if await self._services.interaction.music.handle_slash(command, subcommand, arg, parts, channel, area, user):
             return
 
-        for aliases, callback in self._exact_rules(channel, area, user, raw, message_id):
+        for aliases, callback in self._exact_rules(channel, area, user, raw, message_id, message_timestamp):
             if await self._dispatch_exact(command, aliases, callback):
                 return
 

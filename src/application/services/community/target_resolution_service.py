@@ -48,7 +48,7 @@ class TargetResolutionService:
         resolver = get_resolver()
         names = await resolver.ensure_users(uids) if hasattr(resolver, "ensure_users") else {}
         candidates: list[tuple[str, str]] = []
-        keyword = name.lower()
+        keyword = name.strip().casefold()
 
         for uid in uids:
             display_name = (names.get(uid) or resolver.user_cached(uid)).strip()
@@ -60,7 +60,7 @@ class TargetResolutionService:
         exact_matches = [
             {"uid": uid, "name": display_name}
             for uid, display_name in candidates
-            if display_name and display_name.lower() == keyword
+            if display_name and display_name.casefold() == keyword
         ]
         if exact_matches:
             return exact_matches[:limit]
@@ -68,7 +68,7 @@ class TargetResolutionService:
         prefix_matches = [
             {"uid": uid, "name": display_name}
             for uid, display_name in candidates
-            if display_name and display_name.lower().startswith(keyword)
+            if display_name and display_name.casefold().startswith(keyword)
         ]
         if prefix_matches:
             return prefix_matches[:limit]
@@ -76,7 +76,7 @@ class TargetResolutionService:
         contains_matches = [
             {"uid": uid, "name": display_name}
             for uid, display_name in candidates
-            if display_name and keyword in display_name.lower()
+            if display_name and keyword in display_name.casefold()
         ]
         return contains_matches[:limit]
 
@@ -94,11 +94,49 @@ class TargetResolutionService:
         if re.fullmatch(UID_PATTERN, token):
             return token
 
-        uid = get_resolver().find_uid_by_name(token)
-        if uid:
-            return uid
+        if area:
+            return await self._resolve_from_area_members(text, area)
 
-        return await self._resolve_from_area_members(token, area)
+        return get_resolver().find_uid_by_name(text)
+
+    async def resolve_blocked_target(self, text: str, area: str | None = None) -> str | None:
+        """解析解封目标，有域上下文时在当前域封禁列表中按完整昵称匹配。"""
+        text = text.strip()
+        if not text:
+            return None
+
+        match = re.search(MENTION_PATTERN, text)
+        if match:
+            return match.group(1)
+
+        token = text.split()[0]
+        if re.fullmatch(UID_PATTERN, token):
+            return token
+
+        if not area:
+            return get_resolver().find_uid_by_name(text)
+
+        sender = self._sender()
+        if sender is None:
+            raise RuntimeError("成员查询服务未初始化")
+
+        blocks = await sender.bot.moderation.get_area_blocks(area)
+        resolver = get_resolver()
+        keyword = text.casefold()
+        exact_matches: list[str] = []
+        seen_uids: set[str] = set()
+        for item in blocks:
+            uid = str(item.uid).strip()
+            if not uid or uid in seen_uids:
+                continue
+            seen_uids.add(uid)
+            display_name = (
+                str(getattr(item, "name", "") or "").strip()
+                or str(resolver.user_cached(uid, fallback=False) or "").strip()
+            )
+            if display_name and display_name.casefold() == keyword:
+                exact_matches.append(uid)
+        return exact_matches[0] if len(exact_matches) == 1 else None
 
     async def parse_mute_args(self, text: str, area: str | None = None) -> tuple[str | None, int]:
         """解析禁言/禁麦参数，返回 `(uid, duration)`（单位：分钟）。"""

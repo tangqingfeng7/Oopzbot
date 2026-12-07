@@ -91,16 +91,29 @@ class ModerationCommandActions:
         if not target:
             await self._sender.send_message(usage, channel=channel, area=area)
             return
-        await self._sender.send_message(f"找不到用户: {target}", channel=channel, area=area)
+        await self._sender.send_message(
+            f"找不到唯一匹配的用户: {target}（若存在同名，请用 @ 或 UID 指定）",
+            channel=channel,
+            area=area,
+        )
 
     async def _resolve(
-        self, raw: str, channel: str, area: str, usage: str, *, with_duration: bool = False,
+        self,
+        raw: str,
+        channel: str,
+        area: str,
+        usage: str,
+        *,
+        with_duration: bool = False,
+        blocked_only: bool = False,
     ) -> tuple[str | None, int | None]:
         """解析管理命令的目标用户；失败时已回复用户，调用方只需检查 uid。"""
         resolution = self._services.community.target_resolution
         try:
             if with_duration:
                 uid, duration = await resolution.parse_mute_args(raw, area=area)
+            elif blocked_only:
+                uid, duration = await resolution.resolve_blocked_target(raw, area=area), None
             else:
                 uid, duration = await resolution.resolve_target(raw, area=area), None
         except Exception as exc:
@@ -136,7 +149,7 @@ class ModerationCommandActions:
             await self._services.safety.moderation.remove_from_area(uid, channel, area)
 
     async def unblock_in_area(self, raw: str, channel: str, area: str, usage: str) -> None:
-        uid, _ = await self._resolve(raw, channel, area, usage)
+        uid, _ = await self._resolve(raw, channel, area, usage, blocked_only=True)
         if uid:
             await self._services.safety.moderation.unblock_in_area(uid, channel, area)
 
@@ -155,6 +168,7 @@ class RecallCommandActions:
         area: str,
         *,
         exclude_message_id: str = "",
+        before_timestamp: str = "",
     ) -> None:
         if arg and arg.isdigit():
             await self._services.safety.recall.recall_multiple(
@@ -162,6 +176,7 @@ class RecallCommandActions:
                 channel,
                 area,
                 exclude_message_id=exclude_message_id,
+                before_timestamp=before_timestamp,
             )
             return
         await self._services.safety.recall.recall_message(
@@ -169,6 +184,7 @@ class RecallCommandActions:
             channel,
             area,
             exclude_message_id=exclude_message_id,
+            before_timestamp=before_timestamp,
         )
 
     async def recall_multiple(
@@ -178,12 +194,14 @@ class RecallCommandActions:
         area: str,
         *,
         exclude_message_id: str = "",
+        before_timestamp: str = "",
     ) -> None:
         await self._services.safety.recall.recall_multiple(
             count,
             channel,
             area,
             exclude_message_id=exclude_message_id,
+            before_timestamp=before_timestamp,
         )
 
     async def configure_auto_recall(self, arg: str, channel: str, area: str) -> None:

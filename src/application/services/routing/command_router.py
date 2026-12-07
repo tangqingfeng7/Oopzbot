@@ -29,6 +29,7 @@ class CommandRouter:
                 ctx.area,
                 ctx.user,
                 message_id=ctx.message_id,
+                message_timestamp=ctx.timestamp,
             )
         await self._services.safety.recall_scheduler.schedule_user_message_recall(
             ctx.message_id,
@@ -44,6 +45,7 @@ class CommandRouter:
             ctx.area,
             ctx.user,
             message_id=ctx.message_id,
+            message_timestamp=ctx.timestamp,
         )
         await self._services.safety.recall_scheduler.schedule_user_message_recall(
             ctx.message_id,

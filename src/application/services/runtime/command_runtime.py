@@ -36,6 +36,17 @@ class RecentMessageStore:
         self._messages.clear()
         return count
 
+    def remove_by_id(self, message_id: str) -> int:
+        target = str(message_id or "").strip()
+        if not target:
+            return 0
+        before = len(self._messages)
+        self._messages = [
+            message for message in self._messages
+            if str(message.get("messageId") or "") != target
+        ]
+        return before - len(self._messages)
+
     def filtered(self, *, channel: str | None = None, area: str | None = None) -> list[dict[str, Any]]:
         return [
             message

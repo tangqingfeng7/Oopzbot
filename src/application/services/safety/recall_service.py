@@ -37,6 +37,38 @@ class RecallService:
         self._runtime = runtime
         self._sender = sender_of(runtime)
 
+    def _forget_recent_message(self, message_id: str) -> None:
+        target = str(message_id or "").strip()
+        if not target:
+            return
+        recent_messages = getattr(self._runtime, "recent_messages", None)
+        if recent_messages is None:
+            return
+        remove_by_id = getattr(recent_messages, "remove_by_id", None)
+        if callable(remove_by_id):
+            remove_by_id(target)
+            return
+        if isinstance(recent_messages, list):
+            recent_messages[:] = [
+                message for message in recent_messages
+                if str(message.get("messageId") or "") != target
+            ]
+            return
+        if hasattr(recent_messages, "clear") and hasattr(recent_messages, "extend"):
+            kept = [
+                message for message in list(recent_messages)
+                if str(message.get("messageId") or "") != target
+            ]
+            recent_messages.clear()
+            recent_messages.extend(kept)
+
+    @staticmethod
+    def _timestamp_sort_key(message: dict) -> tuple[int, str]:
+        raw = str(message.get("timestamp") or "").strip()
+        return (int(raw), raw) if raw.isdigit() else (0, raw)
+
+    _RECALL_HISTORY_BUFFER = 10
+
     async def _collect_channel_messages(
         self,
         channel: str,
@@ -44,39 +76,53 @@ class RecallService:
         count: int,
         *,
         exclude_message_id: str = "",
+        before_timestamp: str = "",
     ) -> list[dict] | None:
-        """收集当前频道可撤回消息（优先本地记录，不足时回查频道历史）。"""
+        """从服务端读取撤回命令之前的频道消息。"""
         excluded = str(exclude_message_id or "")
-        channel_messages = [
-            message for message in self._runtime.recent_messages
-            if message.get("channel") == channel
-            and message.get("area") == area
-            and (not excluded or str(message.get("messageId") or "") != excluded)
-        ]
+        cutoff_ts = str(before_timestamp or "").strip()
+        fetch_count = count + (self._RECALL_HISTORY_BUFFER if (excluded or cutoff_ts) else 0)
+        try:
+            remote_messages = await self._sender.bot.messages.get_channel_messages(area, channel, fetch_count)
+        except Exception as exc:
+            await self._sender.send_message(f"{Msg.ERR} 查询历史消息失败: {exc}", channel=channel, area=area)
+            return None
 
-        if len(channel_messages) < count:
-            fetch_count = count + (1 if excluded else 0)
-            try:
-                remote_messages = await self._sender.bot.messages.get_channel_messages(area, channel, fetch_count)
-            except Exception as exc:
-                await self._sender.send_message(f"{Msg.ERR} 查询历史消息失败: {exc}", channel=channel, area=area)
-                return None
-            known_ids = {str(message["messageId"]) for message in channel_messages}
-            for remote in remote_messages:
-                remote_id = str(remote.message_id)
-                if remote_id in known_ids or (excluded and remote_id == excluded):
-                    continue
-                known_ids.add(remote_id)
-                channel_messages.append({
-                    "messageId": remote.message_id,
-                    "channel": remote.channel,
-                    "area": remote.area,
-                    "content": remote.content[:50],
-                    "timestamp": remote.timestamp,
-                })
-            channel_messages.sort(key=lambda message: message.get("timestamp") or "0")
+        ordered: list[dict] = []
+        known_ids: set[str] = set()
+        for remote in remote_messages:
+            remote_id = str(remote.message_id)
+            if not remote_id or remote_id in known_ids:
+                continue
+            known_ids.add(remote_id)
+            ordered.append({
+                "messageId": remote.message_id,
+                "channel": remote.channel,
+                "area": remote.area,
+                "content": remote.content[:50],
+                "timestamp": remote.timestamp,
+            })
 
-        return channel_messages
+        # 服务端可能按时间倒序返回；先统一成从旧到新，确保同毫秒消息的先后顺序稳定。
+        if len(ordered) >= 2 and self._timestamp_sort_key(ordered[0]) > self._timestamp_sort_key(ordered[-1]):
+            ordered.reverse()
+        ordered.sort(key=self._timestamp_sort_key)
+
+        if excluded:
+            cmd_index = next((idx for idx, item in enumerate(ordered) if str(item["messageId"]) == excluded), None)
+            if cmd_index is not None:
+                return ordered[:cmd_index]
+
+        if cutoff_ts:
+            cutoff_key = self._timestamp_sort_key({"timestamp": cutoff_ts})
+            return [
+                item for item in ordered
+                if str(item["messageId"]) != excluded and self._timestamp_sort_key(item) <= cutoff_key
+            ]
+
+        if excluded:
+            return [item for item in ordered if str(item["messageId"]) != excluded]
+        return ordered
 
     async def recall_message(
         self,
@@ -85,33 +131,24 @@ class RecallService:
         area: str,
         *,
         exclude_message_id: str = "",
+        before_timestamp: str = "",
     ) -> None:
         """撤回指定消息。"""
         content_preview = ""
         recent = None
 
         if not message_id or message_id.lower() in ("last", "最后", "最后一条", "上一条"):
-            excluded = str(exclude_message_id or "")
-            for message in reversed(self._runtime.recent_messages):
-                if (
-                    message.get("channel") == channel
-                    and message.get("area") == area
-                    and (not excluded or str(message.get("messageId") or "") != excluded)
-                ):
-                    recent = message
-                    break
-
-            if not recent:
-                candidates = await self._collect_channel_messages(
-                    channel,
-                    area,
-                    1,
-                    exclude_message_id=exclude_message_id,
-                )
-                if candidates is None:
-                    return
-                if candidates:
-                    recent = candidates[-1]
+            candidates = await self._collect_channel_messages(
+                channel,
+                area,
+                1,
+                exclude_message_id=exclude_message_id,
+                before_timestamp=before_timestamp,
+            )
+            if candidates is None:
+                return
+            if candidates:
+                recent = candidates[-1]
 
             if not recent:
                 await self._sender.send_message(
@@ -141,6 +178,7 @@ class RecallService:
             result = await self._sender.bot.messages.recall_message(message_id, channel=channel, timestamp=timestamp, area=area)
             if not result.ok:
                 raise RuntimeError(result.message or "撤回被拒绝")
+            self._forget_recent_message(message_id)
         except Exception as exc:
             error = str(exc)
             hint = ""
@@ -168,6 +206,7 @@ class RecallService:
         area: str,
         *,
         exclude_message_id: str = "",
+        before_timestamp: str = "",
     ) -> None:
         """批量撤回多条消息。"""
         if count <= 0:
@@ -183,6 +222,7 @@ class RecallService:
             area,
             count,
             exclude_message_id=exclude_message_id,
+            before_timestamp=before_timestamp,
         )
         if channel_messages is None:
             return
@@ -208,6 +248,7 @@ class RecallService:
             except Exception:
                 fail_count += 1
             else:
+                self._forget_recent_message(message["messageId"])
                 success_count += 1
             await asyncio.sleep(0.3)
 
