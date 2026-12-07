@@ -436,7 +436,9 @@ class MusicHandler:
         if not self.voice or not self.voice.available:
             return {"error": "voice_unavailable"}
         area = str(area or "").strip()
-        async with self._voice_lock:
+        if getattr(self, "_playback_lock", None) is None:
+            self._playback_lock = asyncio.Lock()
+        async with self._playback_lock, self._voice_lock:
             from_channel = self._voice_channel_id or ""
             from_area = str(self._voice_channel_area or "").strip()
             if self._voice_channel_id and (
@@ -552,15 +554,18 @@ class MusicHandler:
 
     async def _reset_stale_voice_session(self, old_area: str) -> None:
         """服务端已掉线需要同频道重进时：断开旧连接并清理旧域当前曲目/进度/活动状态，保留待播队列。"""
-        await self._leave_current_voice_channel()
+        if getattr(self, "_playback_lock", None) is None:
+            self._playback_lock = asyncio.Lock()
         normalized_area = str(old_area or "").strip()
-        if normalized_area:
-            async with self._playback_lock:
+        async with self._playback_lock:
+            await self._leave_current_voice_channel()
+            if normalized_area:
                 self._advance_playback_generation_locked()
                 await self.playback.clear_current_playback(
                     normalized_area,
                     self._get_queue(normalized_area),
                 )
+        if normalized_area:
             self.playback.notify_playing_state_stopped()
             self.notify_state_changed(normalized_area)
 
@@ -869,12 +874,12 @@ class MusicHandler:
             next_song["area"] = area
 
             try:
+                session = self._advance_playback_generation_locked()
                 if self.voice and self.voice.available:
                     await self.voice.service.stop()
                     self.voice.set_playing(False)
                 self._play_start_time = 0
                 self._play_duration = 0
-                session = self._advance_playback_generation_locked()
                 await self.playback.set_current_song(next_song, area, q)
             except Exception as exc:
                 logger.warning("聊天切歌失败 area=%s: %s", area, exc)
@@ -1098,7 +1103,10 @@ class MusicHandler:
             if self.voice and self.voice.available:
                 self.voice.cancel_preloads()
                 self.voice.set_playing(False)
-                await self.voice.service.stop()
+                try:
+                    await self.voice.service.stop()
+                except Exception as exc:
+                    logger.debug("停止播放时停止音频失败: %s", exc)
             await self._leave_current_voice_channel()
             self.playback.notify_playing_state_stopped()
             self.notify_state_changed(area)
@@ -1122,16 +1130,20 @@ class MusicHandler:
         self.notify_state_changed(getattr(q, "area", ""))
 
     async def _build_autoplay_song(self, current_song: dict | None) -> dict | None:
-        uid = await self.netease.get_user_id()
-        if not uid:
+        netease = self.netease
+        uid = await netease.get_user_id()
+        if not uid or self.netease is not netease:
             return None
         if not self._liked_ids_cache:
-            self._liked_ids_cache = await self.netease.get_liked_ids(uid)
+            liked_ids = await netease.get_liked_ids(uid)
+            if self.netease is not netease:
+                return None
+            self._liked_ids_cache = liked_ids
         if not self._liked_ids_cache:
             return None
         song_id = random.choice(self._liked_ids_cache)
-        result = await self.netease.summarize_by_id(song_id)
-        if result["code"] != "success":
+        result = await netease.summarize_by_id(song_id)
+        if self.netease is not netease or result["code"] != "success":
             return None
         data = result["data"]
         inherited = current_song or {}
@@ -1300,6 +1312,7 @@ class MusicHandler:
         queue=None,
         *,
         allow_autoplay: bool = False,
+        defer_autoplay: bool = False,
     ) -> tuple[dict | None, str]:
         """聊天与网页手动切歌共用的出队逻辑。"""
         return await self._dequeue_next_song(
@@ -1307,6 +1320,7 @@ class MusicHandler:
             current_song=None,
             queue=queue,
             allow_autoplay=allow_autoplay,
+            defer_autoplay=defer_autoplay,
         )
 
     async def _dequeue_next_song(
@@ -1316,6 +1330,7 @@ class MusicHandler:
         queue=None,
         *,
         allow_autoplay: bool | None = None,
+        defer_autoplay: bool = False,
     ) -> tuple[dict | None, str]:
         """根据播放模式决定下一首歌。"""
         q = queue or self.queue
@@ -1333,6 +1348,8 @@ class MusicHandler:
             return next_song, "queue"
         can_autoplay = natural_end if allow_autoplay is None else allow_autoplay
         if can_autoplay and mode == PLAY_MODE_LIST and _music_auto_play_enabled():
+            if defer_autoplay:
+                return None, PLAY_MODE_AUTOPLAY
             return await self._build_autoplay_song(current_song), PLAY_MODE_AUTOPLAY
         return None, mode
 

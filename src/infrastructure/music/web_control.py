@@ -24,29 +24,30 @@ class WebControlExecutor:
                 return await self._handle_volume(cast(int, command.payload["value"]))
             if not isinstance(command, AreaWebCommand) or queue is None:
                 return False
-            async with self.h._playback_lock:
-                session = self.h._playback_snapshot_locked()
-                if session.area != command.area:
+            if command.action == "next":
+                result, notify_next = await self._execute_next(queue, command.area)
+                if isinstance(result, dict):
+                    if not result.get("ok"):
+                        return result
+                elif not result:
                     return False
-                if command.action == "next":
-                    result, notify_next = await self._handle_next(queue, command.area.value, session)
-                    if isinstance(result, dict):
-                        if not result.get("ok"):
-                            return result
-                    elif not result:
+            else:
+                async with self.h._playback_lock:
+                    session = self.h._playback_snapshot_locked()
+                    if session.area != command.area:
                         return False
-                elif command.action == "stop":
-                    result = await self._handle_stop(queue)
-                elif command.action == "pause":
-                    return await self._handle_pause(queue)
-                elif command.action == "resume":
-                    return await self._handle_resume(queue)
-                elif command.action == "seek":
-                    return await self._handle_seek(queue, cast(float, command.payload["time"]))
-                elif command.action == "notify":
-                    await self._handle_notify(queue, command.payload, command.area.value)
-                else:
-                    return False
+                    if command.action == "stop":
+                        result = await self._handle_stop(queue)
+                    elif command.action == "pause":
+                        return await self._handle_pause(queue)
+                    elif command.action == "resume":
+                        return await self._handle_resume(queue)
+                    elif command.action == "seek":
+                        return await self._handle_seek(queue, cast(float, command.payload["time"]))
+                    elif command.action == "notify":
+                        await self._handle_notify(queue, command.payload, command.area.value)
+                    else:
+                        return False
         except Exception as e:
             logger.warning("执行 Web 命令异常 (%s): %s", command.action, e)
             return False
@@ -74,6 +75,44 @@ class WebControlExecutor:
         except Exception as e:
             logger.debug(f"{context} 停止音频失败: {e}")
 
+    async def _execute_next(self, queue, area_id) -> tuple[bool | dict[str, object], dict | None]:
+        """Web 端切歌：避免在持有播放锁时同步等待自动续播的外网请求。"""
+        h = self.h
+        area = area_id.value
+        pending_session = None
+        async with h._playback_lock:
+            session = h._playback_snapshot_locked()
+            if session.area != area_id:
+                return False, None
+            channel = session.channel
+            next_song = None
+            source = ""
+            if channel:
+                try:
+                    next_song, source = await h._dequeue_manual_next(
+                        queue=queue,
+                        allow_autoplay=True,
+                        defer_autoplay=True,
+                    )
+                except Exception as e:
+                    logger.warning(f"Web next 取下一首失败，保持当前播放不变: {e}")
+                    return False, None
+            if next_song is None and source == "autoplay":
+                pending_session = session
+            else:
+                return await self._commit_next_locked(queue, area, session, next_song, source)
+
+        try:
+            autoplay_song = await h._build_autoplay_song(None)
+        except Exception as e:
+            logger.warning(f"Web next 自动续播取歌失败，保持当前播放不变: {e}")
+            return False, None
+
+        async with h._playback_lock:
+            if not h._playback_snapshot_is_current_locked(pending_session):
+                return False, None
+            return await self._commit_next_locked(queue, area, pending_session, autoplay_song, "autoplay")
+
     async def _handle_next(self, queue, area: str, session) -> tuple[bool | dict[str, object], dict | None]:
         """Web 端用户主动切下一首：共用手动切歌逻辑，取歌失败时保持当前播放不变。"""
         h = self.h
@@ -91,6 +130,18 @@ class WebControlExecutor:
                 logger.warning(f"Web next 取下一首失败，保持当前播放不变: {e}")
                 return False, None
 
+        return await self._commit_next_locked(queue, area, session, next_song, source)
+
+    async def _commit_next_locked(
+        self,
+        queue,
+        area: str,
+        session,
+        next_song: dict | None,
+        source: str,
+    ) -> tuple[bool | dict[str, object], dict | None]:
+        h = self.h
+        channel = session.channel
         session = h._advance_playback_generation_locked()
         await self._stop_voice_audio("执行 next 时")
 

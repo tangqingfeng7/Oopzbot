@@ -8,7 +8,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from oopz_sdk.models import ImageAttachment
 from oopz_sdk.models.segment import Image as ImageSegment
@@ -90,7 +90,11 @@ class PlaybackHost(Protocol):
         natural_end: bool,
         current_song: dict | None,
         queue: QueueManager,
+        *,
+        defer_autoplay: bool = False,
     ) -> tuple[dict | None, str]: ...
+
+    async def _build_autoplay_song(self, current_song: dict | None) -> dict | None: ...
 
 
 @dataclass
@@ -272,6 +276,7 @@ class PlaybackEngine:
                 notify_source = ""
                 queue = None
                 is_playing = False
+                pending_autoplay: tuple[PlaybackSessionSnapshot, dict | None, str, QueueManager] | None = None
 
                 async with h._playback_lock:
                     session = h._playback_snapshot_locked()
@@ -319,8 +324,11 @@ class PlaybackEngine:
                                     natural_end=finished_song is not None,
                                     current_song=finished_song,
                                     queue=queue,
+                                    defer_autoplay=True,
                                 )
-                                if next_song:
+                                if next_song is None and source == "autoplay":
+                                    pending_autoplay = (session, finished_song, area, queue)
+                                elif next_song:
                                     if finished_song is None:
                                         session = h._advance_playback_generation_locked()
                                     ch = next_song.get("channel") or session.channel
@@ -362,8 +370,38 @@ class PlaybackEngine:
                                 logger.info("队列已空，Bot 自动退出语音频道")
                                 await h._leave_current_voice_channel()
 
-                    if queue is not None:
+                    if queue is not None and pending_autoplay is None:
                         await h._release_web_link_if_needed(queue=queue)
+
+                if pending_autoplay is not None:
+                    ap_session, ap_finished, ap_area, ap_queue = pending_autoplay
+                    autoplay_song = await h._build_autoplay_song(ap_finished)
+                    async with h._playback_lock:
+                        if (
+                            autoplay_song is not None
+                            and h._playback_snapshot_is_current_locked(ap_session)
+                            and not await self.is_playing(queue=ap_queue)
+                            and await ap_queue.get_current() is None
+                        ):
+                            commit_session = (
+                                h._advance_playback_generation_locked()
+                                if ap_finished is None
+                                else ap_session
+                            )
+                            ch = autoplay_song.get("channel") or commit_session.channel
+                            if ch:
+                                autoplay_song["channel"] = ch
+                                autoplay_song["area"] = ap_area
+                                await self.set_current_song(autoplay_song, ap_area, ap_queue)
+                                finished_ended_area = ""
+                                stream_song = autoplay_song
+                                stream_session = commit_session
+                                notify_channel = ch
+                                notify_song = autoplay_song
+                                notify_source = "autoplay"
+                                wait_seconds = _PLAY_FADE_DELAY
+                                logger.info("自动播放: %s", autoplay_song.get("name"))
+                        await h._release_web_link_if_needed(queue=ap_queue)
 
                 if stream_song is not None and stream_session is not None:
                     self.start_stream_task(stream_song, stream_session)
@@ -665,8 +703,25 @@ class PlaybackEngine:
                     logger.info("推流失败，尝试重新获取音频URL: %s", name)
                     try:
                         p = h.platforms.get(platform_name) if hasattr(h, "platforms") else None
-                        refetch = p or h.netease
-                        new_url = await refetch.get_song_url(song_id)
+                        refetch = p if p is not None else (h.netease if platform_name == "netease" else None)
+                        if refetch is None:
+                            new_url = None
+                        elif platform_name == "netease":
+                            raw_duration_ms = song_payload.get("duration_ms", 0)
+                            expected_duration_ms = (
+                                int(raw_duration_ms)
+                                if isinstance(raw_duration_ms, (int, float))
+                                and not isinstance(raw_duration_ms, bool)
+                                and raw_duration_ms > 0
+                                else 0
+                            )
+                            new_url = await cast(Any, refetch).get_song_url(
+                                song_id,
+                                expected_duration_ms=expected_duration_ms,
+                                song_name=name,
+                            )
+                        else:
+                            new_url = await refetch.get_song_url(song_id)
                         if new_url and new_url != url:
                             async with h._playback_lock:
                                 if not h._playback_snapshot_is_current_locked(session):
@@ -680,6 +735,22 @@ class PlaybackEngine:
                                 allow_retries=False,
                                 should_play=_session_is_current,
                             )
+                            async with h._playback_lock:
+                                if h._playback_snapshot_is_current_locked(session):
+                                    song_payload["url"] = new_url
+                                    if (
+                                        self._active_state is not None
+                                        and self._active_state.area == area_id
+                                        and (
+                                            not play_uuid
+                                            or str(self._active_state.song.get("play_uuid") or "") == play_uuid
+                                        )
+                                    ):
+                                        self._active_state.song["url"] = new_url
+                                    try:
+                                        await q.set_current(copy.deepcopy(song_payload))
+                                    except Exception:
+                                        logger.debug("回写刷新后的音频 URL 失败", exc_info=True)
                             logger.info("重新获取URL后推流成功: %s", name)
                             return
                         if new_url == url:

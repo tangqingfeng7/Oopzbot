@@ -68,6 +68,7 @@ class AudioPlayback:
         self._warmup_started = False
         self._warmup_done = asyncio.Event()
         self._closed = False
+        self._publish_seq = 0
 
     @property
     def available(self) -> bool:
@@ -81,6 +82,7 @@ class AudioPlayback:
         self._closed = False
         self._warmup_started = False
         self._warmup_done.clear()
+        self._publish_seq += 1
         self.playback_ended.set()
 
     async def warmup(self) -> None:
@@ -251,6 +253,20 @@ class AudioPlayback:
             if inspect.isawaitable(result):
                 await result
 
+    async def _stop_aborted_publish(self, publish_seq: int) -> None:
+        """推流返回成功后才发现会话已过期：仅在没有更新推流接管时主动停掉浏览器音频。"""
+        if self._closed or self._publish_seq != publish_seq:
+            return
+        self._playing = False
+        stop_fn = getattr(self.service, "stop", None)
+        if callable(stop_fn):
+            try:
+                pending = stop_fn()
+                if inspect.isawaitable(pending):
+                    await pending
+            except Exception as exc:
+                logger.debug("中止过期推流时停止音频失败: %s", exc)
+
     async def play_audio(
         self,
         url: str,
@@ -276,6 +292,8 @@ class AudioPlayback:
             play_url = getattr(self.service, "play_url", None)
             if callable(play_url):
                 started = time.monotonic()
+                self._publish_seq += 1
+                publish_seq = self._publish_seq
                 try:
                     self._ensure_can_publish(should_play)
                     pending_result = play_url(url)
@@ -288,7 +306,11 @@ class AudioPlayback:
                     logger.debug("浏览器直载网易云音频失败，回退安全下载: %s", exc)
                 else:
                     if result and result.get("ok", False):
-                        self._ensure_can_publish(should_play)
+                        try:
+                            self._ensure_can_publish(should_play)
+                        except PlaybackAbortedError:
+                            await self._stop_aborted_publish(publish_seq)
+                            raise
                         logger.info(
                             "网易云音频由语音浏览器直接加载，耗时 %.1fs",
                             time.monotonic() - started,
@@ -318,10 +340,16 @@ class AudioPlayback:
         self._ensure_can_publish(should_play)
         data, mime_type = cached
         publish_started = time.monotonic()
+        self._publish_seq += 1
+        publish_seq = self._publish_seq
         result = await self.service.play_bytes(data, mime_type=mime_type or "audio/mpeg")
         if not result or not result.get("ok", False):
             raise RuntimeError(str((result or {}).get("error") or "SDK 语音播放失败"))
-        self._ensure_can_publish(should_play)
+        try:
+            self._ensure_can_publish(should_play)
+        except PlaybackAbortedError:
+            await self._stop_aborted_publish(publish_seq)
+            raise
         logger.debug("推流到语音频道耗时 %.1fs", time.monotonic() - publish_started)
         await self._audio_started(on_started)
         return result
