@@ -494,8 +494,15 @@ export function PluginsPage() {
           method: "POST",
           body: JSON.stringify({ purge_config: purgeConfig }),
         },
+        (data) => data.plugin_removed === true,
       );
-      toast(res.message || `已删除：${removeTarget.name}`, "warning");
+      toast(
+        res.message ||
+          (res.ok === false
+            ? `已删除：${removeTarget.name}，但配置清理失败`
+            : `已删除：${removeTarget.name}`),
+        "warning",
+      );
       setRemoveTarget(null);
       setPurgeConfig(false);
       await Promise.all([loadInstalled(), loadMarket(false), refreshPluginNav()]);

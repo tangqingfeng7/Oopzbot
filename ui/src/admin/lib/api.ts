@@ -99,11 +99,12 @@ export async function apiReq<T = Record<string, unknown>>(
     ...(options || {}),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok || (data.ok === false && !acceptPartial?.(data))) {
+  const partialAccepted = data.ok === false && Boolean(acceptPartial?.(data));
+  if ((!response.ok && !partialAccepted) || (data.ok === false && !partialAccepted)) {
     const detail = Array.isArray(data.errors) && data.errors.length > 0
       ? data.errors.join(" | ")
       : "";
-    throw new Error(data.error || detail || `HTTP ${response.status}`);
+    throw new Error(data.error || data.message || detail || `HTTP ${response.status}`);
   }
   return data as T;
 }

@@ -366,9 +366,9 @@ export function ArticleDetailSheet({
                   <ImagePlus size={14} aria-hidden="true" />
                   <span>{uploadingCommentImg ? "上传中..." : "添加图片"}</span>
                 </label>
-                <EdButton type="submit" size="sm" variant="primary" disabled={submittingComment}>
+                <EdButton type="submit" size="sm" variant="primary" disabled={submittingComment || uploadingCommentImg}>
                   <Send size={12} style={{ marginInlineEnd: 5 }} />
-                  {submittingComment ? "发送中..." : replyTarget ? "发送回复" : "发表评论"}
+                  {submittingComment ? "发送中..." : uploadingCommentImg ? "图片上传中..." : replyTarget ? "发送回复" : "发表评论"}
                 </EdButton>
               </div>
             </form>

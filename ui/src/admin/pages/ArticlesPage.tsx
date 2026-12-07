@@ -277,6 +277,7 @@ export function ArticlesPage() {
     setDetailArticle(null);
     setDetailLoading(false);
     setCommentsLoading(false);
+    setUploadingCommentImg(false);
     setSubmittingComment(false);
     setComments([]);
     setCommentHasMore(false);
@@ -340,6 +341,7 @@ export function ArticlesPage() {
     setCommentText("");
     setCommentImages([]);
     setReplyTarget(null);
+    setUploadingCommentImg(false);
     setSubmittingComment(false);
     setLoadingRepliesFor({});
     setDetailLoading(true);
@@ -518,6 +520,10 @@ export function ArticlesPage() {
   const submitEditor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editor || submittingEditor) return;
+    if (uploadingEditorImg) {
+      toast("图片正在上传，请稍候", "warning");
+      return;
+    }
     if (!editor.title.trim()) {
       toast("帖子标题不能为空", "warning");
       return;
@@ -578,6 +584,10 @@ export function ArticlesPage() {
   const submitComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!detailArticle || submittingComment) return;
+    if (uploadingCommentImg) {
+      toast("图片正在上传，请稍候", "warning");
+      return;
+    }
     if (!commentText.trim() && commentImages.length === 0) {
       toast("请输入评论内容或上传图片", "warning");
       return;
@@ -1027,13 +1037,19 @@ export function ArticlesPage() {
           })
         }
         onSubmitComment={submitComment}
-        onUploadCommentImages={(files) =>
+        onUploadCommentImages={(files) => {
+          const targetDetailSeq = detailSeqRef.current;
           void uploadImages(
             files,
-            (items) => setCommentImages((prev) => [...prev, ...items]),
-            setUploadingCommentImg
-          )
-        }
+            (items) => {
+              if (targetDetailSeq !== detailSeqRef.current) return;
+              setCommentImages((prev) => [...prev, ...items]);
+            },
+            (busy) => {
+              if (targetDetailSeq === detailSeqRef.current) setUploadingCommentImg(busy);
+            }
+          );
+        }}
         onToggleLikeComment={toggleLikeComment}
         onDeleteComment={deleteComment}
         onLoadMoreReplies={loadMoreReplies}

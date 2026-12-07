@@ -73,6 +73,7 @@ export function MembersPage() {
   const pageSize = 20;
 
   const [members, setMembers] = useState<MemberItem[]>(initialSnap?.members || []);
+  const [membersArea, setMembersArea] = useState<string>(initialSnap ? initialArea : "");
   const [membersLoading, setMembersLoading] = useState(!initialSnap);
   const [loadError, setLoadError] = useState(false);
   const [total, setTotal] = useState(initialSnap?.total || 0);
@@ -80,12 +81,22 @@ export function MembersPage() {
   const [blocks, setBlocks] = useState<BlockedMemberItem[]>(_cachedBlocks.get(initialArea)?.items || []);
   const [showBlocks, setShowBlocks] = useState(false);
   const loadSeqRef = useRef(0);
+  const blocksSeqRef = useRef(0);
+  const membersAreaRef = useRef<string>(initialSnap ? initialArea : "");
+  const viewRef = useRef({ area: currentArea, keyword, offset });
+  viewRef.current = { area: currentArea, keyword, offset };
 
   // Detail sheet
   const [detailUid, setDetailUid] = useState<string | null>(null);
   const [detailArea, setDetailArea] = useState<string>("");
-  const [detailData, setDetailData] = useState<MemberDetailResponse | null>(null);
+  const [detailLoaded, setDetailLoaded] = useState<{
+    uid: string;
+    area: string;
+    data: MemberDetailResponse;
+  } | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const detailSeqRef = useRef(0);
+  const detailUidRef = useRef<string | null>(null);
 
   // Duration & cross-area picker sheets
   const [durPicker, setDurPicker] = useState<{ mode: "text" | "mic"; resolve: (minutes: number) => void } | null>(null);
@@ -128,7 +139,9 @@ export function MembersPage() {
       const seq = ++loadSeqRef.current;
       setLoadError(false);
       if (cached && hasWarm) {
+        membersAreaRef.current = area;
         setMembers(cached.members);
+        setMembersArea(area);
         setTotal(cached.total);
         setOnline(cached.online);
         setMembersLoading(false);
@@ -137,6 +150,13 @@ export function MembersPage() {
           return;
         }
       } else {
+        if (membersAreaRef.current !== area) {
+          membersAreaRef.current = "";
+          setMembers([]);
+          setMembersArea("");
+          setTotal(0);
+          setOnline(0);
+        }
         setMembersLoading(true);
       }
 
@@ -155,13 +175,20 @@ export function MembersPage() {
           ts: Date.now(),
         };
         _cachedMembers.set(cacheKey, nextSnap);
+        membersAreaRef.current = area;
         setMembers(nextSnap.members);
+        setMembersArea(area);
         setTotal(nextSnap.total);
         setOnline(nextSnap.online);
         setStatus(`成员 ${nextSnap.members.length} / ${nextSnap.total}`, "success");
       } catch (e: unknown) {
         if (seq !== loadSeqRef.current) return;
         if (!hasWarm) {
+          membersAreaRef.current = "";
+          setMembers([]);
+          setMembersArea("");
+          setTotal(0);
+          setOnline(0);
           setLoadError(true);
           setStatus("加载失败", "error");
           toast(errorMessage(e, "加载成员失败"), "error");
@@ -177,6 +204,7 @@ export function MembersPage() {
 
   const loadBlocks = useCallback(async (area = currentArea, opts?: { force?: boolean }) => {
     const force = !!opts?.force;
+    const seq = ++blocksSeqRef.current;
     const cached = !force ? _cachedBlocks.get(area) : undefined;
     if (cached && Date.now() - cached.ts < CLIENT_CACHE_TTL_MS) {
       setBlocks(cached.items);
@@ -185,10 +213,12 @@ export function MembersPage() {
     try {
       const url = `/admin/api/members/blocks?area=${encodeURIComponent(area)}${force ? "&refresh=1" : ""}`;
       const data = await apiReq<MembersBlocksResponse>(url);
+      if (seq !== blocksSeqRef.current) return;
       const list = data.blocks || [];
       _cachedBlocks.set(area, { items: list, ts: Date.now() });
       setBlocks(list);
     } catch {
+      if (seq !== blocksSeqRef.current) return;
       if (!cached) setBlocks([]);
     }
   }, [currentArea]);
@@ -231,9 +261,21 @@ export function MembersPage() {
   const pickDuration = (mode: "text" | "mic") =>
     new Promise<number>((resolve) => setDurPicker({ mode, resolve }));
 
-  const resolveMemberArea = async (uid: string): Promise<string> => {
+  const visibleMembers = membersArea === currentArea ? members : [];
+
+  const closeDetail = useCallback(() => {
+    detailSeqRef.current += 1;
+    detailUidRef.current = null;
+    setDetailUid(null);
+    setDetailArea("");
+    setDetailLoaded(null);
+    setDetailLoading(false);
+  }, []);
+
+  const resolveMemberArea = async (uid: string, explicitArea?: string): Promise<string> => {
+    if (explicitArea) return explicitArea;
     if (currentArea && currentArea !== "__all__") return currentArea;
-    const m = members.find((x) => x.uid === uid);
+    const m = visibleMembers.find((x) => x.uid === uid);
     const list: MemberAreaRef[] = m?.areas || [];
     if (list.length === 1) return list[0].areaId;
     if (list.length > 1) {
@@ -243,24 +285,55 @@ export function MembersPage() {
   };
 
   const openDetail = async (uid: string, explicitArea?: string) => {
-    const area = explicitArea || (currentArea !== "__all__" ? currentArea : members.find((m) => m.uid === uid)?.areas?.[0]?.areaId || areas[0]?.id || "");
+    const seq = ++detailSeqRef.current;
+    const area =
+      explicitArea ||
+      (currentArea !== "__all__"
+        ? currentArea
+        : visibleMembers.find((m) => m.uid === uid)?.areas?.[0]?.areaId || areas[0]?.id || "");
+    detailUidRef.current = uid;
     setDetailUid(uid);
     setDetailArea(area);
     setDetailLoading(true);
-    setDetailData(null);
+    setDetailLoaded(null);
     try {
       const data = await apiReq<MemberDetailResponse>(`/admin/api/members/${encodeURIComponent(uid)}?area=${encodeURIComponent(area)}`);
-      setDetailData(data);
+      if (seq !== detailSeqRef.current) return;
+      setDetailLoaded({ uid, area, data });
     } catch (e: unknown) {
+      if (seq !== detailSeqRef.current) return;
       toast(`加载详情失败：${errorMessage(e)}`, "error");
     } finally {
-      setDetailLoading(false);
+      if (seq === detailSeqRef.current) {
+        setDetailLoading(false);
+      }
     }
   };
 
-  const moderate = async (uid: string, action: string, label: string, extra?: Record<string, unknown>, closeAfter?: boolean) => {
-    const area = await resolveMemberArea(uid);
-    if (!area) return;
+  const refreshMembersIfViewing = (affectedArea?: string) => {
+    const { area, keyword: kw, offset: off } = viewRef.current;
+    if (!affectedArea || area === affectedArea || area === "__all__") {
+      loadMembers(area, kw, off, { force: true });
+    }
+  };
+
+  const refreshBlocksIfViewing = (affectedArea: string) => {
+    const { area } = viewRef.current;
+    if (area === affectedArea || area === "__all__") {
+      loadBlocks(area, { force: true });
+    }
+  };
+
+  const moderate = async (
+    uid: string,
+    action: string,
+    label: string,
+    extra?: Record<string, unknown>,
+    closeAfter?: boolean,
+    explicitArea?: string
+  ): Promise<string | null> => {
+    const area = await resolveMemberArea(uid, explicitArea);
+    if (!area) return null;
     try {
       const res = await apiReq<ApiMessageResponse>(`/admin/api/members/${encodeURIComponent(uid)}/${action}`, {
         method: "POST",
@@ -268,40 +341,47 @@ export function MembersPage() {
       });
       toast(res.message || `已${label}`, "success");
       _cachedMembers.clear();
-      if (closeAfter) setDetailUid(null);
-      else if (detailUid === uid) openDetail(uid, area);
-      loadMembers(currentArea, keyword, offset, { force: true });
+      if (closeAfter) {
+        if (detailUidRef.current === uid) closeDetail();
+      } else if (detailUidRef.current === uid) {
+        openDetail(uid, area);
+      }
+      refreshMembersIfViewing(area);
+      return area;
     } catch (e: unknown) {
       toast(`${label}失败：${errorMessage(e)}`, "error");
+      return null;
     }
   };
 
-  const doMute = async (uid: string) => {
+  const doMute = async (uid: string, explicitArea?: string) => {
     const minutes = await pickDuration("text");
-    if (minutes) await moderate(uid, "mute", "禁言", { duration: minutes });
+    if (minutes) await moderate(uid, "mute", "禁言", { duration: minutes }, false, explicitArea);
   };
 
-  const doMuteMic = async (uid: string) => {
+  const doMuteMic = async (uid: string, explicitArea?: string) => {
     const minutes = await pickDuration("mic");
-    if (minutes) await moderate(uid, "mute-mic", "禁麦", { duration: minutes });
+    if (minutes) await moderate(uid, "mute-mic", "禁麦", { duration: minutes }, false, explicitArea);
   };
 
-  const doKick = async (uid: string) => {
+  const doKick = async (uid: string, explicitArea?: string) => {
     if (await confirm("踢出用户", "确认将该用户踢出域？此操作不可撤销。", { okText: "确认踢出" })) {
-      await moderate(uid, "kick", "踢出", undefined, true);
+      await moderate(uid, "kick", "踢出", undefined, true, explicitArea);
     }
   };
 
-  const doBlock = async (uid: string) => {
+  const doBlock = async (uid: string, explicitArea?: string) => {
     if (await confirm("封禁用户", "确认封禁该用户？封禁后将无法重新加入。", { okText: "确认封禁" })) {
-      await moderate(uid, "block", "封禁", undefined, true);
-      _cachedBlocks.clear();
-      loadBlocks(currentArea, { force: true });
+      const area = await moderate(uid, "block", "封禁", undefined, true, explicitArea);
+      if (area) {
+        _cachedBlocks.clear();
+        refreshBlocksIfViewing(area);
+      }
     }
   };
 
-  const doRole = async (uid: string, roleId: number, action: "add" | "remove") => {
-    const area = await resolveMemberArea(uid);
+  const doRole = async (uid: string, roleId: number, action: "add" | "remove", explicitArea?: string) => {
+    const area = await resolveMemberArea(uid, explicitArea);
     if (!area) return;
     try {
       const res = await apiReq<ApiMessageResponse>(`/admin/api/members/${encodeURIComponent(uid)}/role`, {
@@ -310,14 +390,14 @@ export function MembersPage() {
       });
       toast(res.message || "身份组已更新", "success");
       _cachedMembers.clear();
-      openDetail(uid, area);
-      loadMembers(currentArea, keyword, offset, { force: true });
+      if (detailUidRef.current === uid) openDetail(uid, area);
+      refreshMembersIfViewing(area);
     } catch (e: unknown) {
       toast(errorMessage(e, "更新身份组失败"), "error");
     }
   };
 
-  const doAdminToggle = async (uid: string, grant: boolean) => {
+  const doAdminToggle = async (uid: string, grant: boolean, explicitArea?: string) => {
     const ok = await confirm(
       grant ? "设为 Bot 管理员" : "撤销 Bot 管理员",
       grant ? "确认授予该用户 Bot 管理员权限？" : "确认撤销该用户的 Bot 管理员权限？",
@@ -332,8 +412,8 @@ export function MembersPage() {
       }
       toast(grant ? "已设为管理员" : "已撤销管理员", "success");
       _cachedMembers.clear();
-      openDetail(uid, detailArea);
-      loadMembers(currentArea, keyword, offset, { force: true });
+      if (detailUidRef.current === uid) openDetail(uid, explicitArea || detailArea);
+      refreshMembersIfViewing();
     } catch (e: unknown) {
       toast(errorMessage(e, "更新管理员失败"), "error");
     }
@@ -451,7 +531,7 @@ export function MembersPage() {
                             });
                             toast("已解封", "success");
                             _cachedBlocks.clear();
-                            loadBlocks(currentArea, { force: true });
+                            refreshBlocksIfViewing(area);
                           }}
                         >
                           解封
@@ -514,7 +594,7 @@ export function MembersPage() {
                     </td>
                   </motion.tr>
                 ))
-              ) : members.length === 0 ? (
+              ) : visibleMembers.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="ed-empty">
                     {loadError ? (
@@ -534,7 +614,7 @@ export function MembersPage() {
                   </td>
                 </tr>
               ) : (
-                members.map((m, idx) => (
+                visibleMembers.map((m, idx) => (
                   <motion.tr
                     key={m.uid}
                     initial={{ opacity: 0, y: 6 }}
@@ -639,21 +719,25 @@ export function MembersPage() {
       {/* Member Detail SlideSheet */}
       <SlideSheet
         open={!!detailUid}
-        title={detailData?.person?.name || "成员详情"}
-        onClose={() => setDetailUid(null)}
+        title={detailLoaded && detailLoaded.uid === detailUid ? detailLoaded.data.person?.name || "成员详情" : "成员详情"}
+        onClose={closeDetail}
       >
-        {detailLoading || !detailData ? (
+        {detailLoading || !detailLoaded || detailLoaded.uid !== detailUid ? (
           <div className="ed-empty">LOADING...</div>
-        ) : (
+        ) : (() => {
+          const detailData = detailLoaded.data;
+          const activeDetailUid = detailLoaded.uid;
+          const activeDetailArea = detailLoaded.area;
+          return (
           <div style={{ display: "grid", gap: 20 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 16, paddingBottom: 18, borderBottom: "1px solid var(--rule)" }}>
               {detailData.person?.avatar && (
                 <img src={detailData.person.avatar} alt="" style={{ width: 64, height: 64, borderRadius: "50%", objectFit: "cover" }} />
               )}
               <div>
-                <div style={{ fontSize: 18, fontWeight: 600 }}>{detailData.person?.name || detailUid}</div>
+                <div style={{ fontSize: 18, fontWeight: 600 }}>{detailData.person?.name || activeDetailUid}</div>
                 <div style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--ink-faint)", marginTop: 3 }}>
-                  UID: {detailUid}
+                  UID: {activeDetailUid}
                 </div>
                 <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
                   <span className={`ed-tag ${detailData.person?.online ? "ed-tag--ok" : "ed-tag--muted"}`}>
@@ -682,21 +766,21 @@ export function MembersPage() {
             </div>
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              <EdButton size="sm" variant={detailData.is_bot_admin ? "danger" : "primary"} onClick={() => doAdminToggle(detailUid!, !detailData.is_bot_admin)}>
+              <EdButton size="sm" variant={detailData.is_bot_admin ? "danger" : "primary"} onClick={() => doAdminToggle(activeDetailUid, !detailData.is_bot_admin, activeDetailArea)}>
                 {detailData.is_bot_admin ? "撤销管理员" : "设为管理员"}
               </EdButton>
               {detailData.muted ? (
-                <EdButton size="sm" variant="ghost" onClick={() => moderate(detailUid!, "unmute", "解除禁言")}>解除禁言</EdButton>
+                <EdButton size="sm" variant="ghost" onClick={() => moderate(activeDetailUid, "unmute", "解除禁言", undefined, false, activeDetailArea)}>解除禁言</EdButton>
               ) : (
-                <EdButton size="sm" variant="ghost" onClick={() => doMute(detailUid!)}>禁言</EdButton>
+                <EdButton size="sm" variant="ghost" onClick={() => doMute(activeDetailUid, activeDetailArea)}>禁言</EdButton>
               )}
               {detailData.mic_muted ? (
-                <EdButton size="sm" variant="ghost" onClick={() => moderate(detailUid!, "unmute-mic", "解除禁麦")}>解除禁麦</EdButton>
+                <EdButton size="sm" variant="ghost" onClick={() => moderate(activeDetailUid, "unmute-mic", "解除禁麦", undefined, false, activeDetailArea)}>解除禁麦</EdButton>
               ) : (
-                <EdButton size="sm" variant="ghost" onClick={() => doMuteMic(detailUid!)}>禁麦</EdButton>
+                <EdButton size="sm" variant="ghost" onClick={() => doMuteMic(activeDetailUid, activeDetailArea)}>禁麦</EdButton>
               )}
-              <EdButton size="sm" variant="danger" onClick={() => doKick(detailUid!)}>踢出</EdButton>
-              <EdButton size="sm" variant="danger" onClick={() => doBlock(detailUid!)}>封禁</EdButton>
+              <EdButton size="sm" variant="danger" onClick={() => doKick(activeDetailUid, activeDetailArea)}>踢出</EdButton>
+              <EdButton size="sm" variant="danger" onClick={() => doBlock(activeDetailUid, activeDetailArea)}>封禁</EdButton>
             </div>
 
             {Array.isArray(detailData.assignable_roles) && detailData.assignable_roles.length > 0 && (
@@ -713,7 +797,7 @@ export function MembersPage() {
                         key={rid}
                         size="sm"
                         variant={owned ? "primary" : "ghost"}
-                        onClick={() => doRole(detailUid!, rid, owned ? "remove" : "add")}
+                        onClick={() => doRole(activeDetailUid, rid, owned ? "remove" : "add", activeDetailArea)}
                       >
                         {r.name || rid} {owned ? "×" : "+"}
                       </EdButton>
@@ -723,7 +807,8 @@ export function MembersPage() {
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
       </SlideSheet>
 
       {/* Duration Picker Modal */}

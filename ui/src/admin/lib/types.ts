@@ -122,6 +122,12 @@ export interface WebListenStatus {
   restart_fields?: string[];
 }
 
+export interface OopzProxyStatus {
+  restart_required?: boolean;
+  active_label?: string;
+  saved_label?: string;
+}
+
 export interface AdminConfigResponse {
   ok?: boolean;
   config?: ConfigSectionPayload;
@@ -132,6 +138,7 @@ export interface AdminConfigResponse {
     music_area?: MusicAreaInfo;
     playing_state?: PlayingStateSnapshot | null;
     web_listen?: WebListenStatus | null;
+    oopz_proxy?: OopzProxyStatus | null;
   };
 }
 
@@ -144,6 +151,7 @@ export interface ConfigSaveResponse extends ApiMessageResponse {
     music_area?: MusicAreaInfo;
     playing_state?: PlayingStateSnapshot | null;
     web_listen?: WebListenStatus | null;
+    oopz_proxy?: OopzProxyStatus | null;
   };
 }
 
@@ -238,6 +246,8 @@ export interface ChannelSettings {
   secret?: boolean;
   hasPassword?: boolean;
   password?: string;
+  accessibleMembers?: string[];
+  accessible_members?: string[];
 }
 
 export interface EditableChannel {
@@ -619,6 +629,7 @@ export interface StatisticsResponse {
   top_page?: number;
   top_pages?: number;
   top_total?: number;
+  top_leader_plays?: number;
 }
 
 export interface ClearHistoryResponse {
@@ -764,7 +775,10 @@ export interface MarketActionResponse extends ApiMessageResponse {
   loaded?: boolean;
   load_error?: string;
   rolled_back?: boolean;
+  plugin_removed?: boolean;
   config_purged?: boolean;
+  config_purge_error?: string;
+  state_error?: string;
 }
 
 export interface MarketUpdateAllResponse {
@@ -811,6 +825,8 @@ export interface PluginConfigSaveResponse extends ApiMessageResponse {
 export interface PlayerLinkResponse {
   ok?: boolean;
   url?: string;
+  area?: string;
+  warning?: string;
 }
 
 export interface LogsResponse {

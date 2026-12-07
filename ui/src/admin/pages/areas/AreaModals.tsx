@@ -281,7 +281,7 @@ export function InvitesInboxSheet({
                   )}
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
-                      <span style={{ fontWeight: 600, fontSize: 14.5 }}>{inv.areaName || inv.area}</span>
+                      <span style={{ fontWeight: 600, fontSize: 14.5 }}>{inv.areaName || inv.area || "待核验的域邀请"}</span>
                       {inv.channelName && <span className="ed-tag">#{inv.channelName}</span>}
                       {inv.reason && <span className="ed-tag ed-tag--err">{inv.reason}</span>}
                     </div>

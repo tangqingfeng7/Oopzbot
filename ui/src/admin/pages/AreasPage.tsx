@@ -76,14 +76,16 @@ export function AreasPage() {
   const [roles, setRoles] = useState<RoleItem[]>(initialSnap?.roles || []);
   const [channels, setChannels] = useState<ChannelItem[]>(initialSnap?.channels || []);
   const [voiceChannels, setVoiceChannels] = useState<VoiceChannelItem[]>(initialSnap?.voiceChannels || []);
+  const [rolesReady, setRolesReady] = useState<boolean>(Boolean(initialSnap));
+  const [channelsReady, setChannelsReady] = useState<boolean>(Boolean(initialSnap));
   const [detailLoading, setDetailLoading] = useState(!initialSnap);
   const detailSeqRef = useRef(0);
   const currentAreaRef = useRef(currentArea);
   currentAreaRef.current = currentArea;
 
   const [ac, setAc] = useState<AreaConfigForm>(initialSnap?.ac || EMPTY_AC);
-  const [acAreaId, setAcAreaId] = useState<string>(initialSnap ? initialArea : "");
-  const [acLoaded, setAcLoaded] = useState<boolean>(Boolean(initialSnap));
+  const [acAreaId, setAcAreaId] = useState<string>("");
+  const [acLoaded, setAcLoaded] = useState<boolean>(false);
   const [acLoadError, setAcLoadError] = useState<string>("");
 
   const [invitesOpen, setInvitesOpen] = useState(false);
@@ -94,6 +96,7 @@ export function AreasPage() {
   const [editCh, setEditCh] = useState<EditableChannel | null>(null);
   const [onlineMembers, setOnlineMembers] = useState<OnlineMemberItem[]>([]);
   const [selectedAccessUids, setSelectedAccessUids] = useState<Set<string>>(new Set());
+  const [initialAccessUids, setInitialAccessUids] = useState<Set<string>>(new Set());
 
   const [dispatchInfo, setDispatchInfo] = useState<DispatchTarget | null>(null);
 
@@ -107,45 +110,70 @@ export function AreasPage() {
       setRoles(cached.roles);
       setChannels(cached.channels);
       setVoiceChannels(cached.voiceChannels);
+      setRolesReady(true);
+      setChannelsReady(true);
       setAc(cached.ac);
-      setAcAreaId(areaId);
-      setAcLoaded(true);
-      setAcLoadError("");
       setDetailLoading(false);
     } else {
       const stale = _cachedAreaDetails.get(areaId);
-      if (stale) {
-        setAc(stale.ac);
-      } else {
-        setAc(EMPTY_AC);
-      }
-      setAcAreaId("");
-      setAcLoaded(false);
-      setAcLoadError("");
+      setRoles([]);
+      setChannels([]);
+      setVoiceChannels([]);
+      setRolesReady(false);
+      setChannelsReady(false);
+      setAc(stale ? stale.ac : EMPTY_AC);
       setDetailLoading(true);
     }
+    // 缓存仅作只读预览，最新域配置返回后再开放编辑和保存。
+    setAcAreaId("");
+    setAcLoaded(false);
+    setAcLoadError("");
 
-    try {
-      const cfgPromise = apiReq<AreaConfigResponse>(`/admin/api/area-configs/${encodeURIComponent(areaId)}`)
-        .then((res) => ({ ok: true as const, res }))
-        .catch((err: unknown) => ({ ok: false as const, error: errorMessage(err, "读取域配置失败") }));
+    const isCurrent = () => seq === detailSeqRef.current && currentAreaRef.current === areaId;
+    const updateCache = (patch: Partial<AreaDetailSnapshot>) => {
+      const prev = _cachedAreaDetails.get(areaId);
+      _cachedAreaDetails.set(areaId, {
+        roles: patch.roles ?? prev?.roles ?? [],
+        channels: patch.channels ?? prev?.channels ?? [],
+        voiceChannels: patch.voiceChannels ?? prev?.voiceChannels ?? [],
+        ac: patch.ac ?? prev?.ac ?? EMPTY_AC,
+        ts: Date.now(),
+      });
+    };
 
-      const [metaRes, chRes, vcRes, cfgOutcome] = await Promise.all([
-        apiReq<AreaMetaResponse>(`/admin/api/areas/${encodeURIComponent(areaId)}/meta`).catch((): AreaMetaResponse => ({ roles: [] })),
-        apiReq<ChannelsListResponse>(`/admin/api/channels?area=${encodeURIComponent(areaId)}`).catch((): ChannelsListResponse => ({ channels: [] })),
-        apiReq<VoiceChannelsResponse>(`/admin/api/voice-channels?area=${encodeURIComponent(areaId)}`).catch((): VoiceChannelsResponse => ({ voice_channels: [] })),
-        cfgPromise,
-      ]);
-      if (seq !== detailSeqRef.current || currentAreaRef.current !== areaId) return;
-      const nextRoles = metaRes.roles || [];
-      const nextChannels = chRes.channels || [];
-      const nextVoiceChannels = vcRes.voice_channels || [];
-      setRoles(nextRoles);
-      setChannels(nextChannels);
-      setVoiceChannels(nextVoiceChannels);
+    const metaPromise = apiReq<AreaMetaResponse>(`/admin/api/areas/${encodeURIComponent(areaId)}/meta`)
+      .catch((): AreaMetaResponse => ({ roles: [] }))
+      .then((metaRes) => {
+        if (!isCurrent()) return;
+        const nextRoles = metaRes.roles || [];
+        setRoles(nextRoles);
+        setRolesReady(true);
+        updateCache({ roles: nextRoles });
+      });
 
-      if (cfgOutcome.ok) {
-        const c: AreaConfigData = cfgOutcome.res.configured === false ? {} : (cfgOutcome.res.config || {});
+    const chPromise = apiReq<ChannelsListResponse>(`/admin/api/channels?area=${encodeURIComponent(areaId)}`)
+      .catch((): ChannelsListResponse => ({ channels: [] }))
+      .then((chRes) => {
+        if (!isCurrent()) return;
+        const nextChannels = chRes.channels || [];
+        setChannels(nextChannels);
+        setChannelsReady(true);
+        updateCache({ channels: nextChannels });
+      });
+
+    const vcPromise = apiReq<VoiceChannelsResponse>(`/admin/api/voice-channels?area=${encodeURIComponent(areaId)}`)
+      .catch((): VoiceChannelsResponse => ({ voice_channels: [] }))
+      .then((vcRes) => {
+        if (!isCurrent()) return;
+        const nextVoiceChannels = vcRes.voice_channels || [];
+        setVoiceChannels(nextVoiceChannels);
+        updateCache({ voiceChannels: nextVoiceChannels });
+      });
+
+    const cfgPromise = apiReq<AreaConfigResponse>(`/admin/api/area-configs/${encodeURIComponent(areaId)}`)
+      .then((res) => {
+        if (!isCurrent()) return;
+        const c: AreaConfigData = res.configured === false ? {} : (res.config || {});
         const ann = c.use_announcement_style;
         const rawPluginSettings =
           c.plugin_settings && typeof c.plugin_settings === "object"
@@ -164,39 +192,29 @@ export function AreasPage() {
           use_announcement_style: ann === true ? "true" : ann === false ? "false" : "",
           plugin_settings: rawPluginSettings,
         };
-        _cachedAreaDetails.set(areaId, {
-          roles: nextRoles,
-          channels: nextChannels,
-          voiceChannels: nextVoiceChannels,
-          ac: nextAc,
-          ts: Date.now(),
-        });
+        updateCache({ ac: nextAc });
         setAc(nextAc);
         setAcAreaId(areaId);
         setAcLoaded(true);
         setAcLoadError("");
-      } else {
+        setDetailLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (!isCurrent()) return;
+        const errMsg = errorMessage(err, "读取域配置失败");
         const prevSnap = _cachedAreaDetails.get(areaId);
-        if (prevSnap) {
-          setAc(prevSnap.ac);
-        } else {
-          setAc(EMPTY_AC);
-        }
+        setAc(prevSnap ? prevSnap.ac : EMPTY_AC);
         setAcAreaId("");
         setAcLoaded(false);
-        setAcLoadError(cfgOutcome.error);
-        toast(`读取域配置失败：${cfgOutcome.error}`, "error");
-      }
-    } catch (e: unknown) {
-      if (seq === detailSeqRef.current && currentAreaRef.current === areaId) {
-        const msg = errorMessage(e, "加载域详情失败");
-        setAcAreaId("");
-        setAcLoaded(false);
-        setAcLoadError(msg);
-        toast(msg, "error");
-      }
+        setAcLoadError(errMsg);
+        setDetailLoading(false);
+        toast(`读取域配置失败：${errMsg}`, "error");
+      });
+
+    try {
+      await Promise.all([metaPromise, chPromise, vcPromise, cfgPromise]);
     } finally {
-      if (seq === detailSeqRef.current && currentAreaRef.current === areaId) setDetailLoading(false);
+      if (isCurrent()) setDetailLoading(false);
     }
   }, [toast]);
 
@@ -316,6 +334,15 @@ export function AreasPage() {
         apiReq<OnlineMembersResponse>(`/admin/api/online-members?area=${encodeURIComponent(currentArea)}`).catch(() => ({ members: [] })),
       ]);
       const s = sRes.settings || {};
+      const settingUids = Array.isArray(s.accessibleMembers)
+        ? s.accessibleMembers
+        : Array.isArray(s.accessible_members)
+          ? s.accessible_members
+          : [];
+      const mergedUids = new Set<string>([
+        ...settingUids.map((uid) => String(uid || "").trim()).filter(Boolean),
+        ...(amRes.members || []).map((m) => String(m.uid || "").trim()).filter(Boolean),
+      ]);
       setEditCh({
         id: ch.id,
         type: String(ch.type || "TEXT").toUpperCase(),
@@ -331,7 +358,8 @@ export function AreasPage() {
         password: s.password || "",
       });
       setOnlineMembers(olRes.members || []);
-      setSelectedAccessUids(new Set((amRes.members || []).map((m) => m.uid)));
+      setInitialAccessUids(mergedUids);
+      setSelectedAccessUids(new Set(mergedUids));
     } catch (e: unknown) {
       toast(errorMessage(e, "读取频道设置失败"), "error");
     }
@@ -358,7 +386,12 @@ export function AreasPage() {
       body.maxMember = Number(editCh.maxMember) || 30000;
       body.textGapSecond = Number(editCh.textGapSecond) || 0;
     }
-    if (body.secret) body.accessibleMembers = Array.from(selectedAccessUids);
+    const accessMembersChanged =
+      selectedAccessUids.size !== initialAccessUids.size ||
+      Array.from(selectedAccessUids).some((uid) => !initialAccessUids.has(uid));
+    if (body.secret && accessMembersChanged) {
+      body.accessibleMembers = Array.from(selectedAccessUids);
+    }
     if (isVoice) {
       body.voiceQuality = editCh.voiceQuality;
       body.voiceDelay = editCh.voiceDelay;
@@ -442,13 +475,21 @@ export function AreasPage() {
   };
 
   const acceptInvite = async (inv: AreaInviteItem) => {
-    if (!(await confirm("接受域邀请", `确认加入「${inv.areaName || inv.area}」？`, { danger: false, okText: "接受邀请" }))) return;
+    if (!(await confirm("接受域邀请", `确认加入「${inv.areaName || inv.area || inv.code}」？`, { danger: false, okText: "接受邀请" }))) return;
     try {
       await apiReq("/admin/api/area-invites/accept", { method: "POST", body: JSON.stringify({ code: inv.code }) });
       toast("已加入该域", "success");
       await loadAll(inv.area);
     } catch (e: unknown) {
       toast(errorMessage(e, "接受邀请失败"), "error");
+      try {
+        const invRes = await apiReq<AreaInvitesResponse>("/admin/api/area-invites");
+        const nextInvites = invRes.invites || [];
+        _cachedInvitesList = nextInvites;
+        setInvites(nextInvites);
+      } catch {
+        // ignore follow-up refresh error
+      }
     }
   };
 
@@ -555,6 +596,8 @@ export function AreasPage() {
                 setAc={setAc}
                 channels={channels}
                 roles={roles}
+                channelsReady={channelsReady}
+                rolesReady={rolesReady}
                 showScreenShare={showScreenShare}
                 canSave={acLoaded && !acLoadError && acAreaId === currentArea}
                 configError={acLoadError}

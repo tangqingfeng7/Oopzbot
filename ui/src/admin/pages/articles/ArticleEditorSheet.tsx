@@ -36,8 +36,8 @@ export function ArticleEditorSheet({
         editor && (
           <>
             <EdButton variant="ghost" onClick={onClose}>取消</EdButton>
-            <EdButton type="submit" form="article-editor-form" variant="primary" disabled={submittingEditor}>
-              {submittingEditor ? "提交中..." : editor.mode === "edit" ? "保存修改" : "立即发布"}
+            <EdButton type="submit" form="article-editor-form" variant="primary" disabled={submittingEditor || uploadingEditorImg}>
+              {submittingEditor ? "提交中..." : uploadingEditorImg ? "图片上传中..." : editor.mode === "edit" ? "保存修改" : "立即发布"}
             </EdButton>
           </>
         )

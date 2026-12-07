@@ -44,6 +44,7 @@ function renderLogLine(line: string, idx: number) {
 export function SystemPage() {
   const { setStatus, toast, confirm } = useApp();
   const [playerLink, setPlayerLink] = useState("");
+  const [linkWarning, setLinkWarning] = useState("");
   const [sysText, setSysText] = useState("-");
   const [logLines, setLogLines] = useState<string[]>([]);
   const [tailSize, setTailSize] = useState(200);
@@ -55,6 +56,7 @@ export function SystemPage() {
   const loadLink = useCallback(async () => {
     const data = await apiReq<PlayerLinkResponse>("/admin/api/player/link");
     setPlayerLink(data.url || "");
+    setLinkWarning(data.warning || "");
   }, []);
 
   const loadSys = useCallback(async () => {
@@ -114,7 +116,8 @@ export function SystemPage() {
     try {
       const data = await apiReq<PlayerLinkResponse>("/admin/api/player/link/rotate", { method: "POST", body: "{}" });
       setPlayerLink(data.url || "");
-      toast("播放器链接已重置", "success");
+      setLinkWarning(data.warning || "");
+      toast(data.warning ? `播放器链接已重置。${data.warning}` : "播放器链接已重置", data.warning ? "warning" : "success");
     } catch (e: unknown) {
       toast(errorMessage(e, "重置失败"), "error");
     }
@@ -151,6 +154,11 @@ export function SystemPage() {
             <span>播放器链接</span>
           </div>
           <input className="ed-input ed-input--mono" readOnly value={playerLink} placeholder="—" />
+          {linkWarning && (
+            <div className="ed-mono-sub" style={{ color: "var(--ed-warning, #d97706)" }}>
+              {linkWarning}
+            </div>
+          )}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <EdButton
               size="sm"

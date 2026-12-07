@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatedNumber, EdButton } from "../components/EditorialPrimitives";
 import { apiReq } from "../lib/api";
 import { useApp } from "../lib/context";
@@ -10,23 +10,39 @@ export function StatsPage() {
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
   const [total, setTotal] = useState(0);
+  const [leaderCount, setLeaderCount] = useState(0);
+  const loadSeqRef = useRef(0);
 
   const loadTop = useCallback(async (targetPage = page) => {
+    const seq = ++loadSeqRef.current;
     try {
       const data = await apiReq<StatisticsResponse>(`/admin/api/statistics?days=7&top_page=${targetPage}&top_page_size=12`);
-      setSongs(data.top_songs || []);
+      if (seq !== loadSeqRef.current) return;
+      const nextSongs = data.top_songs || [];
+      setSongs(nextSongs);
       setPage(data.top_page || 1);
       setPages(data.top_pages || 1);
       setTotal(data.top_total || 0);
+      setLeaderCount(
+        data.top_leader_plays != null
+          ? Number(data.top_leader_plays || 0)
+          : nextSongs.length
+            ? Number(nextSongs[0].play_count || 0)
+            : 0
+      );
       setStatus("统计已同步", "success");
     } catch (e: unknown) {
+      if (seq !== loadSeqRef.current) return;
       setStatus("加载失败", "error");
       toast(errorMessage(e, "加载统计失败"), "error");
     }
   }, [page, setStatus, toast]);
 
   useEffect(() => {
-    loadTop(1);
+    void loadTop(1);
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, []);
 
   const clearHistory = async () => {
@@ -34,14 +50,13 @@ export function StatsPage() {
     if (!ok) return;
     try {
       const res = await apiReq<ClearHistoryResponse>("/admin/api/statistics/clear_history", { method: "POST", body: "{}" });
+      loadSeqRef.current += 1;
       toast(`已清理 ${res.deleted || 0} 条记录`, "warning");
       await loadTop(1);
     } catch (e: unknown) {
       toast(errorMessage(e, "清理失败"), "error");
     }
   };
-
-  const leaderCount = songs.length ? Number(songs[0].play_count || 0) : 0;
 
   return (
     <div className="ed-chapter">

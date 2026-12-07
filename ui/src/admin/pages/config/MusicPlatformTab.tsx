@@ -1,6 +1,12 @@
 import React from "react";
 import { EdButton, EditorialSelect, ToggleSwitch } from "../../components/EditorialPrimitives";
-import type { ConfigValuesMap, ConfiguredSecrets, ProxyFormState, QrState } from "../../lib/types";
+import type {
+  ConfigValuesMap,
+  ConfiguredSecrets,
+  OopzProxyStatus,
+  ProxyFormState,
+  QrState,
+} from "../../lib/types";
 import { QrLoginPanel, SecretInput } from "./ConfigFields";
 
 export function MusicPlatformTab({
@@ -9,6 +15,7 @@ export function MusicPlatformTab({
   setField,
   proxy,
   setProxy,
+  oopzProxy,
   areaHint,
   oopzPwd,
   setOopzPwd,
@@ -25,6 +32,7 @@ export function MusicPlatformTab({
   setField: (path: string, value: string | number | boolean) => void;
   proxy: ProxyFormState;
   setProxy: React.Dispatch<React.SetStateAction<ProxyFormState>>;
+  oopzProxy: OopzProxyStatus | null;
   areaHint: string;
   oopzPwd: string;
   setOopzPwd: (v: string) => void;
@@ -42,6 +50,20 @@ export function MusicPlatformTab({
         <div className="ed-label" style={{ marginBottom: 18 }}>
           <span>OOPZ 与代理</span>
         </div>
+        {oopzProxy?.restart_required && (
+          <div
+            className="ed-mono-sub"
+            style={{
+              marginBottom: 16,
+              padding: "10px 12px",
+              borderRadius: 6,
+              border: "1px solid var(--ed-warning, #d97706)",
+              background: "rgba(217, 119, 6, 0.08)",
+            }}
+          >
+            OOPZ 代理已保存为 {oopzProxy.saved_label}，当前会话实际使用 {oopzProxy.active_label}，重启服务后生效。
+          </div>
+        )}
         <div className="ed-form-grid">
           <div className="ed-field ed-field--wide">
             <label className="ed-field__label">OOPZ 账号密码登录</label>
@@ -92,7 +114,7 @@ export function MusicPlatformTab({
             </div>
           )}
           <div className="ed-field">
-            <label className="ed-field__label">代理模式</label>
+            <label className="ed-field__label">代理模式（重启后生效）</label>
             <EditorialSelect
               value={proxy.mode}
               onChange={(m) => setProxy((p) => ({ ...p, mode: m }))}
@@ -129,6 +151,8 @@ export function MusicPlatformTab({
                 <input
                   className="ed-input"
                   type="number"
+                  min={1}
+                  max={65535}
                   value={proxy.port}
                   onChange={(e) => setProxy((p) => ({ ...p, port: e.target.value }))}
                 />

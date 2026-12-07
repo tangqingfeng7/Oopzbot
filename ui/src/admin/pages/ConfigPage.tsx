@@ -12,6 +12,7 @@ import {
   type ConfiguredSecrets,
   type GameIcon,
   type OopzLoginResponse,
+  type OopzProxyStatus,
   type PlatformAccountResponse,
   type PlayingStateIconProbeResponse,
   type PlayingStateSnapshot,
@@ -147,6 +148,7 @@ export function ConfigPage() {
   const [proxy, setProxy] = useState<ProxyFormState>({ mode: "direct", scheme: "http", host: "127.0.0.1", port: "7890" });
   const [areaHint, setAreaHint] = useState("");
   const [webListen, setWebListen] = useState<WebListenStatus | null>(null);
+  const [oopzProxy, setOopzProxy] = useState<OopzProxyStatus | null>(null);
   const [playingState, setPlayingState] = useState<PlayingStateSnapshot | null>(null);
   const gameIcons = playingState?.game_icons ?? [];
   const [iconPreview, setIconPreview] = useState<(GameIcon & { found: boolean }) | null>(null);
@@ -160,11 +162,24 @@ export function ConfigPage() {
 
   const neteaseTimer = useRef<number | null>(null);
   const biliTimer = useRef<number | null>(null);
+  const neteaseDelayTimer = useRef<number | null>(null);
+  const biliDelayTimer = useRef<number | null>(null);
+  const neteaseQrSeq = useRef(0);
+  const biliQrSeq = useRef(0);
+
+  const stopPlatformQrTimers = useCallback((platform: "netease" | "bilibili") => {
+    const timerRef = platform === "netease" ? neteaseTimer : biliTimer;
+    const delayRef = platform === "netease" ? neteaseDelayTimer : biliDelayTimer;
+    if (timerRef.current) { window.clearInterval(timerRef.current); timerRef.current = null; }
+    if (delayRef.current) { window.clearTimeout(delayRef.current); delayRef.current = null; }
+  }, []);
 
   const stopQrTimers = useCallback(() => {
-    if (neteaseTimer.current) { window.clearInterval(neteaseTimer.current); neteaseTimer.current = null; }
-    if (biliTimer.current) { window.clearInterval(biliTimer.current); biliTimer.current = null; }
-  }, []);
+    neteaseQrSeq.current += 1;
+    biliQrSeq.current += 1;
+    stopPlatformQrTimers("netease");
+    stopPlatformQrTimers("bilibili");
+  }, [stopPlatformQrTimers]);
 
   useEffect(() => stopQrTimers, [stopQrTimers]);
 
@@ -299,6 +314,7 @@ export function ConfigPage() {
         `音乐域：${ma.area || "-"} · 来源：${ma.source_text || "未解析"} · 活跃域：${ma.active_area || "-"} · 默认域：${ma.default_area || "-"}`
       );
       setWebListen(data.runtime?.web_listen ?? null);
+      setOopzProxy(data.runtime?.oopz_proxy ?? null);
       const ps = data.runtime?.playing_state ?? null;
       setPlayingState(ps);
       const savedGid = Number(next["playing_state.default_game_id"]) || 0;
@@ -556,11 +572,15 @@ export function ConfigPage() {
     const isNetease = platform === "netease";
     const setter = isNetease ? setNeteaseQr : setBiliQr;
     const timerRef = isNetease ? neteaseTimer : biliTimer;
-    if (timerRef.current) { window.clearInterval(timerRef.current); timerRef.current = null; }
+    const delayRef = isNetease ? neteaseDelayTimer : biliDelayTimer;
+    const seqRef = isNetease ? neteaseQrSeq : biliQrSeq;
+    const seq = ++seqRef.current;
+    stopPlatformQrTimers(platform);
     setter((s) => ({ ...s, busy: true, img: "", link: "", status: "获取二维码...", canSave: false }));
     try {
       const body = isNetease ? JSON.stringify({ base_url: String(vals["netease.base_url"] || "").trim() }) : "{}";
       const data = await apiReq<QrStartResponse>(`/admin/api/${platform}/login/qr`, { method: "POST", body });
+      if (seq !== seqRef.current) return;
       const key = data.key || "";
       const baseUrl = data.base_url || String(vals["netease.base_url"] || "").trim();
       setter((s) => ({
@@ -571,16 +591,18 @@ export function ConfigPage() {
         status: data.message || "等待扫码",
       }));
       const poll = async () => {
+        if (seq !== seqRef.current) return;
         try {
           const chkBody = isNetease ? JSON.stringify({ base_url: baseUrl, key }) : JSON.stringify({ key });
           const res = await apiReq<QrCheckResponse>(`/admin/api/${platform}/login/qr/check`, { method: "POST", body: chkBody });
+          if (seq !== seqRef.current) return;
           if (res.status === "waiting" || res.status === "scanned") {
             setter((s) => ({ ...s, status: res.message || (res.status === "scanned" ? "已扫码，请确认" : "等待扫码") }));
           } else if (res.status === "expired") {
-            if (timerRef.current) { window.clearInterval(timerRef.current); timerRef.current = null; }
+            stopPlatformQrTimers(platform);
             setter((s) => ({ ...s, img: "", status: "二维码已过期" }));
           } else if (res.status === "success") {
-            if (timerRef.current) { window.clearInterval(timerRef.current); timerRef.current = null; }
+            stopPlatformQrTimers(platform);
             setField(isNetease ? "netease.cookie" : "bilibili_music.cookie", res.cookie || "");
             const prof = res.profile;
             setter((s) => ({
@@ -593,13 +615,18 @@ export function ConfigPage() {
             toast(`${isNetease ? "网易云" : "B 站"}扫码成功，点击保存生效`, "success");
           }
         } catch (err: unknown) {
-          if (timerRef.current) { window.clearInterval(timerRef.current); timerRef.current = null; }
+          if (seq !== seqRef.current) return;
+          stopPlatformQrTimers(platform);
           setter((s) => ({ ...s, status: errorMessage(err, "检查失败") }));
         }
       };
       timerRef.current = window.setInterval(poll, 2500);
-      window.setTimeout(poll, 900);
+      delayRef.current = window.setTimeout(() => {
+        delayRef.current = null;
+        void poll();
+      }, 900);
     } catch (e: unknown) {
+      if (seq !== seqRef.current) return;
       const msg = errorMessage(e, "获取失败");
       setter((s) => ({ ...s, busy: false, status: msg }));
       toast(msg, "error");
@@ -707,6 +734,7 @@ export function ConfigPage() {
                   setField={setField}
                   proxy={proxy}
                   setProxy={setProxy}
+                  oopzProxy={oopzProxy}
                   areaHint={areaHint}
                   oopzPwd={oopzPwd}
                   setOopzPwd={setOopzPwd}
