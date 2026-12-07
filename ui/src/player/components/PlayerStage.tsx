@@ -46,6 +46,7 @@ export function PlayerStage({
   onSeekPreview,
   onVolumeChange,
   onVolumeCommit,
+  onVolumeCancel,
   onOpenSearch,
 }: {
   status: PlayerStatus | null;
@@ -59,6 +60,7 @@ export function PlayerStage({
   onSeekCommit: (sec: number) => void;
   onVolumeChange: (val: number) => void;
   onVolumeCommit: (val: number) => void;
+  onVolumeCancel: () => void;
   onOpenSearch: () => void;
 }) {
   const playing = Boolean(status?.playing);
@@ -278,7 +280,11 @@ export function PlayerStage({
               onVolumeChange(val);
               onVolumeCommit(val);
             }}
-            onPointerCancel={() => setDraggingVol(false)}
+            onPointerCancel={() => {
+              if (!draggingVol) return;
+              setDraggingVol(false);
+              onVolumeCancel();
+            }}
           >
             <div className="pl-slider__rail">
               <div className="pl-slider__fill" style={{ width: `${volume}%` }} />

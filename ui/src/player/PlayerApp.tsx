@@ -52,6 +52,9 @@ export function PlayerApp() {
   const volumeLockRef = useRef(false);
   const confirmedVolumeRef = useRef<number>(clampVolume(localStorage.getItem("webVolume"), 50));
   const volumeTimerRef = useRef<number | null>(null);
+  const volumeUnlockTimerRef = useRef<number | null>(null);
+  const offsetSecRef = useRef(offsetSec);
+  offsetSecRef.current = offsetSec;
   const lastTrackKeyRef = useRef("");
   const lyricStatusRef = useRef<"idle" | "loading" | "loaded" | "failed">("idle");
   const lastErrTsRef = useRef(0);
@@ -390,14 +393,36 @@ export function PlayerApp() {
 
   const handleVolumeChange = useCallback((val: number) => {
     const clamped = clampVolume(val, 50);
+    if (volumeUnlockTimerRef.current) {
+      window.clearTimeout(volumeUnlockTimerRef.current);
+      volumeUnlockTimerRef.current = null;
+    }
     volumeLockRef.current = true;
     setVolume(clamped);
+  }, []);
+
+  const handleVolumeCancel = useCallback(() => {
+    if (volumeTimerRef.current) {
+      window.clearTimeout(volumeTimerRef.current);
+      volumeTimerRef.current = null;
+    }
+    if (volumeUnlockTimerRef.current) {
+      window.clearTimeout(volumeUnlockTimerRef.current);
+      volumeUnlockTimerRef.current = null;
+    }
+    volumeLockRef.current = false;
+    setVolume(confirmedVolumeRef.current);
   }, []);
 
   const handleVolumeCommit = useCallback((val: number) => {
     const clamped = clampVolume(val, 50);
     if (volumeTimerRef.current) window.clearTimeout(volumeTimerRef.current);
+    if (volumeUnlockTimerRef.current) {
+      window.clearTimeout(volumeUnlockTimerRef.current);
+      volumeUnlockTimerRef.current = null;
+    }
     volumeTimerRef.current = window.setTimeout(async () => {
+      volumeTimerRef.current = null;
       try {
         const res = await sendControl({ action: "volume", value: clamped });
         if (res.ok) {
@@ -418,12 +443,21 @@ export function PlayerApp() {
         localStorage.setItem("webVolume", String(fallback));
         toast("音量调节失败：网络错误");
       } finally {
-        window.setTimeout(() => {
+        volumeUnlockTimerRef.current = window.setTimeout(() => {
+          volumeUnlockTimerRef.current = null;
           volumeLockRef.current = false;
         }, 400);
       }
     }, 160);
   }, [toast]);
+
+  useEffect(() => {
+    return () => {
+      if (volumeTimerRef.current) window.clearTimeout(volumeTimerRef.current);
+      if (volumeUnlockTimerRef.current) window.clearTimeout(volumeUnlockTimerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const handleQueueAction = useCallback(
     async (action: "top" | "remove", redisIdx: number, itemToken?: string) => {
@@ -464,12 +498,12 @@ export function PlayerApp() {
   );
 
   const adjustOffset = (delta: number) => {
-    setOffsetSec((prev) => {
-      const next = Math.round((prev + delta) * 10) / 10;
-      localStorage.setItem("lyricOffset", String(next));
-      toast(`歌词已${delta > 0 ? "延后" : "提前"} ${Math.abs(delta)} 秒`);
-      return next;
-    });
+    const next = Math.round((offsetSecRef.current + delta) * 10) / 10;
+    offsetSecRef.current = next;
+    setOffsetSec(next);
+    localStorage.setItem("lyricOffset", String(next));
+    // LyricsPanel 按 progress + offsetSec 定位，delta > 0 会让歌词提前出现。
+    toast(`歌词已${delta > 0 ? "提前" : "延后"} ${Math.abs(delta)} 秒`);
   };
 
   const resetOffset = () => {
@@ -639,6 +673,7 @@ export function PlayerApp() {
             onSeekCommit={handleSeek}
             onVolumeChange={handleVolumeChange}
             onVolumeCommit={handleVolumeCommit}
+            onVolumeCancel={handleVolumeCancel}
             onOpenSearch={() => setSearchOpen(true)}
           />
 
