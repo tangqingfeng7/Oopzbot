@@ -84,11 +84,11 @@ def quiet_ok(cmd: list[str]) -> bool:
 
 
 def load_env_files() -> None:
-    """读取 .env / .env.local。
+    """读取 .env.local / .env。
 
-    已经设好的环境变量优先，文件只补空缺——命令行上临时指定的值不该被文件盖掉。
+    优先级：已存在的进程环境变量 > .env.local > .env。
     """
-    for name in (".env", ".env.local"):
+    for name in (".env.local", ".env"):
         path = ROOT / name
         if not path.exists():
             continue
@@ -97,9 +97,13 @@ def load_env_files() -> None:
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
+            if line.startswith("export ") and "=" in line[7:]:
+                line = line[7:].strip()
             key, _, value = line.partition("=")
             key = key.strip()
-            value = value.strip().strip('"').strip("'")
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+                value = value[1:-1]
             if key and key not in os.environ:
                 os.environ[key] = value
                 loaded += 1
