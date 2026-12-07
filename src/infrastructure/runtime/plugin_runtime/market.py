@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import hashlib
 import importlib.metadata
@@ -160,6 +161,14 @@ class MarketActionResult:
         if self.details:
             payload.update(self.details)
         return payload
+
+
+def _runtime_plugin_lock(runtime: Any, plugin_name: str) -> contextlib.AbstractAsyncContextManager[Any]:
+    """获取运行时插件互斥锁；无锁的轻量测试替身退回空上下文。"""
+    lock_getter = getattr(runtime, "plugin_lock", None) if runtime is not None else None
+    if callable(lock_getter):
+        return lock_getter(plugin_name)  # type: ignore[return-value]
+    return contextlib.nullcontext()
 
 
 def _utc_now_iso() -> str:
@@ -1307,7 +1316,6 @@ class PluginMarketService:
 
             staging_parent: Path | None = None
             backup_dir = Path(self.plugins_dir) / f".backup_{normalized}_{secrets.token_hex(6)}"
-            loaded_runtime = runtime if runtime is not None and runtime.registry.get(normalized) is not None else None
 
             try:
                 staging_parent, plugin_root = await self._stage_entry(
@@ -1334,83 +1342,90 @@ class PluginMarketService:
                 )
 
             try:
-                if loaded_runtime is not None:
-                    unload_res = await loaded_runtime.unload_for_upgrade(normalized, handler=handler)
-                    if not unload_res.ok:
+                async with _runtime_plugin_lock(runtime, normalized):
+                    # 下载完成后再在插件锁内读取运行状态，避免下载期间手动启停导致磁盘与内存版本不一致。
+                    loaded_runtime = (
+                        runtime
+                        if runtime is not None and runtime.registry.get(normalized) is not None
+                        else None
+                    )
+                    if loaded_runtime is not None:
+                        unload_res = await loaded_runtime.unload_for_upgrade(normalized, handler=handler)
+                        if not unload_res.ok:
+                            return MarketActionResult(
+                                ok=False,
+                                message=f"升级前卸载旧实例失败: {unload_res.message}",
+                                code=PluginOperationCode.UNLOAD_FAILED,
+                                plugin_id=normalized,
+                                version=existing_meta.version,
+                                previous_version=existing_meta.version,
+                                installed=True,
+                                loaded=True,
+                            )
+
+                    backed_up = False
+                    replaced = False
+                    failure = ""
+                    load_error = ""
+                    failure_code = PluginOperationCode.MARKET_ERROR
+                    try:
+                        await asyncio.to_thread(os.replace, target_dir, backup_dir)
+                        backed_up = True
+                        await asyncio.to_thread(os.replace, plugin_root, target_dir)
+                        replaced = True
+                        if loaded_runtime is not None:
+                            reload_res = await loaded_runtime.load_for_upgrade(normalized, handler=handler)
+                            if not reload_res.ok:
+                                failure_code = reload_res.code
+                                load_error = reload_res.message
+                                failure = f"新版本 v{entry.version} 加载失败（{load_error}）"
+                    except Exception as exc:
+                        if replaced:
+                            failure_code = PluginOperationCode.LOAD_FAILED
+                            load_error = str(exc)
+                            failure = f"新版本 v{entry.version} 加载失败（{exc}）"
+                        else:
+                            operation = "替换插件文件" if backed_up else "备份旧插件目录"
+                            failure = f"{operation}失败（{exc}）"
+
+                    if failure:
+                        try:
+                            # 只撤销已经完成的移动。备份失败时旧文件仍在原位。
+                            if replaced:
+                                await asyncio.to_thread(os.replace, target_dir, plugin_root)
+                            if backed_up:
+                                await asyncio.to_thread(os.replace, backup_dir, target_dir)
+                            if loaded_runtime is not None:
+                                restored = await loaded_runtime.load_for_upgrade(normalized, handler=handler)
+                                if not restored.ok:
+                                    raise RuntimeError(restored.message)
+                        except Exception as exc:
+                            backup_hint = f"，旧版备份保留在 {backup_dir}" if backup_dir.is_dir() else ""
+                            current_meta = read_install_meta(target_dir)
+                            return MarketActionResult(
+                                ok=False,
+                                message=f"{failure}，恢复旧版本失败（{exc}）{backup_hint}",
+                                code=PluginOperationCode.ROLLBACK_FAILED,
+                                plugin_id=normalized,
+                                version=current_meta.version if current_meta else "",
+                                previous_version=existing_meta.version,
+                                installed=target_dir.is_dir(),
+                                loaded=bool(runtime and runtime.registry.get(normalized)),
+                                load_error=load_error,
+                            )
+
                         return MarketActionResult(
                             ok=False,
-                            message=f"升级前卸载旧实例失败: {unload_res.message}",
-                            code=PluginOperationCode.UNLOAD_FAILED,
+                            message=f"{failure}，已回滚至 v{existing_meta.version}",
+                            code=failure_code,
                             plugin_id=normalized,
                             version=existing_meta.version,
                             previous_version=existing_meta.version,
                             installed=True,
-                            loaded=True,
-                        )
-
-                backed_up = False
-                replaced = False
-                failure = ""
-                load_error = ""
-                failure_code = PluginOperationCode.MARKET_ERROR
-                try:
-                    await asyncio.to_thread(os.replace, target_dir, backup_dir)
-                    backed_up = True
-                    await asyncio.to_thread(os.replace, plugin_root, target_dir)
-                    replaced = True
-                    if loaded_runtime is not None:
-                        reload_res = await loaded_runtime.load_for_upgrade(normalized, handler=handler)
-                        if not reload_res.ok:
-                            failure_code = reload_res.code
-                            load_error = reload_res.message
-                            failure = f"新版本 v{entry.version} 加载失败（{load_error}）"
-                except Exception as exc:
-                    if replaced:
-                        failure_code = PluginOperationCode.LOAD_FAILED
-                        load_error = str(exc)
-                        failure = f"新版本 v{entry.version} 加载失败（{exc}）"
-                    else:
-                        operation = "替换插件文件" if backed_up else "备份旧插件目录"
-                        failure = f"{operation}失败（{exc}）"
-
-                if failure:
-                    try:
-                        # 只撤销已经完成的移动。备份失败时旧文件仍在原位。
-                        if replaced:
-                            await asyncio.to_thread(os.replace, target_dir, plugin_root)
-                        if backed_up:
-                            await asyncio.to_thread(os.replace, backup_dir, target_dir)
-                        if loaded_runtime is not None:
-                            restored = await loaded_runtime.load_for_upgrade(normalized, handler=handler)
-                            if not restored.ok:
-                                raise RuntimeError(restored.message)
-                    except Exception as exc:
-                        backup_hint = f"，旧版备份保留在 {backup_dir}" if backup_dir.is_dir() else ""
-                        current_meta = read_install_meta(target_dir)
-                        return MarketActionResult(
-                            ok=False,
-                            message=f"{failure}，恢复旧版本失败（{exc}）{backup_hint}",
-                            code=PluginOperationCode.ROLLBACK_FAILED,
-                            plugin_id=normalized,
-                            version=current_meta.version if current_meta else "",
-                            previous_version=existing_meta.version,
-                            installed=target_dir.is_dir(),
-                            loaded=bool(runtime and runtime.registry.get(normalized)),
+                            loaded=loaded_runtime is not None,
                             load_error=load_error,
+                            rolled_back=True,
                         )
-
-                    return MarketActionResult(
-                        ok=False,
-                        message=f"{failure}，已回滚至 v{existing_meta.version}",
-                        code=failure_code,
-                        plugin_id=normalized,
-                        version=existing_meta.version,
-                        previous_version=existing_meta.version,
-                        installed=True,
-                        loaded=loaded_runtime is not None,
-                        load_error=load_error,
-                        rolled_back=True,
-                    )
 
                 await asyncio.to_thread(_remove_tree_quietly, backup_dir)
                 return MarketActionResult(
@@ -1480,7 +1495,7 @@ class PluginMarketService:
                 plugin_id=str(plugin_id or ""),
             )
 
-        async with self._lock_for(normalized):
+        async with self._lock_for(normalized), _runtime_plugin_lock(runtime, normalized):
             plugins_root = Path(self.plugins_dir)
             target_dir = plugins_root / normalized
             flat_file = plugins_root / f"{normalized}.py"

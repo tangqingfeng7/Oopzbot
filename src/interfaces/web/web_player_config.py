@@ -86,7 +86,7 @@ CONFIG_FIELD_SCHEMA: dict[str, dict[str, dict]] = {
         "default_area": {"type": "str", "max_len": 128, "default": ""},
         "default_channel": {"type": "str", "max_len": 128, "default": ""},
         "use_announcement_style": {"type": "bool", "default": False},
-        "proxy": {"type": "str", "max_len": 300, "default": ""},
+        "proxy": {"type": "str", "max_len": 300, "format": "proxy", "default": ""},
         "agora_app_id": {"type": "str", "max_len": 128, "default": "358eebceadb94c2a9fd91ecd7b341602"},
         "agora_init_timeout": {"type": "int", "min": 10, "max": 7200, "default": 1800},
     },
@@ -497,6 +497,11 @@ def coerce_config_value(meta: dict, raw: object) -> object:
             return normalize_admin_path(text)
         if meta.get("format") == "playing_state_display":
             return normalize_playing_state_display(text)
+        if meta.get("format") == "proxy":
+            from infrastructure.http.proxy import resolve_proxy_settings
+
+            resolve_proxy_settings(text)
+            return text
         return text
     if value_type == "str_list":
         if isinstance(raw, str):

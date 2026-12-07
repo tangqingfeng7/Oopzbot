@@ -135,6 +135,10 @@ class BotModule(ABC):
         """返回插件配置规范。"""
         return PluginConfigSpec.empty()
 
+    def validate_config_update(self, config: PluginConfig) -> PluginConfig:
+        """校验通过管理接口提交的新配置（默认与 config_spec.apply 一致）。"""
+        return self.config_spec.apply(config)
+
     @property
     def private_modules(self) -> tuple[str, ...]:
         """返回插件私有模块列表，用于卸载时清理缓存。"""

@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
@@ -7,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from application.services.area_join_notifier import clear_area_channel_cache
 from infrastructure.config.area_config import get_area_registry
+from infrastructure.http.proxy import ProxySettings, resolve_proxy_settings_with_env
 from infrastructure.oopz.playing_state import PlayingStateManager, game_icon_presets_payload
 from interfaces.web.admin.shared import (
     _BILIBILI_QR_GENERATE_PATH,
@@ -68,13 +70,90 @@ def _web_listen_status(runtime: Any) -> dict[str, Any]:
     return cfg.web_listen_status()
 
 
-def _restart_hint_for(web_listen: dict[str, Any]) -> str:
-    if not web_listen.get("restart_required"):
-        return ""
-    return (
-        f"监听配置已保存为 {web_listen.get('saved_host')}:{web_listen.get('saved_port')}，"
-        f"当前进程仍在 {web_listen.get('active_host')}:{web_listen.get('active_port')} 监听，重启后生效"
-    )
+_MISSING = object()
+
+
+def _proxy_label(settings: ProxySettings) -> str:
+    if settings.mode == "direct":
+        return "直连"
+    if settings.mode == "system":
+        return "系统代理"
+    if settings.host and settings.port:
+        host = f"[{settings.host}]" if ":" in settings.host else settings.host
+        return f"{settings.scheme}://{host}:{settings.port}"
+    return settings.server or "手动代理"
+
+
+def _oopz_proxy_status() -> dict[str, Any]:
+    """比较当前 SDK 会话生效的代理与配置中的代理，有差异时标记重启生效。"""
+    sender = _get_sender()
+    active_raw = getattr(sender, "_proxy_value", _MISSING) if sender is not None else _MISSING
+    if active_raw is _MISSING or not isinstance(active_raw, (str, bool, type(None))):
+        return {"restart_required": False}
+    saved_raw = cfg.OOPZ_CONFIG.get("proxy", "")
+    try:
+        active = resolve_proxy_settings_with_env(active_raw)
+        saved = resolve_proxy_settings_with_env(saved_raw)
+    except Exception:
+        return {"restart_required": False}
+    mismatch = (active.mode, active.server) != (saved.mode, saved.server)
+    return {
+        "restart_required": mismatch,
+        "active_label": _proxy_label(active),
+        "saved_label": _proxy_label(saved),
+    }
+
+
+def _collect_restart_status(runtime: Any) -> tuple[dict[str, Any], dict[str, Any], bool, list[str]]:
+    web_listen = _web_listen_status(runtime)
+    oopz_proxy = _oopz_proxy_status()
+    fields = list(web_listen.get("restart_fields") or [])
+    if oopz_proxy.get("restart_required") and "oopz.proxy" not in fields:
+        fields.append("oopz.proxy")
+    required = bool(web_listen.get("restart_required")) or bool(oopz_proxy.get("restart_required"))
+    return web_listen, oopz_proxy, required, fields
+
+
+def _restart_hint_for(web_listen: dict[str, Any], oopz_proxy: dict[str, Any] | None = None) -> str:
+    hints: list[str] = []
+    if web_listen.get("restart_required"):
+        hints.append(
+            f"监听配置已保存为 {web_listen.get('saved_host')}:{web_listen.get('saved_port')}，"
+            f"当前进程仍在 {web_listen.get('active_host')}:{web_listen.get('active_port')} 监听，重启后生效"
+        )
+    if oopz_proxy and oopz_proxy.get("restart_required"):
+        hints.append(
+            f"OOPZ 代理已保存为 {oopz_proxy.get('saved_label')}，"
+            f"当前会话仍使用 {oopz_proxy.get('active_label')}，重启后生效"
+        )
+    return "；".join(hints)
+
+
+def _migrate_admin_session_cookie(
+    request: Request,
+    response: JSONResponse,
+    previous_admin_path: str,
+) -> None:
+    new_admin_path = cfg.admin_path()
+    if new_admin_path == previous_admin_path:
+        return
+    current_token = request.cookies.get(cfg.admin_cookie_name(), "")
+    if current_token:
+        ttl = cfg.admin_session_ttl_seconds()
+        response.set_cookie(
+            key=cfg.admin_cookie_name(),
+            value=current_token,
+            path=new_admin_path,
+            httponly=True,
+            samesite="lax",
+            secure=cookie_secure_for(
+                request,
+                cfg.admin_cookie_secure(),
+                cfg.trusted_proxy_cidrs(),
+            ),
+            max_age=ttl if ttl > 0 else None,
+        )
+    response.delete_cookie(cfg.admin_cookie_name(), path=previous_admin_path)
 
 
 async def _sync_runtime_after_config_change(
@@ -175,39 +254,43 @@ async def _sync_runtime_after_config_change(
 
     manager = _playing_state_manager()
     synced = True
-    if full_reload or "playing_state" in changed_groups:
+    if "playing_state" in changed_groups:
         synced = await manager.apply_config(force=True)
-    elif updates is not None and "playing_state" in updates and not errors and manager.snapshot()["pending"]:
+    elif full_reload or (
+        updates is not None and "playing_state" in updates and not errors and manager.snapshot()["pending"]
+    ):
         synced = await manager.sync()
 
     playing_state = _playing_state_snapshot(manager)
     sync_warning = "" if synced else playing_state["sync_summary"]
-    web_listen = _web_listen_status(runtime)
+    web_listen, oopz_proxy, restart_required, restart_fields = _collect_restart_status(runtime)
     return {
         "music_platforms": music_runtime,
         "playing_state": playing_state,
         "sync_warning": sync_warning,
         "web_listen": web_listen,
+        "oopz_proxy": oopz_proxy,
         "area_join_notify": area_join_runtime,
-        "restart_required": bool(web_listen["restart_required"]),
-        "restart_fields": list(web_listen["restart_fields"]),
+        "restart_required": restart_required,
+        "restart_fields": restart_fields,
     }
 
 
 @router.get("/admin/api/config")
 async def admin_get_config(runtime: WebRuntimeDep):
-    web_listen = _web_listen_status(runtime)
+    web_listen, oopz_proxy, restart_required, restart_fields = _collect_restart_status(runtime)
     return JSONResponse({
         "ok": True,
         "config": cfg.config_snapshot(),
         "schema": cfg.config_field_schema(),
         "env_locked": cfg.env_locked_fields(),
-        "restart_required": bool(web_listen["restart_required"]),
-        "restart_fields": list(web_listen["restart_fields"]),
+        "restart_required": restart_required,
+        "restart_fields": restart_fields,
         "runtime": {
             "music_area": await _music_area_context(),
             "playing_state": _playing_state_snapshot(_playing_state_manager()),
             "web_listen": web_listen,
+            "oopz_proxy": oopz_proxy,
         },
         "config_source": cfg.CONFIG_SOURCE_NAME,
     })
@@ -239,7 +322,8 @@ async def admin_update_config(
     playing_state = synced["playing_state"]
     sync_warning = synced["sync_warning"]
     web_listen = synced["web_listen"]
-    restart_hint = _restart_hint_for(web_listen)
+    oopz_proxy = synced["oopz_proxy"]
+    restart_hint = _restart_hint_for(web_listen, oopz_proxy)
 
     if errors and not applied and not persisted:
         message = "配置更新失败"
@@ -257,6 +341,7 @@ async def admin_update_config(
         "music_platforms": music_runtime,
         "playing_state": playing_state,
         "web_listen": web_listen,
+        "oopz_proxy": oopz_proxy,
     }
     if synced["area_join_notify"] is not None:
         runtime_payload["area_join_notify"] = synced["area_join_notify"]
@@ -276,25 +361,7 @@ async def admin_update_config(
         "schema": cfg.config_field_schema(),
         "runtime": runtime_payload,
     })
-    new_admin_path = cfg.admin_path()
-    if new_admin_path != previous_admin_path:
-        current_token = request.cookies.get(cfg.admin_cookie_name(), "")
-        if current_token:
-            ttl = cfg.admin_session_ttl_seconds()
-            response.set_cookie(
-                key=cfg.admin_cookie_name(),
-                value=current_token,
-                path=new_admin_path,
-                httponly=True,
-                samesite="lax",
-                secure=cookie_secure_for(
-                    request,
-                    cfg.admin_cookie_secure(),
-                    cfg.trusted_proxy_cidrs(),
-                ),
-                max_age=ttl if ttl > 0 else None,
-            )
-        response.delete_cookie(cfg.admin_cookie_name(), path=previous_admin_path)
+    _migrate_admin_session_cookie(request, response, previous_admin_path)
     return response
 
 
@@ -621,7 +688,8 @@ async def admin_bilibili_account():
 
 
 @router.post("/admin/api/config/reset")
-async def admin_reset_config_overrides(runtime: WebRuntimeDep):
+async def admin_reset_config_overrides(request: Request, runtime: WebRuntimeDep):
+    previous_admin_path = cfg.admin_path()
     try:
         changed = await asyncio.to_thread(cfg.reload_config_from_file)
     except Exception as exc:
@@ -636,7 +704,8 @@ async def admin_reset_config_overrides(runtime: WebRuntimeDep):
     )
     warning = synced["sync_warning"]
     web_listen = synced["web_listen"]
-    restart_hint = _restart_hint_for(web_listen)
+    oopz_proxy = synced["oopz_proxy"]
+    restart_hint = _restart_hint_for(web_listen, oopz_proxy)
     base_message = f"已从 {cfg.CONFIG_SOURCE_NAME} 重新加载"
     suffixes = [part for part in (warning, restart_hint) if part]
     full_message = "。".join([base_message, *suffixes]) if suffixes else base_message
@@ -646,11 +715,12 @@ async def admin_reset_config_overrides(runtime: WebRuntimeDep):
         "music_platforms": synced["music_platforms"],
         "playing_state": synced["playing_state"],
         "web_listen": web_listen,
+        "oopz_proxy": oopz_proxy,
     }
     if synced["area_join_notify"] is not None:
         runtime_payload["area_join_notify"] = synced["area_join_notify"]
 
-    return JSONResponse({
+    response = JSONResponse({
         "ok": len(errors) == 0,
         "errors": errors,
         "config_source": cfg.CONFIG_SOURCE_NAME,
@@ -664,6 +734,8 @@ async def admin_reset_config_overrides(runtime: WebRuntimeDep):
         "schema": cfg.config_field_schema(),
         "runtime": runtime_payload,
     })
+    _migrate_admin_session_cookie(request, response, previous_admin_path)
+    return response
 
 
 def _parse_oopz_login_payload(body: dict[str, Any]) -> tuple[str, str, float]:
@@ -707,7 +779,8 @@ async def admin_oopz_login(request: Request):
             credentials = await login_with_password(phone, password, timeout=timeout)
             runtime, saved = await _refresh_oopz_runtime(
                 credentials,
-                persist=persist_credentials,
+                persist=partial(persist_credentials, login_phone=phone),
+                login_account=(phone, password),
             )
             return JSONResponse({
                 "ok": True,

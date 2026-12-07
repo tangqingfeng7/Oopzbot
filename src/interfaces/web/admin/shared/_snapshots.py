@@ -196,6 +196,23 @@ async def _top_songs_from_play_history(page: int = 1, page_size: int = 10) -> tu
     return [dict(r) for r in rows], total
 
 
+async def _top_song_leader_plays() -> int:
+    async with (
+        db_connection() as conn,
+        conn.execute(
+            """
+            SELECT COUNT(ph.id) AS c
+            FROM play_history ph
+            GROUP BY ph.song_cache_id
+            ORDER BY c DESC
+            LIMIT 1
+            """
+        ) as cursor,
+    ):
+        row = await cursor.fetchone()
+    return int(row["c"] if row else 0)
+
+
 async def _queue_snapshot(redis_client: RedisDataStore, area: str = "") -> list[dict]:
     if not str(area or "").strip():
         return []

@@ -82,6 +82,15 @@ class PluginRuntime:
         # 管理员希望启用的插件；None 表示还没从状态文件读过。
         self._desired: list[str] | None = None
         self._market = market
+        self._plugin_locks: dict[str, asyncio.Lock] = {}
+
+    def plugin_lock(self, plugin_name: str) -> asyncio.Lock:
+        """按插件名返回互斥锁，保证手动启停与市场升级/卸载串行执行。"""
+        lock = self._plugin_locks.get(plugin_name)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._plugin_locks[plugin_name] = lock
+        return lock
 
     @property
     def plugins_dir(self) -> str:
@@ -263,42 +272,45 @@ class PluginRuntime:
             return str(exc)
 
     async def load(self, plugin_name: str, handler=None) -> PluginOperationResult:
-        desired = await asyncio.to_thread(self._ensure_desired_sync)
-        if plugin_name not in desired and self._registry.get(plugin_name) and not self._registry.is_builtin(plugin_name):
-            result = PluginOperationResult.success(f"已开启自启: {plugin_name}", plugin_name)
-        else:
-            result = await load_plugin(self._registry, plugin_name, self._plugins_dir, handler=handler)
-            if not result.ok:
-                return result
-        error = await asyncio.to_thread(self._persist_enabled_plugins_sync, enable=plugin_name)
-        if error:
-            return PluginOperationResult.failure(
-                f"持久化失败: {error}",
-                plugin_name=plugin_name,
-                code=PluginOperationCode.LOAD_FAILED,
-            )
-        return result
+        async with self.plugin_lock(plugin_name):
+            desired = await asyncio.to_thread(self._ensure_desired_sync)
+            if plugin_name not in desired and self._registry.get(plugin_name) and not self._registry.is_builtin(plugin_name):
+                result = PluginOperationResult.success(f"已开启自启: {plugin_name}", plugin_name)
+            else:
+                result = await load_plugin(self._registry, plugin_name, self._plugins_dir, handler=handler)
+                if not result.ok:
+                    return result
+            error = await asyncio.to_thread(self._persist_enabled_plugins_sync, enable=plugin_name)
+            if error:
+                return PluginOperationResult.failure(
+                    f"持久化失败: {error}",
+                    plugin_name=plugin_name,
+                    code=PluginOperationCode.LOAD_FAILED,
+                )
+            return result
 
     async def unload(self, plugin_name: str, handler=None) -> PluginOperationResult:
-        result = await unload_plugin(self._registry, plugin_name, handler=handler)
-        if result.code == PluginOperationCode.NOT_LOADED:
-            desired = await asyncio.to_thread(self._ensure_desired_sync)
-            if plugin_name not in desired:
+        async with self.plugin_lock(plugin_name):
+            result = await unload_plugin(self._registry, plugin_name, handler=handler)
+            if result.code == PluginOperationCode.NOT_LOADED:
+                desired = await asyncio.to_thread(self._ensure_desired_sync)
+                if plugin_name not in desired:
+                    return result
+                result = PluginOperationResult.success(f"已取消插件 {plugin_name} 的下次启动", plugin_name)
+            elif not result.ok:
                 return result
-            result = PluginOperationResult.success(f"已取消插件 {plugin_name} 的下次启动", plugin_name)
-        elif not result.ok:
+            error = await asyncio.to_thread(self._persist_enabled_plugins_sync, disable=plugin_name)
+            if error:
+                return PluginOperationResult.failure(
+                    f"持久化失败: {error}",
+                    plugin_name=plugin_name,
+                    code=PluginOperationCode.LOAD_FAILED,
+                )
             return result
-        error = await asyncio.to_thread(self._persist_enabled_plugins_sync, disable=plugin_name)
-        if error:
-            return PluginOperationResult.failure(
-                f"持久化失败: {error}",
-                plugin_name=plugin_name,
-                code=PluginOperationCode.LOAD_FAILED,
-            )
-        return result
 
     async def reload_config(self, plugin_name: str, handler=None) -> PluginOperationResult:
-        return await reload_plugin_config(self._registry, plugin_name, handler=handler)
+        async with self.plugin_lock(plugin_name):
+            return await reload_plugin_config(self._registry, plugin_name, handler=handler)
 
     async def stop(self, timeout: float = 5.0) -> None:
         """在调用方预算内停止全部插件，不改写下次启用状态。"""

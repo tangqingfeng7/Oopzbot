@@ -421,7 +421,11 @@ async def admin_plugin_config_save(name: str, request: Request):
             exists=True,
         )
         try:
-            loaded_module.config_spec.apply(candidate)
+            validate_update = getattr(loaded_module, "validate_config_update", None)
+            if callable(validate_update):
+                validate_update(candidate)
+            else:
+                loaded_module.config_spec.apply(candidate)
         except PluginConfigValidationError as exc:
             return JSONResponse(
                 {"ok": False, "saved": False, "reloaded": False, "error": f"配置校验失败: {exc}"},
