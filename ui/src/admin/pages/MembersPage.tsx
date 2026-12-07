@@ -8,7 +8,7 @@ import {
   SlideSheet,
   type SelectOption,
 } from "../components/EditorialPrimitives";
-import { apiReq, applyAreaOrder, saveAreaOrder, type AreaItem } from "../lib/api";
+import { apiReq, applyAreaOrder, readFirstSavedAreaId, saveAreaOrder, type AreaItem } from "../lib/api";
 import { useApp } from "../lib/context";
 import {
   errorMessage,
@@ -45,25 +45,10 @@ let _cachedAreas: { items: AreaItem[]; ts: number } | null = null;
 const _cachedMembers = new Map<string, MembersSnapshot>();
 const _cachedBlocks = new Map<string, { items: BlockedMemberItem[]; ts: number }>();
 
-function readHintFirstArea(): string {
-  try {
-    const raw = localStorage.getItem("oopz_admin_area_order_v1");
-    if (raw) {
-      const ids = JSON.parse(raw);
-      if (Array.isArray(ids) && typeof ids[0] === "string" && ids[0].trim()) {
-        return ids[0].trim();
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return "";
-}
-
 export function MembersPage() {
   const { setStatus, toast, confirm } = useApp();
   const initialAreas = _cachedAreas?.items || [];
-  const initialArea = initialAreas[0]?.id || readHintFirstArea() || "__all__";
+  const initialArea = initialAreas[0]?.id || readFirstSavedAreaId() || "__all__";
   const initialSnap = _cachedMembers.get(`${initialArea}:0:`);
 
   const [areas, setAreas] = useState<AreaItem[]>(initialAreas);
@@ -224,7 +209,7 @@ export function MembersPage() {
   }, [currentArea]);
 
   const initLoad = useCallback(async () => {
-    const hintArea = _cachedAreas?.items?.[0]?.id || readHintFirstArea();
+    const hintArea = _cachedAreas?.items?.[0]?.id || readFirstSavedAreaId();
     // 若本地已知首选域，直接并发拉取域列表与该域成员，消除串行等待。
     const speculative = hintArea ? loadMembers(hintArea, "", 0) : null;
     try {
@@ -605,11 +590,7 @@ export function MembersPage() {
                     ) : keyword.trim() ? (
                       "未找到匹配成员"
                     ) : (
-                      <div className="ed-loading-dots" aria-label="同步成员中">
-                        <span />
-                        <span />
-                        <span />
-                      </div>
+                      "暂无成员"
                     )}
                   </td>
                 </tr>

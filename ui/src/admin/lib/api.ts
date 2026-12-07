@@ -84,20 +84,33 @@ export function pageKeyFromPath(pathname: string, nav: NavItem[]): string {
   return "dashboard";
 }
 
+export const ADMIN_UNAUTHORIZED_EVENT = "oopz-admin-unauthorized";
+
+export function notifyAdminUnauthorized(): void {
+  window.dispatchEvent(new CustomEvent(ADMIN_UNAUTHORIZED_EVENT));
+}
+
 export async function apiReq<T = Record<string, unknown>>(
   url: string,
   options?: RequestInit,
   acceptPartial?: (data: T) => boolean,
 ): Promise<T> {
+  const { headers: extraHeaders, ...restOptions } = options || {};
+  const mergedHeaders = new Headers({ "Content-Type": "application/json" });
+  if (extraHeaders) {
+    new Headers(extraHeaders).forEach((value, key) => {
+      mergedHeaders.set(key, value);
+    });
+  }
   const response = await fetch(adminUrl(url), {
     credentials: "include",
     cache: "no-store",
-    headers: {
-      "Content-Type": "application/json",
-      ...(options?.headers || {}),
-    },
-    ...(options || {}),
+    ...restOptions,
+    headers: mergedHeaders,
   });
+  if (response.status === 401 && url !== "/admin/api/login") {
+    notifyAdminUnauthorized();
+  }
   const data = await response.json().catch(() => ({}));
   const partialAccepted = data.ok === false && Boolean(acceptPartial?.(data));
   if ((!response.ok && !partialAccepted) || (data.ok === false && !partialAccepted)) {
@@ -175,7 +188,21 @@ export function formatDuration(seconds: number): string {
   return `${pad(hours)}h ${pad(mins)}m ${pad(secs)}s`;
 }
 
-const AREA_ORDER_KEY = "adminAreaOrder";
+export const AREA_ORDER_KEY = "adminAreaOrder";
+
+export function readFirstSavedAreaId(): string {
+  try {
+    const raw = window.localStorage.getItem(AREA_ORDER_KEY);
+    if (!raw) return "";
+    const ids = JSON.parse(raw);
+    if (Array.isArray(ids) && typeof ids[0] === "string" && ids[0].trim()) {
+      return ids[0].trim();
+    }
+  } catch {
+    // ignore
+  }
+  return "";
+}
 
 export interface AreaItem {
   id: string;

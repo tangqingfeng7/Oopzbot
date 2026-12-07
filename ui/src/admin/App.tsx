@@ -166,7 +166,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (authed && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCmdkOpen((o) => !o);
       } else if (authed && e.altKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
@@ -180,6 +180,16 @@ export function App() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [authed, activeKey, navItems, navigate]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setCmdkOpen(false);
+      setAuthed(false);
+      setStatus("未登录", "warning");
+    };
+    window.addEventListener("oopz-admin-unauthorized", onUnauthorized);
+    return () => window.removeEventListener("oopz-admin-unauthorized", onUnauthorized);
+  }, [setStatus]);
 
   const checkAuth = useCallback(async () => {
     try {
