@@ -17,6 +17,7 @@ _INVITE_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _INVITE_CODE_RE = re.compile(r"[A-Za-z0-9_-]{4,64}")
+UNVERIFIED_INVITE_STATUS = "PENDING_VERIFY"
 
 
 def extract_area_invite_codes(value: object) -> list[str]:
@@ -91,7 +92,19 @@ async def capture_private_area_invites(sender: Any, message: dict[str, Any]) -> 
             )
             captured += 1
         except Exception:
-            logger.warning("私信域邀请识别失败: code=%s sender=%s", code, sender_id, exc_info=True)
+            logger.warning("私信域邀请详情查询失败，先存为待核验: code=%s sender=%s", code, sender_id, exc_info=True)
+            try:
+                await AreaInviteRequestDB.upsert_pending(
+                    code=code,
+                    sender_id=sender_id,
+                    sender_name=sender_name,
+                    message_id=str(message.get("messageId") or ""),
+                    message_timestamp=str(message.get("timestamp") or ""),
+                    detail={"status": UNVERIFIED_INVITE_STATUS, "isAreaInvite": False},
+                )
+                captured += 1
+            except Exception:
+                logger.warning("私信域邀请待核验记录入库失败: code=%s sender=%s", code, sender_id, exc_info=True)
 
     if captured:
         logger.info("已记录 %d 条私信域邀请，等待后台管理员审批", captured)
@@ -99,6 +112,7 @@ async def capture_private_area_invites(sender: Any, message: dict[str, Any]) -> 
 
 
 __all__ = [
+    "UNVERIFIED_INVITE_STATUS",
     "capture_private_area_invites",
     "extract_area_invite_codes",
     "normalize_area_invite_code",

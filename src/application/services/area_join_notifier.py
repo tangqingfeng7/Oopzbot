@@ -25,6 +25,8 @@ OPERATE_LOG_MEMBER_OP_TYPES = ["AREA_SUBSCRIBE", "AREA_UNSUBSCRIBE"]
 # 401 单次不足以判定无权限：连续这么多轮都失败才切换到成员快照。
 # 轮询间隔约 5s，5 轮 ≈ 半分钟，足以跨过一次凭据续期或网络抖动。
 OPERATE_LOG_AUTH_FAILURE_LIMIT = 5
+# 因无权限或连续鉴权失败切到成员快照后，每隔该时长重新探测一次管理日志是否已恢复授权。
+OPERATE_LOG_REPROBE_SECONDS = 300.0
 OPERATE_LOG_PERMISSION_DENIED_KEYWORDS = (
     "暂无进行此操作的权限",
     "没有权限",
@@ -412,7 +414,7 @@ async def _run_join_poll_loop(
     first_run_set: set[str] = set()
     truncated_warned: set[str] = set()
     operate_log_cursor = AreaOperateLogCursor()
-    operate_log_disabled_areas: set[str] = set()
+    operate_log_retry_after: dict[str, float] = {}
     operate_log_auth_failures: dict[str, int] = {}
     source = event_source if event_source in EVENT_SOURCE_CHOICES else EVENT_SOURCE_OPERATE_LOGS
     stop_event = stop_event or asyncio.Event()
@@ -500,21 +502,25 @@ async def _run_join_poll_loop(
             logger.warning("域成员退出通知发送失败 area=%s uid=%s: %s", area_id[:8], uid[:8], exc)
         await notify("leave", area_id, uid, channel)
 
-    async def handle_operate_log(area_id: str, channel: str, area_cfg) -> int:
+    async def handle_operate_log(area_id: str, channel: str, area_cfg, *, reprobe: bool = False) -> int:
         changes, rate_limited, error = await fetch_operate_log_changes(sender, area_id)
         if changes is None:
             if is_operate_log_permission_denied(error):
-                operate_log_disabled_areas.add(area_id)
+                operate_log_retry_after[area_id] = time.monotonic() + OPERATE_LOG_REPROBE_SECONDS
                 operate_log_auth_failures.pop(area_id, None)
-                logger.warning("域管理日志无权限，切换成员快照检测 area=%s: %s", area_id[:8], error)
+                if not reprobe:
+                    logger.warning("域管理日志无权限，切换成员快照检测 area=%s: %s", area_id[:8], error)
                 return await handle_snapshot(area_id, channel, area_cfg)
             if is_operate_log_auth_failure(error):
+                if reprobe:
+                    operate_log_retry_after[area_id] = time.monotonic() + OPERATE_LOG_REPROBE_SECONDS
+                    return await handle_snapshot(area_id, channel, area_cfg)
                 # 401 既可能是「本账号读不了该域的管理日志」，也可能是凭据真的失效。
                 # 单次无从区分，连续多轮失败才切换成员快照。
                 streak = operate_log_auth_failures.get(area_id, 0) + 1
                 operate_log_auth_failures[area_id] = streak
                 if streak >= OPERATE_LOG_AUTH_FAILURE_LIMIT:
-                    operate_log_disabled_areas.add(area_id)
+                    operate_log_retry_after[area_id] = time.monotonic() + OPERATE_LOG_REPROBE_SECONDS
                     operate_log_auth_failures.pop(area_id, None)
                     logger.warning(
                         "域管理日志连续 %d 轮鉴权失败，切换成员快照检测 area=%s: %s",
@@ -533,8 +539,15 @@ async def _run_join_poll_loop(
                     )
                 return False
             logger.warning("域管理日志轮询失败，跳过本轮 area=%s: %s", area_id[:8], error)
+            if reprobe:
+                operate_log_retry_after[area_id] = time.monotonic() + OPERATE_LOG_REPROBE_SECONDS
+                return max(rate_limited, await handle_snapshot(area_id, channel, area_cfg))
             return rate_limited
         operate_log_auth_failures.pop(area_id, None)
+        if area_id in operate_log_retry_after:
+            operate_log_retry_after.pop(area_id, None)
+            truncated_warned.discard(area_id)
+            logger.info("域管理日志权限已恢复，切回管理日志检测 area=%s", area_id[:8])
         current_bot_uid = _resolve_live_bot_uid(sender, bot_uid)
         for change in operate_log_cursor.consume(area_id, changes):
             if not change.uid or change.uid == current_bot_uid:
@@ -606,8 +619,13 @@ async def _run_join_poll_loop(
                     logger.warning("域成员通知频道查询失败 area=%s: %s", area_id, exc)
                     continue
                 area_cfg = registry.get(area_id)
-                if source == EVENT_SOURCE_MEMBER_SNAPSHOT or area_id in operate_log_disabled_areas:
+                if source == EVENT_SOURCE_MEMBER_SNAPSHOT:
                     rate_limited = await handle_snapshot(area_id, channel, area_cfg)
+                elif area_id in operate_log_retry_after:
+                    if time.monotonic() >= operate_log_retry_after[area_id]:
+                        rate_limited = await handle_operate_log(area_id, channel, area_cfg, reprobe=True)
+                    else:
+                        rate_limited = await handle_snapshot(area_id, channel, area_cfg)
                 else:
                     rate_limited = await handle_operate_log(area_id, channel, area_cfg)
                 any_rate_limited = max(any_rate_limited, rate_limited)

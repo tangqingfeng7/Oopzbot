@@ -184,7 +184,8 @@ async def admin_channel_accessible_members(channel_id: str):
     try:
         infos = {person.uid: person for person in await sender.bot.person.get_person_infos_batch(uids)}
     except Exception as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        logger.warning("读取私密频道 %s 成员资料失败，降级使用本地缓存: %s", channel_id, exc)
+        infos = {}
     members = []
     for uid in uids:
         info = infos.get(uid)
@@ -215,7 +216,8 @@ async def admin_online_members(area: str = Query("")):
     try:
         infos = {person.uid: person for person in await sender.bot.person.get_person_infos_batch(uids)}
     except Exception as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        logger.warning("读取域 %s 在线成员资料失败，降级使用本地缓存: %s", resolved_area, exc)
+        infos = {}
     members = []
     for uid in uids:
         info = infos.get(uid)

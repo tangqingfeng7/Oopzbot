@@ -169,12 +169,11 @@ class AreaConfigRegistry:
         )
 
     def get_all_area_ids(self) -> list[str]:
-        """返回所有显式配置的域 ID。若无显式配置，返回全局默认域（如果有）。"""
-        if self._configs:
-            return list(self._configs.keys())
-        if self._global_default_area:
-            return [self._global_default_area]
-        return []
+        """返回所有目标域 ID：合并显式配置的域与全局默认域并去重。"""
+        result = list(self._configs.keys())
+        if self._global_default_area and self._global_default_area not in self._configs:
+            result.append(self._global_default_area)
+        return result
 
     def get_default_channel(self, area_id: str) -> str:
         """获取域的默认文字频道 ID。"""

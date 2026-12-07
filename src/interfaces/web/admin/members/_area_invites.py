@@ -7,9 +7,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from application.services.area_invite_inbox import normalize_area_invite_code
+from application.services.area_invite_inbox import (
+    UNVERIFIED_INVITE_STATUS,
+    normalize_area_invite_code,
+)
 from infrastructure.storage.database import AreaInviteRequestDB
-from interfaces.web.admin.shared import _require_sender, read_json_body, require_sender
+from interfaces.web.admin.shared import _require_sender, logger, read_json_body, require_sender
 
 router = APIRouter()
 
@@ -34,15 +37,15 @@ async def _resolve_invite(sender, value: object) -> tuple[str, dict[str, Any]]:
     area_id = str(detail.get("area") or "").strip()
     status = str(detail.get("status") or "").strip()
     is_area_invite = bool(detail.get("isAreaInvite"))
-    if not area_id:
-        raise RuntimeError("邀请信息中缺少域 ID")
 
-    joined_areas = await sender.bot.areas.get_joined_areas()
-    joined = any(item.area_id.strip() == area_id for item in joined_areas)
+    joined = False
+    if area_id:
+        joined_areas = await sender.bot.areas.get_joined_areas()
+        joined = any(item.area_id.strip() == area_id for item in joined_areas)
 
     reason = ""
-    if not is_area_invite:
-        reason = "该链接不是域邀请"
+    if not is_area_invite or not area_id:
+        reason = "该链接不是有效的域邀请" if status == _ACTIVE_INVITE_STATUS or not status else f"邀请当前不可用（{status}）"
     elif status != _ACTIVE_INVITE_STATUS:
         reason = f"邀请当前不可用（{status or '未知状态'}）"
     elif joined:
@@ -68,9 +71,11 @@ async def _resolve_invite(sender, value: object) -> tuple[str, dict[str, Any]]:
 def _stored_invite(row: dict[str, Any], joined_area_ids: set[str]) -> dict[str, Any]:
     area_id = str(row.get("area_id") or "")
     status = str(row.get("invite_status") or "")
-    joined = area_id in joined_area_ids
+    joined = bool(area_id) and area_id in joined_area_ids
     reason = ""
-    if not bool(row.get("is_area_invite")):
+    if status == UNVERIFIED_INVITE_STATUS:
+        reason = "待核验，请点击刷新邀请"
+    elif not bool(row.get("is_area_invite")):
         reason = "该链接不是域邀请"
     elif status != _ACTIVE_INVITE_STATUS:
         reason = f"邀请当前不可用（{status or '未知状态'}）"
@@ -112,8 +117,39 @@ async def admin_area_invite_list():
         for item in joined_areas
         if item.area_id.strip()
     }
+    resolved_rows: list[dict[str, Any]] = []
+    for row in rows:
+        if str(row.get("invite_status") or "") == UNVERIFIED_INVITE_STATUS:
+            code = str(row.get("code") or "").strip()
+            try:
+                detail = await sender.get_area_invite_detail(code)
+                if not isinstance(detail, dict) or detail.get("error"):
+                    raise RuntimeError(
+                        str(detail.get("error") or "邀请信息返回格式异常")
+                        if isinstance(detail, dict)
+                        else "邀请信息返回格式异常"
+                    )
+                if not bool(detail.get("isAreaInvite")) or not str(detail.get("area") or "").strip():
+                    await AreaInviteRequestDB.delete_pending(code)
+                    continue
+                await AreaInviteRequestDB.update_pending_detail(code, detail)
+                row = {
+                    **row,
+                    "invite_status": str(detail.get("status") or ""),
+                    "area_id": str(detail.get("area") or ""),
+                    "area_name": str(detail.get("areaName") or ""),
+                    "area_avatar": str(detail.get("areaAvatar") or ""),
+                    "banner": str(detail.get("banner") or ""),
+                    "channel_id": str(detail.get("channel") or ""),
+                    "channel_name": str(detail.get("channelName") or ""),
+                    "channel_type": str(detail.get("channelType") or ""),
+                    "is_area_invite": 1,
+                }
+            except Exception as exc:
+                logger.warning("刷新收件箱补查待核验邀请失败 code=%s: %s", code, exc)
+        resolved_rows.append(row)
     return JSONResponse(
-        {"ok": True, "invites": [_stored_invite(row, joined_ids) for row in rows]},
+        {"ok": True, "invites": [_stored_invite(row, joined_ids) for row in resolved_rows]},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -143,6 +179,20 @@ async def admin_area_invite_accept(request: Request):
         )
 
     if not invite["canAccept"]:
+        if not invite["joined"]:
+            await AreaInviteRequestDB.update_pending_detail(
+                code,
+                {
+                    **invite,
+                    "area": invite["area"] or str(pending.get("area_id") or ""),
+                    "areaName": invite["areaName"] or str(pending.get("area_name") or ""),
+                    "areaAvatar": invite["areaAvatar"] or str(pending.get("area_avatar") or ""),
+                    "banner": invite["banner"] or str(pending.get("banner") or ""),
+                    "channel": invite["channel"] or str(pending.get("channel_id") or ""),
+                    "channelName": invite["channelName"] or str(pending.get("channel_name") or ""),
+                    "channelType": invite["channelType"] or str(pending.get("channel_type") or ""),
+                },
+            )
         return JSONResponse(
             {"ok": False, "error": invite["reason"], "invite": invite},
             status_code=409,

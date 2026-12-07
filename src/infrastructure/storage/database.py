@@ -564,11 +564,15 @@ class Statistics:
 
     @staticmethod
     async def get_recent(days: int = 7) -> list[dict]:
+        window_days = max(1, int(days))
+        today = datetime.now(CN_TZ).date()
+        start_date = (today - timedelta(days=window_days - 1)).isoformat()
+        end_date = today.isoformat()
         async with db_connection() as conn:
             rows = await fetchall(
                 conn,
-                "SELECT * FROM statistics ORDER BY date DESC LIMIT ?",
-                (days,),
+                "SELECT * FROM statistics WHERE date >= ? AND date <= ? ORDER BY date DESC",
+                (start_date, end_date),
             )
         results: list[dict] = []
         for row in rows:
@@ -675,6 +679,42 @@ class AreaInviteRequestDB:
                 (code,),
             )
         return dict(row) if row else None
+
+    @staticmethod
+    async def update_pending_detail(code: str, detail: dict[str, Any]) -> bool:
+        async with db_connection() as conn:
+            cursor = await conn.execute(
+                """UPDATE area_invite_requests
+                   SET invite_status=?, area_id=?, area_name=?, area_avatar=?, banner=?,
+                       channel_id=?, channel_name=?, channel_type=?, is_area_invite=?
+                   WHERE code=? AND state='pending'""",
+                (
+                    str(detail.get("status") or ""),
+                    str(detail.get("area") or ""),
+                    str(detail.get("areaName") or ""),
+                    str(detail.get("areaAvatar") or ""),
+                    str(detail.get("banner") or ""),
+                    str(detail.get("channel") or ""),
+                    str(detail.get("channelName") or ""),
+                    str(detail.get("channelType") or ""),
+                    int(bool(detail.get("isAreaInvite"))),
+                    code,
+                ),
+            )
+            updated = cursor.rowcount > 0
+            await cursor.close()
+        return updated
+
+    @staticmethod
+    async def delete_pending(code: str) -> bool:
+        async with db_connection() as conn:
+            cursor = await conn.execute(
+                "DELETE FROM area_invite_requests WHERE code=? AND state='pending'",
+                (code,),
+            )
+            deleted = cursor.rowcount > 0
+            await cursor.close()
+        return deleted
 
     @staticmethod
     async def mark_processed(code: str, state: str) -> bool:
