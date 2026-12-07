@@ -18,7 +18,7 @@ from oopz_sdk.config.settings import (
     RequestConfig,
     RetryConfig,
 )
-from oopz_sdk.exceptions import OopzAuthError, OopzError
+from oopz_sdk.exceptions import OopzAuthError
 from oopz_sdk.models import Message
 
 from application.lifecycle.task_supervisor import TaskSupervisor
@@ -39,7 +39,11 @@ _SESSION_READY_TIMEOUT = 30.0
 
 
 def _message_position(message: Message) -> tuple[int, str]:
-    return int(message.timestamp or "0"), message.message_id
+    try:
+        ts = int(message.timestamp or "0")
+    except (TypeError, ValueError):
+        ts = 0
+    return ts, str(message.message_id or "")
 
 
 @dataclass
@@ -400,7 +404,7 @@ class OopzSession:
         if area_ids is None:
             try:
                 joined = await self.bot.areas.get_joined_areas()
-            except OopzError as exc:
+            except Exception as exc:
                 self._voice_chat_areas_need_reload = True
                 self._voice_chat_retry_at = time.monotonic() + _VOICE_CHAT_RETRY_SECONDS
                 logger.warning("读取已加入域列表失败，将稍后重试语音频道登记: %s", exc)
@@ -414,7 +418,7 @@ class OopzSession:
         for area_id in target_areas:
             try:
                 members = await self.bot.channels.get_voice_channel_members(area_id)
-            except OopzError as exc:
+            except Exception as exc:
                 failed.add(area_id)
                 logger.warning("读取域 %s 语音频道成员失败，将稍后重试: %s", area_id[:8], exc)
                 continue
@@ -462,7 +466,7 @@ class OopzSession:
                     continue
                 try:
                     await self._poll_voice_chat(channel, history)
-                except OopzError as exc:
+                except Exception as exc:
                     logger.warning("读取语音频道文字消息失败 channel=%s: %s", channel, exc)
             await asyncio.sleep(_VOICE_CHAT_POLL_SECONDS)
 

@@ -82,6 +82,10 @@ class WebRuntimeState:
         repr=False,
     )
     _waiters_lock: Lock = field(default_factory=Lock, repr=False)
+    _close_waiters: dict[asyncio.Event, asyncio.AbstractEventLoop] = field(
+        default_factory=dict,
+        repr=False,
+    )
     _closing: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -499,9 +503,41 @@ class WebRuntimeState:
     def mark_open(self) -> None:
         self._closing = False
 
+    async def wait_closing(self, timeout: float) -> bool:
+        """等待运行时进入关闭状态；超时返回 False，关闭中立即返回 True。"""
+        if self._closing:
+            return True
+        event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        with self._waiters_lock:
+            if self._closing:
+                return True
+            self._close_waiters[event] = loop
+        try:
+            await asyncio.wait_for(event.wait(), timeout=max(0.0, timeout))
+            return True
+        except asyncio.TimeoutError:
+            return self._closing
+        finally:
+            with self._waiters_lock:
+                self._close_waiters.pop(event, None)
+
     async def close(self) -> None:
         """停止服务时释放容器自管的回退平台连接并唤醒所有 SSE 等待者。"""
-        self._closing = True
+        with self._waiters_lock:
+            self._closing = True
+            close_waiters = list(self._close_waiters.items())
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        for event, loop in close_waiters:
+            if loop.is_closed():
+                continue
+            if current_loop is loop:
+                event.set()
+            else:
+                loop.call_soon_threadsafe(event.set)
         self.notify_playback_changed("")
         registry = self._fallback_platforms
         self._fallback_platforms = None
@@ -551,14 +587,17 @@ async def is_admin_authorized(
     if not cfg.admin_enabled():
         return False
     cookie_token = request.cookies.get(cfg.admin_cookie_name(), "")
-    if not cookie_token:
+    if not cookie_token or any(
+        ch == ":" or ch.isspace() or ord(ch) < 32 or ord(ch) == 127
+        for ch in cookie_token
+    ):
         return False
     rt = runtime or get_web_runtime(request)
     try:
         active_token = await (await rt.get_redis()).get(cfg.admin_session_key(cookie_token))
     except Exception:
         active_token = None
-    return bool(active_token)
+    return active_token in ("1", b"1")
 
 
 __all__ = [

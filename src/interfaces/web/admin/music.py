@@ -1,4 +1,3 @@
-import asyncio
 import os
 import sys
 import time
@@ -40,7 +39,7 @@ from interfaces.web.admin.shared import (
     get_token,
     read_json_body,
 )
-from interfaces.web.runtime import WebRuntimeDep
+from interfaces.web.runtime import WebRuntimeDep, is_admin_authorized
 
 router = APIRouter()
 # 多个后台标签页各自每秒推送一次，共享同一份快照避免重复查询 Redis/SQLite。
@@ -56,23 +55,16 @@ async def admin_overview():
 
 
 @router.get("/admin/api/overview/stream")
-async def admin_overview_stream(request: Request):
-    cookie_token = request.cookies.get(cfg.admin_cookie_name(), "")
-
+async def admin_overview_stream(request: Request, runtime: WebRuntimeDep):
     async def _event_stream():
         last_payload = ""
         check_counter = 0
-        while True:
+        while not runtime.closing and cfg.admin_enabled():
             if await request.is_disconnected():
                 break
             check_counter += 1
-            if check_counter % 30 == 0 and cookie_token:
-                try:
-                    alive = await (await _get_redis()).get(cfg.admin_session_key(cookie_token))
-                except Exception:
-                    alive = None
-                if not alive:
-                    break
+            if check_counter % 30 == 0 and not await is_admin_authorized(request, runtime):
+                break
             payload_text = _overview_stream_cache.get("overview")
             if payload_text is None:
                 payload_text = compact_json(await _overview_payload())
@@ -82,7 +74,8 @@ async def admin_overview_stream(request: Request):
                 last_payload = payload_text
             else:
                 yield ": keepalive\n\n"
-            await asyncio.sleep(1.0)
+            if await runtime.wait_closing(1.0):
+                break
 
     return StreamingResponse(
         _event_stream(),

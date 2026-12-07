@@ -18,7 +18,8 @@ PLAY_MODE = "music:play_mode"
 VOLUME = "music:volume"
 
 # --- 后台会话 ---
-ADMIN_SESSION = "music:admin_session"
+# 独立于 music: 命名空间，避免与分域音乐键发生键空间碰撞。
+ADMIN_SESSION = "admin:session"
 
 # --- Cookie 名 ---
 WEB_TOKEN_COOKIE = "web_token"
@@ -35,6 +36,8 @@ def area_key(base: str, area: str) -> str:
     normalized_area = str(area or "").strip()
     if not normalized_area:
         raise ValueError("播放域不能为空")
+    if any(ch == ":" or ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in normalized_area):
+        raise ValueError("播放域标识包含非法字符")
     prefix, _, suffix = base.partition(":")
     return (
         f"{prefix}:{normalized_area}:{suffix}"

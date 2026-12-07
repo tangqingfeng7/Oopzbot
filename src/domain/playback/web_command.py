@@ -30,6 +30,8 @@ class AreaId:
             raise ValueError("播放域不能为空")
         if len(normalized) > 128:
             raise ValueError("播放域标识过长")
+        if any(ch == ":" or ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in normalized):
+            raise ValueError("播放域标识包含非法字符")
         object.__setattr__(self, "value", normalized)
 
     def __str__(self) -> str:
