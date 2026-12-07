@@ -16,4 +16,4 @@
   - `bot/`：接收和处理频道里的消息和命令。
   - `web/`：Web 播放器和后台管理的 FastAPI 接口与页面（前端代码在根目录 `ui/`）。
 
-新增插件代码放在仓库根目录的 `plugins/`，插件配置模板和说明文件放在 `config/plugins/`。
+插件按需从云端下载或手工放入 `data/plugins/`（可通过 `plugin_market.plugins_dir` 或 `BOT_PLUGINS_DIR` 指定目录），插件配置与说明文件放在 `config/plugins/`。

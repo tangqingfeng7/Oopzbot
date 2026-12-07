@@ -308,8 +308,7 @@ nginx/ssl/key.pem    # 私钥
 |------|------|
 | `src/interfaces/web/runtime.py` | 集中管理 Web 用到的共享对象（音乐模块、插件、Redis）和播放器实时推送 |
 | `src/interfaces/web/web_player.py` | 创建 FastAPI 应用、登录校验、播放器接口、`/api/stream` 实时推送和静态文件挂载 |
-| `src/interfaces/web/web_player_admin.py` | 后台路由的兼容入口，对外导出 `admin_router` |
-| `src/interfaces/web/admin/` | 后台各功能接口：`pages` / `auth` / `config` / `music` / `plugins` / `members` / `articles` / `shared` |
+| `src/interfaces/web/admin/` | 后台路由装配（`create_admin_router()`）及各功能接口：`pages` / `auth` / `config` / `music` / `plugins` / `members` / `articles` / `shared` |
 | `src/interfaces/web/web_player_config.py` | 配置校验、`config/settings.yaml` 原子写回和热更新 |
 | `ui/src/admin/` | 管理后台 React 19 + TypeScript 源码（含插件市场与动态插件 UI 宿主 `pluginHost.tsx`） |
 | `ui/src/player/` | Web 播放器 React 19 + TypeScript 源码（带 SSE 实时同步） |

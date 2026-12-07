@@ -87,7 +87,7 @@ NeteaseCloud API (:3000)
 | 前端 UI | React 19 + TypeScript + Framer Motion + Vite（源码都在 `ui/src/`，打包产物不进 Git，由 Docker 或 `deploy.py` 编出来） |
 | 队列与会话 | `redis.asyncio`（播放队列、播放状态、屏幕共享和后台会话），Redis 挂了会临时切到内存，恢复后再切回来 |
 | 数据库 | `aiosqlite` 持久连接（WAL 模式 + `user_version` 版本升级），核心和插件各自管自己的表 |
-| HTTP 客户端 | aiohttp（`infrastructure/http/client.py` 统一管连接池、代理和超时） |
+| HTTP 客户端 | aiohttp（`infrastructure/http/async_client.py` 统一管连接池、代理和超时） |
 | 加密签名 | cryptography（RSA PKCS1v15 + SHA256），由 SDK 完成 |
 | 音乐 API | NeteaseCloudMusicApi（Node.js） |
 | 语音推流 | Agora Web SDK（优先 Playwright，不行再退回 Selenium） |
@@ -129,7 +129,6 @@ NeteaseCloud API (:3000)
 │       └── web/                         # FastAPI 路由和页面
 │           ├── runtime.py               # 集中放 Web 用到的共享对象
 │           ├── web_player.py            # 创建 FastAPI 应用、登录校验、播放器接口和 /api/stream 推送
-│           ├── web_player_admin.py      # 后台路由的兼容入口
 │           ├── web_player_config.py     # Web 和后台配置热更新、写回磁盘
 │           ├── web_link_token.py        # 播放器访问链接令牌
 │           ├── plugin_routes.py         # 动态挂载插件页面和后台导航
@@ -172,7 +171,7 @@ SDK 遇到非 200、空返回或业务失败时直接抛 `OopzApiError`，限流
 ### 异步代码的设计原则
 
 1. **同步地方只读缓存，不做网络/数据库请求**。属性之类不能 `await` 的地方，拆成同步版（读缓存）和异步版（发请求并回写缓存）。
-2. **外部请求都要带超时**。超时配在 `ClientSession` 或单次请求上，`tests/test_oopz_sender_timeout.py` 会自动检查有没有漏配。
+2. **外部请求都要带超时**。超时统一配在 `ClientSession`（`infrastructure/http/async_client.py`）、`SafeRemoteFetcher` 或单次请求上，避免外部接口无响应时拖死事件循环。
 
 ### Music 模块（组合替代继承）
 
@@ -189,10 +188,9 @@ SDK 遇到非 200、空返回或业务失败时直接抛 `OopzApiError`，限流
 |------|------|
 | `interfaces/web/runtime.py` | `WebRuntimeState`：把 Web 要用到的发送器、音乐模块、插件、Redis 和播放器状态推送集中放一起，不靠模块全局变量 |
 | `interfaces/web/web_player.py` | `create_web_app()` 工厂函数、权限拦截中间件、播放器 `/api/*` 和 `/api/stream` 实时推送 |
-| `interfaces/web/web_player_admin.py` | 后台路由的兼容入口，对外导出 `admin_router` |
-| `interfaces/web/admin/` | 后台各个功能路由（登录和导航 `/admin/api/nav`、配置、音乐、成员、帖子、插件） |
+| `interfaces/web/admin/` | 后台路由装配（`create_admin_router()`）与各功能路由（登录和导航 `/admin/api/nav`、配置、音乐、成员、帖子、插件） |
 | `interfaces/web/web_player_config.py` | 配置校验、`config/settings.yaml` 原子保存和热更新 |
-| `plugins/screen_share/` | 屏幕共享插件，动态挂页面和后台接口，用 Redis 管会话、签发声网 Token |
+| `data/plugins/screen_share/` | 云端屏幕共享插件（按需安装），动态挂页面和后台接口，用 Redis 管会话、签发声网 Token |
 
 ## 数据库表结构
 
