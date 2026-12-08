@@ -7,13 +7,17 @@ export function BasicConfigTab({
   vals,
   configured,
   webListen,
+  envLocked = {},
   setField,
 }: {
   vals: ConfigValuesMap;
   configured: ConfiguredSecrets;
   webListen: WebListenStatus | null;
+  envLocked?: Record<string, string>;
   setField: (path: string, value: string | number | boolean) => void;
 }) {
+  const lockTag = (path: string) =>
+    envLocked[path] ? <span className="ed-env-lock">({envLocked[path]})</span> : null;
   const hostPendingRestart = Boolean(
     webListen?.running && webListen.active_host && webListen.saved_host && webListen.active_host !== webListen.saved_host
   );
@@ -47,18 +51,20 @@ export function BasicConfigTab({
         )}
         <div className="ed-form-grid">
           <div className="ed-field ed-field--wide">
-            <label className="ed-field__label">播放器 URL</label>
+            <label className="ed-field__label">播放器 URL{lockTag("web_player.url")}</label>
             <input
               className="ed-input"
+              disabled={Boolean(envLocked["web_player.url"])}
               value={String(vals["web_player.url"] ?? "")}
               placeholder="http://127.0.0.1:8080"
               onChange={(e) => setField("web_player.url", e.target.value)}
             />
           </div>
           <div className="ed-field">
-            <label className="ed-field__label">监听地址（重启后生效）</label>
+            <label className="ed-field__label">监听地址（重启后生效）{lockTag("web_player.host")}</label>
             <input
               className="ed-input"
+              disabled={Boolean(envLocked["web_player.host"])}
               value={String(vals["web_player.host"] ?? "")}
               onChange={(e) => setField("web_player.host", e.target.value)}
             />
@@ -70,10 +76,11 @@ export function BasicConfigTab({
             )}
           </div>
           <div className="ed-field">
-            <label className="ed-field__label">监听端口（重启后生效）</label>
+            <label className="ed-field__label">监听端口（重启后生效）{lockTag("web_player.port")}</label>
             <input
               className="ed-input"
               type="number"
+              disabled={Boolean(envLocked["web_player.port"])}
               value={String(vals["web_player.port"] ?? "")}
               onChange={(e) => setField("web_player.port", e.target.value)}
             />
@@ -104,7 +111,7 @@ export function BasicConfigTab({
           </div>
           <div className="ed-field">
             <label className="ed-field__label ed-label-inline">
-              <span>后台路径前缀</span>
+              <span>后台路径前缀{lockTag("web_player.admin_path")}</span>
               <HelpTip
                 label="后台路径前缀"
                 text="默认 /admin。改为随机路径（如 /ops-9f3k）后，公网访问 /admin 会直接返回 404，用于单端口或无 Nginx 部署隐藏后台入口。"
@@ -112,6 +119,7 @@ export function BasicConfigTab({
             </label>
             <input
               className="ed-input"
+              disabled={Boolean(envLocked["web_player.admin_path"])}
               value={String(vals["web_player.admin_path"] ?? "")}
               placeholder="/admin"
               onChange={(e) => setField("web_player.admin_path", e.target.value)}
@@ -175,27 +183,30 @@ export function BasicConfigTab({
         </div>
         <div className="ed-form-grid">
           <div className="ed-field">
-            <label className="ed-field__label">Redis Host</label>
+            <label className="ed-field__label">Redis Host{lockTag("redis.host")}</label>
             <input
               className="ed-input"
+              disabled={Boolean(envLocked["redis.host"])}
               value={String(vals["redis.host"] ?? "")}
               onChange={(e) => setField("redis.host", e.target.value)}
             />
           </div>
           <div className="ed-field">
-            <label className="ed-field__label">Redis Port</label>
+            <label className="ed-field__label">Redis Port{lockTag("redis.port")}</label>
             <input
               className="ed-input"
               type="number"
+              disabled={Boolean(envLocked["redis.port"])}
               value={String(vals["redis.port"] ?? "")}
               onChange={(e) => setField("redis.port", e.target.value)}
             />
           </div>
           <div className="ed-field">
-            <label className="ed-field__label">Redis DB</label>
+            <label className="ed-field__label">Redis DB{lockTag("redis.db")}</label>
             <input
               className="ed-input"
               type="number"
+              disabled={Boolean(envLocked["redis.db"])}
               value={String(vals["redis.db"] ?? "")}
               onChange={(e) => setField("redis.db", e.target.value)}
             />
@@ -210,8 +221,9 @@ export function BasicConfigTab({
             </div>
           </div>
           <div className="ed-field ed-field--wide">
-            <label className="ed-field__label">Redis 密码</label>
+            <label className="ed-field__label">Redis 密码{lockTag("redis.password")}</label>
             <SecretInput
+              disabled={Boolean(envLocked["redis.password"])}
               value={String(vals["redis.password"] ?? "")}
               placeholder={configured.redis_password ? "已配置，留空表示不修改" : "未配置"}
               onChange={(v) => setField("redis.password", v)}

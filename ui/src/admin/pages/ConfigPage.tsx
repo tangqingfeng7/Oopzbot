@@ -743,6 +743,7 @@ export function ConfigPage() {
                   vals={vals}
                   configured={configured}
                   webListen={webListen}
+                  envLocked={envLocked}
                   setField={setField}
                 />
               )}
@@ -782,6 +783,7 @@ export function ConfigPage() {
                   onStartQr={startQr}
                   onSaveConfig={saveConfig}
                   saveDisabled={!configLoaded}
+                  envLocked={envLocked}
                 />
               )}
 

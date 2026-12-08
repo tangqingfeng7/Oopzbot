@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { EdButton } from "../components/EditorialPrimitives";
+import { EdButton, EditorialSelect } from "../components/EditorialPrimitives";
 import { apiReq } from "../lib/api";
 import { useApp } from "../lib/context";
 import {
@@ -11,10 +11,18 @@ import {
   type SongItem,
 } from "../lib/types";
 
+const PLATFORM_OPTIONS = [
+  { value: "netease", label: "网易云" },
+  { value: "qq", label: "QQ 音乐" },
+  { value: "bilibili", label: "B 站" },
+];
+
 export function MusicPage() {
   const { setStatus, toast, confirm } = useApp();
   const [kw, setKw] = useState("");
   const [activeKw, setActiveKw] = useState("");
+  const [platform, setPlatform] = useState("netease");
+  const [activePlatform, setActivePlatform] = useState("netease");
   const [searchResults, setSearchResults] = useState<SongItem[]>([]);
   const [searchPage, setSearchPage] = useState(1);
   const [searchPages, setSearchPages] = useState(1);
@@ -97,7 +105,7 @@ export function MusicPage() {
     }
   };
 
-  const searchSongs = async (keyword: string, page: number) => {
+  const searchSongs = async (keyword: string, page: number, targetPlatform = platform) => {
     const clean = keyword.trim();
     if (!clean) {
       toast("请输入关键词", "warning");
@@ -105,10 +113,13 @@ export function MusicPage() {
     }
     try {
       const data = await apiReq<MusicSearchResponse>(
-        `/admin/api/search?keyword=${encodeURIComponent(clean)}&page=${page}&page_size=10`
+        `/admin/api/search?keyword=${encodeURIComponent(clean)}&page=${page}&page_size=10&platform=${encodeURIComponent(targetPlatform)}`
       );
       setActiveKw(clean);
-      setSearchResults(data.results || []);
+      setActivePlatform(targetPlatform);
+      setSearchResults(
+        (data.results || []).map((item) => ({ ...item, platform: item.platform || targetPlatform }))
+      );
       setSearchPage(data.page || 1);
       setSearchPages(data.pages || 1);
       setSearchTotal(data.total || 0);
@@ -170,15 +181,26 @@ export function MusicPage() {
             <div className="ed-label" style={{ marginBottom: 12 }}>
               <span>后台点歌</span>
             </div>
-            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <div style={{ width: 112, flexShrink: 0 }}>
+                <EditorialSelect
+                  value={platform}
+                  options={PLATFORM_OPTIONS}
+                  onChange={(next) => {
+                    setPlatform(next);
+                    if (kw.trim()) void searchSongs(kw, 1, next);
+                  }}
+                />
+              </div>
               <input
                 className="ed-input"
+                style={{ flex: "1 1 180px" }}
                 value={kw}
                 onChange={(e) => setKw(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") searchSongs(kw, 1); }}
+                onKeyDown={(e) => { if (e.key === "Enter") searchSongs(kw, 1, platform); }}
                 placeholder="输入歌名或歌手，回车搜索..."
               />
-              <EdButton variant="primary" size="sm" onClick={() => searchSongs(kw, 1)}>搜索</EdButton>
+              <EdButton variant="primary" size="sm" onClick={() => searchSongs(kw, 1, platform)}>搜索</EdButton>
             </div>
           </div>
 
@@ -225,7 +247,7 @@ export function MusicPage() {
                 size="sm"
                 variant="ghost"
                 disabled={searchPage <= 1 || !activeKw}
-                onClick={() => searchSongs(activeKw, searchPage - 1)}
+                onClick={() => searchSongs(activeKw, searchPage - 1, activePlatform)}
               >
                 上一页
               </EdButton>
@@ -233,7 +255,7 @@ export function MusicPage() {
                 size="sm"
                 variant="ghost"
                 disabled={searchPage >= searchPages || !activeKw}
-                onClick={() => searchSongs(activeKw, searchPage + 1)}
+                onClick={() => searchSongs(activeKw, searchPage + 1, activePlatform)}
               >
                 下一页
               </EdButton>

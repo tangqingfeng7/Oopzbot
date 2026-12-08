@@ -628,13 +628,32 @@ export interface TopSong {
   last_played_at?: string;
 }
 
+export interface StatisticsDayRecord {
+  date: string;
+  total_plays?: number;
+  cache_hits?: number;
+  cache_misses?: number;
+  platform_breakdown?: Record<string, number>;
+}
+
+export interface StatisticsSummary {
+  total_plays?: number;
+  cache_hits?: number;
+  cache_misses?: number;
+  cache_hit_rate?: number;
+}
+
 export interface StatisticsResponse {
   ok?: boolean;
+  today?: StatisticsDayRecord;
+  summary?: StatisticsSummary;
+  recent_days?: StatisticsDayRecord[];
   top_songs?: TopSong[];
   top_page?: number;
   top_pages?: number;
   top_total?: number;
   top_leader_plays?: number;
+  recent_songs?: TopSong[];
 }
 
 export interface ClearHistoryResponse {

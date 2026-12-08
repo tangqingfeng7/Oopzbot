@@ -15,6 +15,7 @@ import {
   safeUrl,
   sendControl,
   sendQueueAction,
+  trackKey,
   type LyricLine,
   type PlayModeId,
   type PlayerStatus,
@@ -30,6 +31,7 @@ export function PlayerApp() {
   const [waitQueue, setWaitQueue] = useState<QueueSong[]>([]);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [connected, setConnected] = useState(true);
+  const [unauthorized, setUnauthorized] = useState(false);
 
   const [playMode, setPlayMode] = useState<PlayModeId>("list");
   const [volume, setVolume] = useState<number>(() =>
@@ -78,6 +80,9 @@ export function PlayerApp() {
   const applyQueue = useCallback((list: QueueSong[]) => {
     queueEpochRef.current += 1;
     setWaitQueue(list);
+    if (list.length === 0) {
+      setAddedIds((prev) => (prev.size > 0 ? new Set() : prev));
+    }
   }, []);
 
   const syncQueue = useCallback(async (): Promise<boolean> => {
@@ -85,11 +90,14 @@ export function PlayerApp() {
     try {
       const list = await fetchPlayerQueue();
       if (queueEpochRef.current !== epoch) return true;
+      setUnauthorized(false);
+      unauthorizedRef.current = false;
       applyQueue(list);
       return true;
     } catch (err) {
       if (err instanceof PlayerHttpError && err.status === 403) {
         unauthorizedRef.current = true;
+        setUnauthorized(true);
         setConnected(false);
         stopLiveSyncRef.current?.();
       }
@@ -101,6 +109,8 @@ export function PlayerApp() {
     (d: PlayerStatus, { fetchQueueOnTrackChange = true, retryFailedLyric = false } = {}) => {
       statusEpochRef.current += 1;
       setConnected(true);
+      setUnauthorized(false);
+      unauthorizedRef.current = false;
       setStatus(d);
 
       if (d.volume !== undefined && !volumeLockRef.current) {
@@ -176,6 +186,7 @@ export function PlayerApp() {
       } catch (err) {
         if (err instanceof PlayerHttpError && err.status === 403) {
           unauthorizedRef.current = true;
+          setUnauthorized(true);
           setConnected(false);
           stopLiveSyncRef.current?.();
           return false;
@@ -283,6 +294,7 @@ export function PlayerApp() {
 
       es.addEventListener("unauthorized", () => {
         unauthorizedRef.current = true;
+        setUnauthorized(true);
         setConnected(false);
         stopLiveSync();
       });
@@ -526,7 +538,7 @@ export function PlayerApp() {
       try {
         const res = await addTrackToQueue(song);
         if (res.ok) {
-          setAddedIds((prev) => new Set(prev).add(String(song.id)));
+          setAddedIds((prev) => new Set(prev).add(trackKey(song)));
           toast(`已加入队列：${song.name || "未知歌曲"}`);
           syncQueue();
         } else {
@@ -571,7 +583,7 @@ export function PlayerApp() {
         setQueueOpen(false);
         return;
       }
-      if (inInput || searchOpen || likedOpen) return;
+      if (inInput || searchOpen || likedOpen || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "/") {
         e.preventDefault();
         setQueueOpen(false);
@@ -644,7 +656,7 @@ export function PlayerApp() {
             <h1 className="pl-brand__title">Oopz Music</h1>
             <span className={`pl-conn${connected ? "" : " is-err"}`}>
               <span className="pl-conn__dot" />
-              <span>{connected ? "已连接" : "连接断开"}</span>
+              <span>{unauthorized ? "链接已失效" : connected ? "已连接" : "连接断开"}</span>
             </span>
           </div>
 
@@ -691,6 +703,8 @@ export function PlayerApp() {
                 ]);
                 if (statusOk && queueOk) {
                   toast("已同步");
+                } else if (unauthorizedRef.current) {
+                  toast("播放器链接已失效，请重新向 Bot 获取");
                 } else {
                   toast("同步失败，请稍后重试");
                 }

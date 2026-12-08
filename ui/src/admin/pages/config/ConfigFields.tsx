@@ -36,11 +36,13 @@ export function SecretInput({
   onChange,
   placeholder,
   maxLength,
+  disabled = false,
 }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   maxLength?: number;
+  disabled?: boolean;
 }) {
   const [show, setShow] = useState(false);
   return (
@@ -51,9 +53,10 @@ export function SecretInput({
         value={value}
         maxLength={maxLength}
         placeholder={placeholder}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
       />
-      <EdButton size="sm" variant="ghost" onClick={() => setShow((s) => !s)}>
+      <EdButton size="sm" variant="ghost" disabled={disabled} onClick={() => setShow((s) => !s)}>
         {show ? "隐藏" : "显示"}
       </EdButton>
     </div>

@@ -6,8 +6,16 @@ import {
   refreshLikedCache,
   safeUrl,
   searchTracks,
+  trackKey,
   type QueueSong,
+  type SearchPlatformId,
 } from "../lib/playerApi";
+
+const SEARCH_PLATFORMS: { id: SearchPlatformId; label: string }[] = [
+  { id: "netease", label: "网易云" },
+  { id: "qq", label: "QQ 音乐" },
+  { id: "bilibili", label: "B 站" },
+];
 
 function TrackSkeletons({ count = 5 }: { count?: number }) {
   return (
@@ -80,6 +88,7 @@ export function SearchModal({
   onAddSong: (song: QueueSong) => Promise<void>;
 }) {
   const [kw, setKw] = useState("");
+  const [platform, setPlatform] = useState<SearchPlatformId>("netease");
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<QueueSong[]>([]);
   const [error, setError] = useState("");
@@ -109,10 +118,12 @@ export function SearchModal({
     setError("");
     const timer = window.setTimeout(async () => {
       try {
-        const list = await searchTracks(clean, ctrl.signal);
+        const list = await searchTracks(clean, platform, ctrl.signal);
         setResults(list);
-      } catch (e: any) {
-        if (e?.name !== "AbortError") setError("搜索失败，请重试");
+      } catch (e: unknown) {
+        if ((e as { name?: string })?.name !== "AbortError") {
+          setError(e instanceof Error && e.message ? e.message : "搜索失败，请重试");
+        }
       } finally {
         if (!ctrl.signal.aborted) setLoading(false);
       }
@@ -121,7 +132,7 @@ export function SearchModal({
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [open, kw]);
+  }, [open, kw, platform]);
 
   return (
     <AnimatePresence>
@@ -158,6 +169,21 @@ export function SearchModal({
               </button>
             </div>
 
+            <div className="pl-platform-tabs" role="tablist" aria-label="音乐平台">
+              {SEARCH_PLATFORMS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={platform === item.id}
+                  className={`pl-platform-tab${platform === item.id ? " is-active" : ""}`}
+                  onClick={() => setPlatform(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
             <div className="pl-modal__body">
               {loading ? (
                 <TrackSkeletons count={5} />
@@ -169,7 +195,7 @@ export function SearchModal({
                 <div className="pl-empty">未找到相关歌曲</div>
               ) : (
                 results.map((song) => {
-                  const sid = String(song.id);
+                  const sid = trackKey(song);
                   return (
                     <TrackListRow
                       key={sid}
@@ -342,7 +368,7 @@ export function LikedModal({
                 <div className="pl-empty">{kw.trim() ? "未找到匹配的歌曲" : "喜欢列表为空"}</div>
               ) : (
                 songs.map((song) => {
-                  const sid = String(song.id);
+                  const sid = trackKey(song);
                   return (
                     <TrackListRow
                       key={sid}

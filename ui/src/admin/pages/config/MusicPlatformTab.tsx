@@ -26,6 +26,7 @@ export function MusicPlatformTab({
   onStartQr,
   onSaveConfig,
   saveDisabled = false,
+  envLocked = {},
 }: {
   vals: ConfigValuesMap;
   configured: ConfiguredSecrets;
@@ -43,7 +44,11 @@ export function MusicPlatformTab({
   onStartQr: (platform: "netease" | "bilibili") => void;
   onSaveConfig: () => void;
   saveDisabled?: boolean;
+  envLocked?: Record<string, string>;
 }) {
+  const lockTag = (path: string) =>
+    envLocked[path] ? <span className="ed-env-lock">({envLocked[path]})</span> : null;
+  const proxyLocked = Boolean(envLocked["oopz.proxy"]);
   return (
     <>
       <section className="ed-cell">
@@ -114,8 +119,9 @@ export function MusicPlatformTab({
             </div>
           )}
           <div className="ed-field">
-            <label className="ed-field__label">代理模式（重启后生效）</label>
+            <label className="ed-field__label">代理模式（重启后生效）{lockTag("oopz.proxy")}</label>
             <EditorialSelect
+              disabled={proxyLocked}
               value={proxy.mode}
               onChange={(m) => setProxy((p) => ({ ...p, mode: m }))}
               options={[
@@ -130,6 +136,7 @@ export function MusicPlatformTab({
               <div className="ed-field">
                 <label className="ed-field__label">代理协议</label>
                 <EditorialSelect
+                  disabled={proxyLocked}
                   value={proxy.scheme}
                   onChange={(s) => setProxy((p) => ({ ...p, scheme: s }))}
                   options={[
@@ -142,6 +149,7 @@ export function MusicPlatformTab({
                 <label className="ed-field__label">代理地址</label>
                 <input
                   className="ed-input"
+                  disabled={proxyLocked}
                   value={proxy.host}
                   onChange={(e) => setProxy((p) => ({ ...p, host: e.target.value }))}
                 />
@@ -153,6 +161,7 @@ export function MusicPlatformTab({
                   type="number"
                   min={1}
                   max={65535}
+                  disabled={proxyLocked}
                   value={proxy.port}
                   onChange={(e) => setProxy((p) => ({ ...p, port: e.target.value }))}
                 />
@@ -168,9 +177,10 @@ export function MusicPlatformTab({
         </div>
         <div className="ed-form-grid">
           <div className="ed-field ed-field--wide">
-            <label className="ed-field__label">API 地址</label>
+            <label className="ed-field__label">API 地址{lockTag("netease.base_url")}</label>
             <input
               className="ed-input"
+              disabled={Boolean(envLocked["netease.base_url"])}
               value={String(vals["netease.base_url"] ?? "")}
               onChange={(e) => setField("netease.base_url", e.target.value)}
             />
@@ -242,9 +252,10 @@ export function MusicPlatformTab({
             />
           </div>
           <div className="ed-field">
-            <label className="ed-field__label">Agora App ID</label>
+            <label className="ed-field__label">Agora App ID{lockTag("oopz.agora_app_id")}</label>
             <input
               className="ed-input"
+              disabled={Boolean(envLocked["oopz.agora_app_id"])}
               value={String(vals["oopz.agora_app_id"] ?? "")}
               onChange={(e) => setField("oopz.agora_app_id", e.target.value)}
             />

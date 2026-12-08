@@ -252,10 +252,13 @@ export function App() {
     }
   };
 
+  const appContextValue = useMemo(
+    () => ({ navItems, hasPlugin, navigate, setStatus, toast, confirm, refreshPluginNav }),
+    [navItems, hasPlugin, navigate, setStatus, toast, confirm, refreshPluginNav]
+  );
+
   return (
-    <AppContext.Provider
-      value={{ navItems, hasPlugin, navigate, setStatus, toast, confirm, refreshPluginNav }}
-    >
+    <AppContext.Provider value={appContextValue}>
       <div className="ed-backdrop" aria-hidden="true" />
 
       <div className="ed-frame">

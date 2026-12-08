@@ -51,7 +51,8 @@ export function SystemPage() {
   const [logLevel, setLogLevel] = useState<LogLevelFilter>("important");
   const [polling, setPolling] = useState(true);
   const logsRef = useRef<HTMLDivElement>(null);
-  const busyRef = useRef(false);
+  const pollBusyRef = useRef(false);
+  const logSeqRef = useRef(0);
 
   const loadLink = useCallback(async () => {
     const data = await apiReq<PlayerLinkResponse>("/admin/api/player/link");
@@ -65,35 +66,49 @@ export function SystemPage() {
   }, []);
 
   const loadLogs = useCallback(
-    async (lines = tailSize, level: LogLevelFilter = logLevel) => {
-      if (busyRef.current) return;
-      busyRef.current = true;
+    async (lines = tailSize, level: LogLevelFilter = logLevel, opts?: { fromPoll?: boolean }) => {
+      const fromPoll = Boolean(opts?.fromPoll);
+      if (fromPoll && pollBusyRef.current) return;
+      const seq = ++logSeqRef.current;
+      if (fromPoll) pollBusyRef.current = true;
       try {
         const el = logsRef.current;
         const stickBottom = !el || el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
         const data = await apiReq<LogsResponse>(`/admin/api/logs?tail=${lines}&level=${encodeURIComponent(level)}`);
+        if (seq !== logSeqRef.current) return;
         const nextLines: string[] = Array.isArray(data.lines)
           ? data.lines
           : Array.isArray(data.logs)
           ? data.logs
           : [];
         setLogLines(nextLines);
+        if (fromPoll) setStatus("日志轮询中", "success");
         if (stickBottom) {
           requestAnimationFrame(() => {
             if (logsRef.current) logsRef.current.scrollTop = logsRef.current.scrollHeight;
           });
         }
+      } catch (e: unknown) {
+        if (seq !== logSeqRef.current) return;
+        if (fromPoll) {
+          setStatus("日志轮询异常", "error");
+          return;
+        }
+        throw e;
       } finally {
-        busyRef.current = false;
+        if (fromPoll) pollBusyRef.current = false;
       }
     },
-    [tailSize, logLevel]
+    [tailSize, logLevel, setStatus]
   );
 
   useEffect(() => {
     Promise.all([loadLink(), loadSys(), loadLogs(tailSize, logLevel)])
       .then(() => setStatus("日志轮询中", "success"))
       .catch((e: unknown) => toast(errorMessage(e, "加载系统状态失败"), "error"));
+    return () => {
+      logSeqRef.current += 1;
+    };
   }, []);
 
   useEffect(() => {
@@ -103,7 +118,7 @@ export function SystemPage() {
     }
     setStatus("日志轮询中", "success");
     const id = window.setInterval(() => {
-      if (!document.hidden) loadLogs(tailSize, logLevel).catch(() => {});
+      if (!document.hidden) void loadLogs(tailSize, logLevel, { fromPoll: true });
     }, 2000);
     return () => window.clearInterval(id);
   }, [polling, tailSize, logLevel, loadLogs, setStatus]);
@@ -125,12 +140,12 @@ export function SystemPage() {
 
   const switchLevel = (next: LogLevelFilter) => {
     setLogLevel(next);
-    loadLogs(tailSize, next).catch(() => {});
+    loadLogs(tailSize, next).catch((e: unknown) => toast(errorMessage(e, "切换日志级别失败"), "error"));
   };
 
   const switchTail = (next: number) => {
     setTailSize(next);
-    loadLogs(next, logLevel).catch(() => {});
+    loadLogs(next, logLevel).catch((e: unknown) => toast(errorMessage(e, "切换日志条数失败"), "error"));
   };
 
   return (

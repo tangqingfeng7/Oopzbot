@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowUpToLine, ListMusic, Trash2, X } from "lucide-react";
 import { safeUrl, type QueueSong } from "../lib/playerApi";
@@ -17,6 +17,17 @@ export function QueueDrawer({
   onAction: (action: "top" | "remove", redisIdx: number, itemToken?: string) => void;
 }) {
   const hasCurrent = items.length > 0 && Boolean(items[0]._current);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    if (!open) setConfirmClear(false);
+  }, [open]);
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    const timer = window.setTimeout(() => setConfirmClear(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear]);
 
   return (
     <AnimatePresence>
@@ -47,13 +58,20 @@ export function QueueDrawer({
                 {items.length > (hasCurrent ? 1 : 0) && (
                   <button
                     type="button"
-                    className="pl-tool-btn"
+                    className={`pl-tool-btn${confirmClear ? " pl-tool-btn--danger" : ""}`}
                     style={{ height: 28, fontSize: 11.5 }}
-                    onClick={onClear}
-                    title="清空待播队列"
+                    onClick={() => {
+                      if (!confirmClear) {
+                        setConfirmClear(true);
+                        return;
+                      }
+                      setConfirmClear(false);
+                      onClear();
+                    }}
+                    title={confirmClear ? "再次点击确认清空队列" : "清空待播队列"}
                   >
                     <Trash2 size={12} />
-                    <span>清空</span>
+                    <span>{confirmClear ? "确认清空" : "清空"}</span>
                   </button>
                 )}
                 <button type="button" className="pl-tool-btn pl-tool-btn--icon" onClick={onClose} aria-label="关闭">

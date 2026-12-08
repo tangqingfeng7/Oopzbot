@@ -950,9 +950,59 @@ button:disabled {
   transition: opacity 0.15s ease;
 }
 
-.pl-q-item:hover .pl-q-actions {
+.pl-q-item:hover .pl-q-actions,
+.pl-q-item:focus-within .pl-q-actions {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .pl-q-actions {
+    position: static;
+    transform: none;
+    opacity: 1;
+    pointer-events: auto;
+    background: rgba(255, 255, 255, 0.06);
+    flex-shrink: 0;
+  }
+}
+
+.pl-tool-btn--danger {
+  color: #ff8a80;
+  border-color: rgba(255, 105, 97, 0.45);
+  background: rgba(255, 105, 97, 0.16);
+}
+
+.pl-platform-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--pl-rule);
+}
+
+.pl-platform-tab {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--pl-ink-faint);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.pl-platform-tab:hover {
+  color: var(--pl-ink-soft);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.pl-platform-tab.is-active {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+  border-color: var(--pl-rule-strong);
 }
 
 .pl-q-act-btn {

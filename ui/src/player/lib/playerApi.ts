@@ -217,14 +217,39 @@ export async function sendQueueAction(
   return r.json();
 }
 
-export async function searchTracks(keyword: string, signal?: AbortSignal): Promise<QueueSong[]> {
-  const r = await fetch(apiUrl(`/api/search?keyword=${encodeURIComponent(keyword)}`), { signal });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+export type SearchPlatformId = "netease" | "qq" | "bilibili";
+
+export function trackKey(song: Pick<QueueSong, "id" | "platform">): string {
+  return `${normalizePlatform(song.platform)}:${String(song.id)}`;
+}
+
+export async function searchTracks(
+  keyword: string,
+  platform: SearchPlatformId = "netease",
+  signal?: AbortSignal
+): Promise<QueueSong[]> {
+  const qs = `keyword=${encodeURIComponent(keyword)}&platform=${encodeURIComponent(platform)}`;
+  const r = await fetch(apiUrl(`/api/search?${qs}`), { signal });
+  if (!r.ok) {
+    let errText = `HTTP ${r.status}`;
+    try {
+      const errBody = await r.json();
+      if (errBody && typeof errBody.error === "string" && errBody.error) {
+        errText = errBody.error;
+      }
+    } catch {
+      // 非 JSON 错误体（如网关 502）直接回退 HTTP 状态码
+    }
+    throw new Error(errText);
+  }
   const d = await r.json();
   if (d && typeof d.error === "string" && d.error) {
     throw new Error(d.error);
   }
-  return (Array.isArray(d.results) ? d.results : []).filter((s: QueueSong) => s && s.id);
+  const normalized = normalizePlatform(platform);
+  return (Array.isArray(d.results) ? d.results : [])
+    .filter((s: QueueSong) => s && s.id)
+    .map((s: QueueSong) => ({ ...s, platform: s.platform || normalized }));
 }
 
 export async function addTrackToQueue(song: QueueSong): Promise<{ ok: boolean; error?: string }> {
