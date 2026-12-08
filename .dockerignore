@@ -72,6 +72,9 @@ tests/
 
 # Docs (local only)
 docs_local/
+.ruff_cache/
+.sealos/
+.sealosignore
 
 # Docker files
 Dockerfile

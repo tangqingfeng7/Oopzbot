@@ -28,7 +28,8 @@ RUN apt-get update \
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 RUN python -m playwright install --with-deps chromium \
-    && chmod -R a+rX "${PLAYWRIGHT_BROWSERS_PATH}"
+    && chmod -R a+rX "${PLAYWRIGHT_BROWSERS_PATH}" \
+    && rm -rf /var/lib/apt/lists/*
 
 ARG BOT_UID=1000
 ARG BOT_GID=1000
@@ -48,10 +49,7 @@ ENV HOME=/home/bot \
     XDG_RUNTIME_DIR=/home/bot/.runtime
 
 COPY main.py /app/main.py
-COPY README.md /app/README.md
 COPY src /app/src
-COPY tools /app/tools
-COPY docs /app/docs
 COPY config /app/config
 COPY ui/public /app/ui/public
 
@@ -69,5 +67,8 @@ COPY data/game_icons.json /app/data/game_icons.json
 RUN chown -R bot:bot /app/config /app/data /app/logs
 
 USER bot
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"
 
 CMD ["python", "main.py"]
