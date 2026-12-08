@@ -52,8 +52,8 @@ class InteractionCommandActions:
     async def show_help(self, channel: str, area: str, user: str, topic: str = "") -> None:
         await self._services.interaction.help.show_help(channel, area, user, topic)
 
-    async def show_health_check(self, channel: str, area: str) -> None:
-        await self._services.interaction.setup.show_health_check(channel, area)
+    async def show_health_check(self, channel: str, area: str, user: str = "") -> None:
+        await self._services.interaction.setup.show_health_check(channel, area, user=user)
 
     async def show_setup_wizard(self, channel: str, area: str, user: str = "") -> None:
         await self._services.interaction.setup.show_setup_wizard(channel, area, user)
@@ -170,7 +170,8 @@ class RecallCommandActions:
         exclude_message_id: str = "",
         before_timestamp: str = "",
     ) -> None:
-        if arg and arg.isdigit():
+        # Oopz 消息 ID 为长纯数字串（通常 15~20 位）；仅将短数字视为批量撤回条数。
+        if arg and arg.isdigit() and len(arg) <= 6:
             await self._services.safety.recall.recall_multiple(
                 int(arg),
                 channel,

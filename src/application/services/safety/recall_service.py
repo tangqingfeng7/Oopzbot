@@ -371,8 +371,34 @@ class RecallService:
     def _clear_log_file() -> int | None:
         if not os.path.exists(LOG_FILE):
             return None
-        with open(LOG_FILE, encoding="utf-8", errors="replace") as file:
-            count = sum(1 for _line in file)
-        with open(LOG_FILE, "w", encoding="utf-8"):
-            pass
-        return count
+        import logging
+
+        target_path = os.path.abspath(LOG_FILE)
+        matched_handlers: list[logging.FileHandler] = []
+        seen: set[int] = set()
+        for logger_obj in (logging.getLogger(), logging.getLogger("oopz_sdk")):
+            for handler in list(logger_obj.handlers):
+                if id(handler) in seen or not isinstance(handler, logging.FileHandler):
+                    continue
+                if os.path.abspath(getattr(handler, "baseFilename", "")) == target_path:
+                    seen.add(id(handler))
+                    matched_handlers.append(handler)
+
+        for handler in matched_handlers:
+            handler.acquire()
+        try:
+            for handler in matched_handlers:
+                handler.flush()
+                if handler.stream is not None:
+                    handler.stream.close()
+                    handler.stream = None
+            with open(LOG_FILE, encoding="utf-8", errors="replace") as file:
+                count = sum(1 for _line in file)
+            with open(LOG_FILE, "w", encoding="utf-8"):
+                pass
+            for handler in matched_handlers:
+                handler.stream = handler._open()
+            return count
+        finally:
+            for handler in reversed(matched_handlers):
+                handler.release()

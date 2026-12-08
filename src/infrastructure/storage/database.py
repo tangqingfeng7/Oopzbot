@@ -57,6 +57,7 @@ class _PooledConnection:
     loop: asyncio.AbstractEventLoop
     conn: aiosqlite.Connection
     lock: asyncio.Lock
+    closed: bool = False
 
 
 _pool_entry: _PooledConnection | None = None
@@ -127,12 +128,14 @@ async def _acquire_pooled(path: str) -> _PooledConnection:
             same_target = (
                 entry.loop is loop
                 and entry.path == path
+                and not entry.closed
                 and entry.conn._running
                 and entry.conn._connection is not None
             )
             if same_target:
                 return entry
             _pool_entry = None
+            entry.closed = True
             if entry.loop is loop and not entry.loop.is_closed():
                 with suppress(Exception):
                     await entry.conn.close()
@@ -156,17 +159,26 @@ async def close_database(path: str | None = None) -> None:
     loop = asyncio.get_running_loop()
     if entry.loop is loop and not loop.is_closed():
         async with entry.lock:
+            entry.closed = True
             with suppress(Exception):
                 await entry.conn.close()
     else:
+        entry.closed = True
         await asyncio.to_thread(_stop_connection_sync, entry.conn)
 
 
 @asynccontextmanager
 async def db_connection() -> AsyncIterator[aiosqlite.Connection]:
     """复用事件循环内持久连接并通过异步锁保证事务串行提交与异常回滚。"""
-    entry = await _acquire_pooled(_resolved_db_path())
-    async with entry.lock:
+    target_path = _resolved_db_path()
+    while True:
+        entry = await _acquire_pooled(target_path)
+        await entry.lock.acquire()
+        if entry.closed or not entry.conn._running or entry.conn._connection is None:
+            entry.lock.release()
+            continue
+        break
+    try:
         conn = entry.conn
         try:
             yield conn
@@ -175,6 +187,8 @@ async def db_connection() -> AsyncIterator[aiosqlite.Connection]:
             with suppress(Exception):
                 await conn.rollback()
             raise
+    finally:
+        entry.lock.release()
 
 
 async def fetchone(
@@ -366,15 +380,15 @@ class ImageCache:
                     now,
                 ),
             )
-            row_id = cursor.lastrowid
             await cursor.close()
-            if not row_id:
-                row = await fetchone(
-                    conn,
-                    "SELECT id FROM image_cache WHERE source_id=? AND source_type=?",
-                    (str(source_id), source_type),
-                )
-                row_id = row["id"] if row else None
+            # SQLite 在 ON CONFLICT DO UPDATE 路径不会刷新 last_insert_rowid，
+            # 复用单连接时 cursor.lastrowid 可能是其他表之前的 rowid，必须按唯一键回查。
+            row = await fetchone(
+                conn,
+                "SELECT id FROM image_cache WHERE source_id=? AND source_type=?",
+                (str(source_id), source_type),
+            )
+            row_id = row["id"] if row else None
         return required_database_id(row_id, operation="保存图片缓存")
 
     @staticmethod
@@ -640,7 +654,8 @@ class AreaInviteRequestDB:
                        is_area_invite=excluded.is_area_invite,
                        state='pending',
                        received_at=excluded.received_at,
-                       processed_at=''""",
+                       processed_at=''
+                   WHERE area_invite_requests.state='pending'""",
                 (
                     code,
                     sender_id,

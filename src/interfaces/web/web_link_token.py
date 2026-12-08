@@ -1,3 +1,4 @@
+import inspect
 import math
 import secrets
 import threading
@@ -210,3 +211,60 @@ async def set_active_area(area: str, redis_client=None):
             await redis_client.set(KEY_WEB_ACTIVE_AREA, val)
         except Exception as e:
             logger.debug(f"Redis 写入 active area 失败: {e}")
+
+
+async def sync_fallback_web_state(fallback, target) -> None:
+    """将 Redis 降级期间在内存回退中更新的 Web 令牌、活跃域和访问时间同步到恢复后的 Redis。"""
+    if fallback is None or target is None:
+        return
+    try:
+        raw_token = await fallback.get(KEY_WEB_ACCESS_TOKEN)
+    except Exception:
+        raw_token = None
+    token_text = (
+        raw_token.decode("utf-8", errors="ignore")
+        if isinstance(raw_token, bytes)
+        else (raw_token if isinstance(raw_token, str) else "")
+    )
+    if token_text:
+        ttl = 0
+        try:
+            ttl_fn = getattr(fallback, "ttl", None)
+            if callable(ttl_fn):
+                pending_ttl = ttl_fn(KEY_WEB_ACCESS_TOKEN)
+                raw_ttl = await pending_ttl if inspect.isawaitable(pending_ttl) else pending_ttl
+                if isinstance(raw_ttl, int) and raw_ttl > 0:
+                    ttl = raw_ttl
+        except Exception:
+            ttl = 0
+        await set_token(token_text, redis_client=target, ttl_seconds=ttl)
+
+    try:
+        raw_area = await fallback.get(KEY_WEB_ACTIVE_AREA)
+    except Exception:
+        raw_area = None
+    area_text = (
+        raw_area.decode("utf-8", errors="ignore")
+        if isinstance(raw_area, bytes)
+        else (raw_area if isinstance(raw_area, str) else "")
+    )
+    if area_text:
+        await set_active_area(area_text, redis_client=target)
+
+    try:
+        raw_last = await fallback.get(KEY_WEB_LAST_ACCESS)
+    except Exception:
+        raw_last = None
+    last_ts = _positive_finite_timestamp(raw_last)
+    if last_ts > 0:
+        try:
+            if hasattr(target, "set_max_float"):
+                await target.set_max_float(KEY_WEB_LAST_ACCESS, last_ts)
+            elif hasattr(target, "eval"):
+                await target.eval(_MAX_TIMESTAMP_LUA, 1, KEY_WEB_LAST_ACCESS, str(last_ts))
+            else:
+                current = _positive_finite_timestamp(await target.get(KEY_WEB_LAST_ACCESS))
+                if last_ts > current:
+                    await target.set(KEY_WEB_LAST_ACCESS, str(last_ts))
+        except Exception as e:
+            logger.debug(f"Redis 恢复同步 Web 访问时间失败: {e}")

@@ -62,9 +62,12 @@ async def _sender_name(sender_id: str) -> str:
         return resolver.user_cached(sender_id)
 
 
+_MAX_INVITES_PER_MESSAGE = 5
+
+
 async def capture_private_area_invites(sender: Any, message: dict[str, Any]) -> int:
     """识别一条私信中的域邀请；只记录，不自动加入域。"""
-    codes = extract_area_invite_codes(_message_search_text(message))
+    codes = extract_area_invite_codes(_message_search_text(message))[:_MAX_INVITES_PER_MESSAGE]
     if not codes:
         return 0
 

@@ -40,12 +40,23 @@ class NameResolver:
         self._dirty = False
         self._revision = 0
         self._loaded = False
+        self._closed = False
         self._save_task: asyncio.Task[None] | None = None
         self._save_delay_seconds = 1.0
+        self._flush_lock: asyncio.Lock | None = None
+        self._flush_lock_loop: asyncio.AbstractEventLoop | None = None
         self._initialized = True
         self._load_config_names()
 
+    def _get_flush_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._flush_lock is None or self._flush_lock_loop is not loop:
+            self._flush_lock = asyncio.Lock()
+            self._flush_lock_loop = loop
+        return self._flush_lock
+
     async def start(self) -> None:
+        self._closed = False
         if self._loaded:
             return
         file_data = await asyncio.to_thread(self._read_names_file)
@@ -145,19 +156,21 @@ class NameResolver:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         self._save_task = None
-        if not self._dirty:
-            return
-        snapshot = {
-            category: dict(values)
-            for category, values in self._data.items()
-        }
-        revision = self._revision
-        await asyncio.to_thread(self._write_names_file, snapshot)
-        self._dirty = revision != self._revision
-        if self._dirty:
-            self._schedule_save()
+        async with self._get_flush_lock():
+            if not self._dirty:
+                return
+            snapshot = {
+                category: dict(values)
+                for category, values in self._data.items()
+            }
+            revision = self._revision
+            await asyncio.to_thread(self._write_names_file, snapshot)
+            self._dirty = revision != self._revision
+            if self._dirty and not self._closed:
+                self._schedule_save()
 
     async def close(self) -> None:
+        self._closed = True
         await self.flush()
         self._gateway = None
 
@@ -201,6 +214,8 @@ class NameResolver:
         self._schedule_save()
 
     def _schedule_save(self) -> None:
+        if self._closed:
+            return
         if self._save_task is not None and not self._save_task.done():
             return
         try:

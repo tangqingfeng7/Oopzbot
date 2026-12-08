@@ -31,6 +31,7 @@ class ShutdownCoordinator:
                 return
             self._stopped = True
 
+        cleanup_done = False
         try:
             await asyncio.wait_for(
                 self._stop_in_order(
@@ -41,8 +42,35 @@ class ShutdownCoordinator:
                 ),
                 timeout=self.TOTAL_BUDGET_SECONDS,
             )
+            cleanup_done = True
         except asyncio.TimeoutError:
             logger.warning("应用关停已用尽 %.0f 秒总预算", self.TOTAL_BUDGET_SECONDS)
+        finally:
+            if not cleanup_done:
+                await self._force_cleanup_resources(context, netease_runtime, supervisor)
+
+    async def _force_cleanup_resources(
+        self,
+        context: AppContext | None,
+        netease_runtime: NeteaseApiRuntime,
+        supervisor: TaskSupervisor | None,
+    ) -> None:
+        """总预算耗尽后的兜底资源回收，确保 SQLite、Redis 与网易云子进程不泄漏。"""
+        from infrastructure.redis.client import close_redis_client
+        from infrastructure.storage.database import close_database
+
+        async def _safe(name: str, awaitable, timeout: float = 3.0) -> None:
+            try:
+                await asyncio.wait_for(awaitable, timeout=timeout)
+            except Exception as exc:
+                logger.warning("超时兜底停止 %s 失败: %s", name, exc)
+
+        await _safe("数据库", close_database())
+        await _safe("Redis", close_redis_client())
+        await _safe("网易云 API", netease_runtime.stop(timeout=3.0), timeout=4.0)
+        effective_supervisor = supervisor or (context.supervisor if context else None)
+        if effective_supervisor is not None:
+            await _safe("后台任务", effective_supervisor.close(timeout=2.0), timeout=3.0)
 
     async def _stop_in_order(
         self,
@@ -114,9 +142,11 @@ class ShutdownCoordinator:
 
             await attempt("名称缓存", get_resolver().close())
 
+        from infrastructure.redis.client import close_redis_client
         from infrastructure.storage.database import close_database
 
         await attempt("数据库", close_database())
+        await attempt("Redis", close_redis_client())
         await attempt("网易云 API", netease_runtime.stop(timeout=remaining(5.0)))
 
         effective_supervisor = supervisor or (context.supervisor if context else None)

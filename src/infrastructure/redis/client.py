@@ -140,9 +140,36 @@ async def _reconcile_fallback_before_switch(
     target: RedisDataStore,
 ) -> None:
     from infrastructure.redis.music_queue import merge_fallback_queues
+    from interfaces.web.web_link_token import sync_fallback_web_state
 
     await merge_fallback_queues(fallback, target)
+    await sync_fallback_web_state(fallback, target)
     await _run_state_sync_hooks(target, is_recovery=True)
+
+
+async def close_redis_client() -> None:
+    """关停时主动释放当前全局真实 Redis 客户端连接。"""
+    global _redis_client, _redis_generation, _redis_probe_token, _redis_probe_client
+    global _redis_probe_in_flight
+    retired: RedisDataStore | None = None
+    retirement_generation = 0
+    _cond = _condition()
+    async with _cond:
+        current = _redis_client
+        _redis_generation += 1
+        retirement_generation = _redis_generation
+        _redis_client = None
+        _redis_probe_token = None
+        _redis_probe_client = None
+        _redis_probe_in_flight = False
+        _cond.notify_all()
+        if current is not None and not isinstance(current, _InMemoryRedis):
+            retired = current
+    if retired is not None:
+        await _close_retired_redis_client(
+            retired,
+            retirement_generation=retirement_generation,
+        )
 
 
 async def get_redis_client(force_reset: bool = False, *, preserve_same_database: bool = False) -> RedisDataStore:
@@ -361,6 +388,7 @@ async def get_redis_client(force_reset: bool = False, *, preserve_same_database:
 
 
 __all__ = [
+    "close_redis_client",
     "get_redis_client",
     "is_degraded",
     "register_state_sync_hook",

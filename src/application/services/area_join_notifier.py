@@ -394,6 +394,30 @@ def _resolve_live_bot_uid(sender: SenderGateway | None, fallback: str = "") -> s
     return fallback.strip() or str(OOPZ_CONFIG.get("person_uid") or "").strip()
 
 
+class _RecentMemberEventDeduper:
+    """WS 与轮询双通道的短期去重表，避免同一成员进退域重复播报。"""
+
+    def __init__(self, ttl_seconds: float = 60.0, max_entries: int = 512) -> None:
+        self._ttl = ttl_seconds
+        self._max_entries = max_entries
+        self._seen: dict[tuple[str, str, str], float] = {}
+
+    def claim(self, action: str, area_id: str, uid: str) -> bool:
+        now = time.monotonic()
+        key = (action, area_id, uid)
+        if len(self._seen) >= self._max_entries:
+            expired = [k for k, ts in self._seen.items() if now - ts > self._ttl]
+            for k in expired:
+                self._seen.pop(k, None)
+            while len(self._seen) >= self._max_entries:
+                self._seen.pop(next(iter(self._seen)))
+        last = self._seen.get(key)
+        if last is not None and now - last <= self._ttl:
+            return False
+        self._seen[key] = now
+        return True
+
+
 async def _run_join_poll_loop(
     sender: SenderGateway,
     message_template_join: str,
@@ -406,6 +430,7 @@ async def _run_join_poll_loop(
     member_fetch_max: int = 5000,
     event_source: str = EVENT_SOURCE_OPERATE_LOGS,
     stop_event: asyncio.Event | None = None,
+    deduper: _RecentMemberEventDeduper | None = None,
 ) -> None:
     """异步轮询域成员事件，所有网络与等待均在应用事件循环内。"""
     from infrastructure.config.area_config import get_area_registry
@@ -455,6 +480,8 @@ async def _run_join_poll_loop(
             )
 
     async def handle_join(area_id: str, channel: str, uid: str, area_cfg) -> None:
+        if deduper is not None and not deduper.claim("join", area_id, uid):
+            return
         area_role_id = (area_cfg.auto_assign_role_id or "").strip()
         area_role_name = (area_cfg.auto_assign_role_name or "").strip()
         if area_role_id or area_role_name:
@@ -487,6 +514,8 @@ async def _run_join_poll_loop(
             logger.warning("域成员欢迎发送失败 area=%s uid=%s: %s", area_id[:8], uid[:8], exc)
 
     async def handle_leave(area_id: str, channel: str, uid: str, area_cfg) -> None:
+        if deduper is not None and not deduper.claim("leave", area_id, uid):
+            return
         try:
             leave_msg = area_cfg.leave_message or message_template_leave
             if leave_msg and channel:
@@ -814,7 +843,7 @@ def make_onebot_member_change_callback(
                 "operator_id": user_ob_id,
                 "extra": {
                     "oopz_area_id": normalized_area,
-                    "oopz_channel_id": channel,
+                    "oopz_channel_id": resolved_channel,
                     "oopz_user_id": normalized_uid,
                 },
             }
@@ -873,17 +902,25 @@ class AreaJoinNotifier:
         if task is None:
             return
         try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=max(0.0, timeout))
+            await asyncio.wait_for(task, timeout=max(0.0, timeout))
         except asyncio.TimeoutError:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             logger.warning("服务停止超时: AreaJoinPoll，任务已取消")
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        except Exception as exc:
+            logger.debug("AreaJoinPoll 停止时回收后台异常: %s", exc)
 
 
 def make_ws_handler(
     sender: SenderGateway,
     message_template_join: str,
     message_template_leave: str,
+    *,
+    deduper: _RecentMemberEventDeduper | None = None,
 ):
     from infrastructure.config.area_config import get_area_registry
 
@@ -897,6 +934,8 @@ def make_ws_handler(
         registry = get_area_registry()
         configured = registry.get_all_area_ids()
         if configured and area not in configured:
+            return
+        if deduper is not None and not deduper.claim(action, area, uid):
             return
         channel = await _resolve_area_channel(sender, area)
         if not channel:
@@ -959,8 +998,14 @@ def start_area_join_notifier(
             spec.auto_assign_role_id or "(无)",
             spec.auto_assign_role_name or "(无)",
         )
+    deduper = _RecentMemberEventDeduper()
     notifier = AreaJoinNotifier(
-        make_ws_handler(s, spec.message_template_join, spec.message_template_leave),
+        make_ws_handler(
+            s,
+            spec.message_template_join,
+            spec.message_template_leave,
+            deduper=deduper,
+        ),
         (
             s,
             spec.message_template_join,
@@ -971,7 +1016,11 @@ def start_area_join_notifier(
             spec.message_template_leave,
             member_change_cb,
         ),
-        {"member_fetch_max": spec.member_fetch_max, "event_source": spec.event_source},
+        {
+            "member_fetch_max": spec.member_fetch_max,
+            "event_source": spec.event_source,
+            "deduper": deduper,
+        },
         config_spec=spec,
     )
     notifier.start(supervisor)

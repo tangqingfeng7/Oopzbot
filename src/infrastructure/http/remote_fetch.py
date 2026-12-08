@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import math
 import socket
+import weakref
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
@@ -350,6 +352,28 @@ def _host_header(target: ResolvedTarget) -> str:
     return host if target.port == default_port else f"{host}:{target.port}"
 
 
+_OWNED_POOLS: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+
+
+def _close_pool(pool: Any) -> None:
+    if pool is None:
+        return
+    closer = getattr(pool, "close", None) or getattr(pool, "clear", None)
+    if callable(closer):
+        with contextlib.suppress(Exception):
+            closer()
+
+
+def _release_response_and_pool(response: StreamingResponse) -> None:
+    pool = None
+    with contextlib.suppress(TypeError):
+        pool = _OWNED_POOLS.pop(response, None)
+    try:
+        response.release_conn()
+    finally:
+        _close_pool(pool)
+
+
 class Urllib3PinnedTransport:
     """urllib3 传输实现；每次请求只连接调用方给出的已验证 IP。"""
 
@@ -368,18 +392,25 @@ class Urllib3PinnedTransport:
                 f"{target.scheme}://{_format_ip_for_url(address)}:{target.port}"
                 f"{target.path_and_query}"
             )
-            return cast(
-                StreamingResponse,
-                manager.request(
-                    "GET",
-                    pinned_url,
-                    headers=headers,
-                    timeout=timeout,
-                    preload_content=False,
-                    redirect=False,
-                    retries=False,
-                ),
-            )
+            try:
+                raw = cast(
+                    StreamingResponse,
+                    manager.request(
+                        "GET",
+                        pinned_url,
+                        headers=headers,
+                        timeout=timeout,
+                        preload_content=False,
+                        redirect=False,
+                        retries=False,
+                    ),
+                )
+            except Exception:
+                _close_pool(manager)
+                raise
+            with contextlib.suppress(TypeError):
+                _OWNED_POOLS[raw] = manager
+            return raw
 
         if target.scheme == "https":
             pool = HTTPSConnectionPool(
@@ -391,18 +422,25 @@ class Urllib3PinnedTransport:
             )
         else:
             pool = HTTPConnectionPool(address, port=target.port)
-        return cast(
-            StreamingResponse,
-            pool.request(
-                "GET",
-                target.path_and_query,
-                headers=headers,
-                timeout=timeout,
-                preload_content=False,
-                redirect=False,
-                retries=False,
-            ),
-        )
+        try:
+            raw = cast(
+                StreamingResponse,
+                pool.request(
+                    "GET",
+                    target.path_and_query,
+                    headers=headers,
+                    timeout=timeout,
+                    preload_content=False,
+                    redirect=False,
+                    retries=False,
+                ),
+            )
+        except Exception:
+            _close_pool(pool)
+            raise
+        with contextlib.suppress(TypeError):
+            _OWNED_POOLS[raw] = pool
+        return raw
 
     @staticmethod
     def _proxy_manager(proxy: ProxySettings, target: ResolvedTarget) -> Any:
@@ -510,7 +548,7 @@ class SafeRemoteFetcher:
                     chunks.append(bytes(chunk))
                 return b"".join(chunks), str(response.headers.get("Content-Type") or "")
             finally:
-                response.release_conn()
+                _release_response_and_pool(response)
 
         raise RemoteFetchError(f"远程下载重定向次数超过上限 {_MAX_REDIRECTS}")
 
