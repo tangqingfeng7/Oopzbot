@@ -138,9 +138,17 @@ export function playerStreamUrl(): string {
   return apiUrl("/api/stream");
 }
 
+export class PlayerHttpError extends Error {
+  status: number;
+  constructor(status: number, message?: string) {
+    super(message || `HTTP ${status}`);
+    this.status = status;
+  }
+}
+
 export async function fetchPlayerStatus(signal?: AbortSignal): Promise<PlayerStatus> {
   const r = await fetch(apiUrl("/api/status"), { signal, cache: "no-store" });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) throw new PlayerHttpError(r.status);
   const d = await r.json();
   if (d && typeof d.error === "string" && d.error) {
     throw new Error(d.error);
@@ -150,7 +158,7 @@ export async function fetchPlayerStatus(signal?: AbortSignal): Promise<PlayerSta
 
 export async function fetchPlayerQueue(signal?: AbortSignal): Promise<QueueSong[]> {
   const r = await fetch(apiUrl("/api/queue"), { signal, cache: "no-store" });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) throw new PlayerHttpError(r.status);
   const d = await r.json();
   if (d && typeof d.error === "string" && d.error) {
     throw new Error(d.error);

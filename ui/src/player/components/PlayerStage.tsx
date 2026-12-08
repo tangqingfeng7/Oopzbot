@@ -203,7 +203,7 @@ export function PlayerStage({
             if (!draggingSeek) return;
             setDraggingSeek(false);
             const sec = duration ? calcRatio(seekTrackRef.current, e.clientX) * duration : 0;
-            onSeekPreview(null);
+            onSeekPreview(sec);
             onSeekCommit(sec);
           }}
           onPointerCancel={() => {

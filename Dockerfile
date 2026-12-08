@@ -66,7 +66,7 @@ RUN test -s /app/ui/public/admin/bundle/admin-app.js \
 
 RUN mkdir -p /app/data/plugins /app/logs
 COPY data/game_icons.json /app/data/game_icons.json
-RUN chown -R bot:bot /app/data /app/logs
+RUN chown -R bot:bot /app/config /app/data /app/logs
 
 USER bot
 

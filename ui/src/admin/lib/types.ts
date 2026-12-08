@@ -132,6 +132,7 @@ export interface AdminConfigResponse {
   ok?: boolean;
   config?: ConfigSectionPayload;
   schema?: ConfigSchemaMap;
+  env_locked?: Record<string, string>;
   restart_required?: boolean;
   restart_fields?: string[];
   runtime?: {
@@ -143,6 +144,10 @@ export interface AdminConfigResponse {
 }
 
 export interface ConfigSaveResponse extends ApiMessageResponse {
+  applied?: Record<string, unknown>;
+  persisted?: boolean;
+  errors?: string[];
+  env_locked?: Record<string, string>;
   sync_warning?: string;
   restart_required?: boolean;
   restart_fields?: string[];

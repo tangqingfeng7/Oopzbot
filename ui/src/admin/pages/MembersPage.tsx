@@ -510,13 +510,17 @@ export function MembersPage() {
                           onClick={async () => {
                             const area = b.areaId || (currentArea !== "__all__" ? currentArea : "");
                             if (!area) return;
-                            await apiReq(`/admin/api/members/${encodeURIComponent(b.uid)}/unblock`, {
-                              method: "POST",
-                              body: JSON.stringify({ area }),
-                            });
-                            toast("已解封", "success");
-                            _cachedBlocks.clear();
-                            refreshBlocksIfViewing(area);
+                            try {
+                              await apiReq(`/admin/api/members/${encodeURIComponent(b.uid)}/unblock`, {
+                                method: "POST",
+                                body: JSON.stringify({ area }),
+                              });
+                              toast("已解封", "success");
+                              _cachedBlocks.clear();
+                              refreshBlocksIfViewing(area);
+                            } catch (e: unknown) {
+                              toast(errorMessage(e, "解封失败"), "error");
+                            }
                           }}
                         >
                           解封

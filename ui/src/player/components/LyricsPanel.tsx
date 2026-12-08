@@ -25,6 +25,7 @@ export function LyricsPanel({
   onSeekLine: (timeSec: number) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const syncBoxRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const userScrollUntilRef = useRef(0);
   const [syncOpen, setSyncOpen] = useState(false);
@@ -42,7 +43,12 @@ export function LyricsPanel({
 
   useEffect(() => {
     if (!syncOpen) return;
-    const close = () => setSyncOpen(false);
+    const close = (e: MouseEvent) => {
+      if (syncBoxRef.current && e.target instanceof Node && syncBoxRef.current.contains(e.target)) {
+        return;
+      }
+      setSyncOpen(false);
+    };
     document.addEventListener("click", close);
     return () => document.removeEventListener("click", close);
   }, [syncOpen]);
@@ -63,7 +69,7 @@ export function LyricsPanel({
     <section className="pl-lyrics-stage">
       {playing && (
         <div className={`pl-lyrics__tools${syncOpen ? " is-open" : ""}`}>
-          <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
+          <div ref={syncBoxRef} style={{ position: "relative" }}>
             <button
               type="button"
               className={`pl-pill-btn${offsetSec !== 0 ? " is-active" : ""}`}

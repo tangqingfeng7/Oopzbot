@@ -77,7 +77,8 @@ services:
       TZ: "${TZ:-Asia/Shanghai}"
       BOT_REDIS_HOST: "${BOT_REDIS_HOST:-redis}"
       BOT_REDIS_PORT: "${BOT_REDIS_PORT:-6379}"
-      BOT_REDIS_PASSWORD: "${BOT_REDIS_PASSWORD:-}"
+      # 不设默认值：未配置时保留 config/settings.yaml 中的密码与代理设置。
+      BOT_REDIS_PASSWORD:
       BOT_REDIS_DB: "${BOT_REDIS_DB:-0}"
       BOT_NETEASE_BASE_URL: "${BOT_NETEASE_BASE_URL:-http://netease-api:3000}"
       # Compose 的 Nginx 与健康检查固定连接容器内 8080 端口。

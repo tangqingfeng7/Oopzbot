@@ -4,6 +4,7 @@ import { Heart, ListMusic, Radio, RefreshCw, Search } from "lucide-react";
 import {
   addTrackToQueue,
   clampVolume,
+  PlayerHttpError,
   fetchPlayerLyric,
   fetchPlayerQueue,
   fetchPlayerStatus,
@@ -53,6 +54,10 @@ export function PlayerApp() {
   const confirmedVolumeRef = useRef<number>(clampVolume(localStorage.getItem("webVolume"), 50));
   const volumeTimerRef = useRef<number | null>(null);
   const volumeUnlockTimerRef = useRef<number | null>(null);
+  const volumeSeqRef = useRef(0);
+  const controlSyncTimerRef = useRef<number | null>(null);
+  const unauthorizedRef = useRef(false);
+  const stopLiveSyncRef = useRef<(() => void) | null>(null);
   const offsetSecRef = useRef(offsetSec);
   offsetSecRef.current = offsetSec;
   const lastTrackKeyRef = useRef("");
@@ -82,7 +87,12 @@ export function PlayerApp() {
       if (queueEpochRef.current !== epoch) return true;
       applyQueue(list);
       return true;
-    } catch {
+    } catch (err) {
+      if (err instanceof PlayerHttpError && err.status === 403) {
+        unauthorizedRef.current = true;
+        setConnected(false);
+        stopLiveSyncRef.current?.();
+      }
       return queueEpochRef.current !== epoch;
     }
   }, [applyQueue]);
@@ -163,7 +173,13 @@ export function PlayerApp() {
         if (statusEpochRef.current !== epoch) return true;
         applyStatus(d, { fetchQueueOnTrackChange: true, retryFailedLyric });
         return true;
-      } catch {
+      } catch (err) {
+        if (err instanceof PlayerHttpError && err.status === 403) {
+          unauthorizedRef.current = true;
+          setConnected(false);
+          stopLiveSyncRef.current?.();
+          return false;
+        }
         if (statusEpochRef.current !== epoch) return true;
         if (!sseOpenRef.current) {
           const now = Date.now();
@@ -210,8 +226,19 @@ export function PlayerApp() {
       }, 3000);
     };
 
+    const stopLiveSync = () => {
+      sseOpenRef.current = false;
+      clearReconnect();
+      stopFallbackPolling();
+      if (source) {
+        source.close();
+        source = null;
+      }
+    };
+    stopLiveSyncRef.current = stopLiveSync;
+
     const connectStream = () => {
-      if (closed) return;
+      if (closed || unauthorizedRef.current) return;
       clearReconnect();
       if (source) {
         source.close();
@@ -255,35 +282,36 @@ export function PlayerApp() {
       });
 
       es.addEventListener("unauthorized", () => {
-        sseOpenRef.current = false;
+        unauthorizedRef.current = true;
         setConnected(false);
-        es.close();
-        source = null;
-        stopFallbackPolling();
+        stopLiveSync();
       });
 
       es.onerror = () => {
         sseOpenRef.current = false;
         es.close();
         if (source === es) source = null;
-        if (closed) return;
+        if (closed || unauthorizedRef.current) return;
         const now = Date.now();
         if (now - lastErrTsRef.current > 4000) {
           lastErrTsRef.current = now;
           setConnected(false);
         }
-        startFallbackPolling();
-        clearReconnect();
-        const delay = backoffMs;
-        backoffMs = Math.min(15000, backoffMs * 2);
-        reconnectTimer = window.setTimeout(connectStream, delay);
+        void syncStatus().then(() => {
+          if (closed || unauthorizedRef.current || sseOpenRef.current) return;
+          startFallbackPolling();
+          clearReconnect();
+          const delay = backoffMs;
+          backoffMs = Math.min(15000, backoffMs * 2);
+          reconnectTimer = window.setTimeout(connectStream, delay);
+        });
       };
     };
 
     connectStream();
 
     const onVis = () => {
-      if (document.hidden) return;
+      if (document.hidden || unauthorizedRef.current) return;
       if (!sseOpenRef.current) {
         backoffMs = 1000;
         connectStream();
@@ -294,10 +322,8 @@ export function PlayerApp() {
     document.addEventListener("visibilitychange", onVis);
     return () => {
       closed = true;
-      sseOpenRef.current = false;
-      clearReconnect();
-      stopFallbackPolling();
-      if (source) source.close();
+      stopLiveSyncRef.current = null;
+      stopLiveSync();
       document.removeEventListener("visibilitychange", onVis);
       lyricAbortRef.current?.abort();
     };
@@ -343,7 +369,9 @@ export function PlayerApp() {
           } else {
             toast("队列已清空");
           }
-          window.setTimeout(() => {
+          if (controlSyncTimerRef.current) window.clearTimeout(controlSyncTimerRef.current);
+          controlSyncTimerRef.current = window.setTimeout(() => {
+            controlSyncTimerRef.current = null;
             syncStatus();
             syncQueue();
           }, 350);
@@ -376,8 +404,9 @@ export function PlayerApp() {
   }, [playMode, toast]);
 
   const handleSeek = useCallback(async (sec: number) => {
+    const time = Math.round(sec);
+    setSeekPreview(time);
     try {
-      const time = Math.round(sec);
       const res = await sendControl({ action: "seek", time });
       if (res.ok) {
         progressBaseRef.current = { sec: time, ts: Date.now() };
@@ -387,12 +416,15 @@ export function PlayerApp() {
       }
     } catch {
       toast("调整进度失败：网络错误");
+    } finally {
+      setSeekPreview(null);
     }
     await syncStatus();
   }, [syncStatus, toast]);
 
   const handleVolumeChange = useCallback((val: number) => {
     const clamped = clampVolume(val, 50);
+    volumeSeqRef.current += 1;
     if (volumeUnlockTimerRef.current) {
       window.clearTimeout(volumeUnlockTimerRef.current);
       volumeUnlockTimerRef.current = null;
@@ -402,6 +434,7 @@ export function PlayerApp() {
   }, []);
 
   const handleVolumeCancel = useCallback(() => {
+    volumeSeqRef.current += 1;
     if (volumeTimerRef.current) {
       window.clearTimeout(volumeTimerRef.current);
       volumeTimerRef.current = null;
@@ -416,6 +449,7 @@ export function PlayerApp() {
 
   const handleVolumeCommit = useCallback((val: number) => {
     const clamped = clampVolume(val, 50);
+    const seq = ++volumeSeqRef.current;
     if (volumeTimerRef.current) window.clearTimeout(volumeTimerRef.current);
     if (volumeUnlockTimerRef.current) {
       window.clearTimeout(volumeUnlockTimerRef.current);
@@ -423,8 +457,10 @@ export function PlayerApp() {
     }
     volumeTimerRef.current = window.setTimeout(async () => {
       volumeTimerRef.current = null;
+      if (volumeSeqRef.current !== seq) return;
       try {
         const res = await sendControl({ action: "volume", value: clamped });
+        if (volumeSeqRef.current !== seq) return;
         if (res.ok) {
           const confirmed = clampVolume(res.volume ?? clamped, clamped);
           confirmedVolumeRef.current = confirmed;
@@ -438,15 +474,20 @@ export function PlayerApp() {
           toast(res.error || "音量调节失败");
         }
       } catch {
+        if (volumeSeqRef.current !== seq) return;
         const fallback = confirmedVolumeRef.current;
         setVolume(fallback);
         localStorage.setItem("webVolume", String(fallback));
         toast("音量调节失败：网络错误");
       } finally {
-        volumeUnlockTimerRef.current = window.setTimeout(() => {
-          volumeUnlockTimerRef.current = null;
-          volumeLockRef.current = false;
-        }, 400);
+        if (volumeSeqRef.current === seq) {
+          volumeUnlockTimerRef.current = window.setTimeout(() => {
+            volumeUnlockTimerRef.current = null;
+            if (volumeSeqRef.current === seq) {
+              volumeLockRef.current = false;
+            }
+          }, 400);
+        }
       }
     }, 160);
   }, [toast]);
@@ -455,6 +496,7 @@ export function PlayerApp() {
     return () => {
       if (volumeTimerRef.current) window.clearTimeout(volumeTimerRef.current);
       if (volumeUnlockTimerRef.current) window.clearTimeout(volumeUnlockTimerRef.current);
+      if (controlSyncTimerRef.current) window.clearTimeout(controlSyncTimerRef.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);

@@ -83,7 +83,7 @@ export function SearchModal({
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<QueueSong[]>([]);
   const [error, setError] = useState("");
-  const [addingId, setAddingId] = useState<string | null>(null);
+  const [addingIds, setAddingIds] = useState<Set<string>>(() => new Set());
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -175,13 +175,17 @@ export function SearchModal({
                       key={sid}
                       song={song}
                       added={addedIds.has(sid)}
-                      adding={addingId === sid}
+                      adding={addingIds.has(sid)}
                       onAdd={async () => {
-                        setAddingId(sid);
+                        setAddingIds((prev) => new Set(prev).add(sid));
                         try {
                           await onAddSong(song);
                         } finally {
-                          setAddingId(null);
+                          setAddingIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(sid);
+                            return next;
+                          });
                         }
                       }}
                     />
@@ -216,8 +220,10 @@ export function LikedModal({
   const [songs, setSongs] = useState<QueueSong[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [addingId, setAddingId] = useState<string | null>(null);
+  const [addingIds, setAddingIds] = useState<Set<string>>(() => new Set());
   const ctrlRef = useRef<AbortController | null>(null);
+  const prevOpenRef = useRef(false);
+  const skipNextKwLoadRef = useRef(false);
 
   const loadPage = useCallback(async (targetPage: number, keyword: string) => {
     ctrlRef.current?.abort();
@@ -246,18 +252,27 @@ export function LikedModal({
 
   useEffect(() => {
     if (!open) {
+      prevOpenRef.current = false;
       ctrlRef.current?.abort();
       return;
     }
-    setKw("");
-    loadPage(1, "");
-  }, [open, loadPage]);
-
-  useEffect(() => {
-    if (!open) return;
+    const justOpened = !prevOpenRef.current;
+    prevOpenRef.current = true;
+    if (justOpened) {
+      if (kw !== "") {
+        skipNextKwLoadRef.current = true;
+        setKw("");
+      }
+      loadPage(1, "");
+      return;
+    }
+    if (skipNextKwLoadRef.current) {
+      skipNextKwLoadRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => loadPage(1, kw), 280);
     return () => window.clearTimeout(timer);
-  }, [kw, open, loadPage]);
+  }, [open, kw, loadPage]);
 
   const handleRefresh = async () => {
     setLoading(true);
@@ -266,7 +281,11 @@ export function LikedModal({
     } catch {
       // ignore
     }
-    setKw("");
+    if (!prevOpenRef.current) return;
+    if (kw !== "") {
+      skipNextKwLoadRef.current = true;
+      setKw("");
+    }
     await loadPage(1, "");
   };
 
@@ -329,13 +348,17 @@ export function LikedModal({
                       key={sid}
                       song={song}
                       added={addedIds.has(sid)}
-                      adding={addingId === sid}
+                      adding={addingIds.has(sid)}
                       onAdd={async () => {
-                        setAddingId(sid);
+                        setAddingIds((prev) => new Set(prev).add(sid));
                         try {
                           await onAddSong(song);
                         } finally {
-                          setAddingId(null);
+                          setAddingIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(sid);
+                            return next;
+                          });
                         }
                       }}
                     />

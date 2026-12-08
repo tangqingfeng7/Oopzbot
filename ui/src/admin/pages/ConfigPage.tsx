@@ -159,6 +159,7 @@ export function ConfigPage() {
 
   const [neteaseQr, setNeteaseQr] = useState<QrState>(INITIAL_QR);
   const [biliQr, setBiliQr] = useState<QrState>(INITIAL_QR);
+  const [envLocked, setEnvLocked] = useState<Record<string, string>>({});
 
   const neteaseTimer = useRef<number | null>(null);
   const biliTimer = useRef<number | null>(null);
@@ -216,6 +217,7 @@ export function ConfigPage() {
       const cfg = data.config || {};
       const sc = data.schema || {};
       setSchema(sc);
+      setEnvLocked(data.env_locked || {});
 
       const get = (path: string): string | number | boolean => {
         const [g, k] = path.split(".");
@@ -351,6 +353,9 @@ export function ConfigPage() {
     };
 
     for (const field of FORM_FIELDS) {
+      if (envLocked[field.path]) {
+        continue;
+      }
       const curRaw = vals[field.path];
       const baseRaw = base[field.path];
       if (field.writeOnlySecret) {
@@ -396,7 +401,7 @@ export function ConfigPage() {
     }
 
     const proxyValue = FORMAT_PROXY(proxy);
-    if (proxyValue !== baselineProxyRef.current) {
+    if (!envLocked["oopz.proxy"] && proxyValue !== baselineProxyRef.current) {
       put("oopz", "proxy", proxyValue);
     }
 
@@ -430,10 +435,21 @@ export function ConfigPage() {
       return;
     }
     try {
-      const data = await apiReq<ConfigSaveResponse>("/admin/api/config", {
-        method: "POST",
-        body: JSON.stringify({ updates, persist: true }),
-      });
+      const data = await apiReq<ConfigSaveResponse>(
+        "/admin/api/config",
+        {
+          method: "POST",
+          body: JSON.stringify({ updates, persist: true }),
+        },
+        (res) =>
+          Boolean(
+            res.persisted ||
+              (res.applied && Object.keys(res.applied).length > 0),
+          ),
+      );
+      if (data.env_locked) {
+        setEnvLocked(data.env_locked);
+      }
       if (Array.isArray(data.errors) && data.errors.length > 0) {
         toast(`部分失败：${data.errors.join(" | ")}`, "error");
       } else {
@@ -667,6 +683,27 @@ export function ConfigPage() {
               : `配置加载失败（${loadError}），为避免覆盖现有配置已禁用保存，请重新加载。`}
           </span>
           <EdButton size="sm" variant="ghost" onClick={loadConfig}>重新加载</EdButton>
+        </div>
+      )}
+
+      {Object.keys(envLocked).length > 0 && (
+        <div
+          className="ed-cell"
+          style={{
+            marginBottom: 16,
+            borderColor: "rgba(255, 214, 10, 0.35)",
+            background: "rgba(255, 214, 10, 0.06)",
+            color: "var(--ink)",
+            fontSize: 13,
+            lineHeight: 1.6,
+          }}
+        >
+          <strong>以下配置项当前由环境变量锁定，页面修改保存时会自动跳过：</strong>
+          <div style={{ marginTop: 4, fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--ink-soft)" }}>
+            {Object.entries(envLocked)
+              .map(([fieldPath, envName]) => `${fieldPath} (${envName})`)
+              .join(" · ")}
+          </div>
         </div>
       )}
 
