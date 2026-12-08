@@ -445,91 +445,7 @@ async def _run_join_poll_loop(
     stop_event = stop_event or asyncio.Event()
     base_interval = max(5 if source == EVENT_SOURCE_MEMBER_SNAPSHOT else 2, int(interval_seconds))
     current_interval = base_interval
-
-    accepts_channel_arg = False
-    if on_member_change is not None:
-        try:
-            params = list(inspect.signature(on_member_change).parameters.values())
-            positional_count = sum(
-                1
-                for p in params
-                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            )
-            accepts_channel_arg = positional_count >= 4 or any(p.name == "channel" for p in params)
-        except (TypeError, ValueError):
-            accepts_channel_arg = False
-
-    async def notify(action: str, area_id: str, uid: str, channel: str = "") -> None:
-        if on_member_change is None:
-            return
-        try:
-            result = (
-                on_member_change(action, area_id, uid, channel)
-                if accepts_channel_arg
-                else on_member_change(action, area_id, uid)
-            )
-            if inspect.isawaitable(result):
-                await result
-        except Exception as exc:
-            logger.warning(
-                "成员变更回调失败 action=%s area=%s uid=%s: %s",
-                action,
-                area_id[:8],
-                uid[:8],
-                exc,
-            )
-
-    async def handle_join(area_id: str, channel: str, uid: str, area_cfg) -> None:
-        if deduper is not None and not deduper.claim("join", area_id, uid):
-            return
-        area_role_id = (area_cfg.auto_assign_role_id or "").strip()
-        area_role_name = (area_cfg.auto_assign_role_name or "").strip()
-        if area_role_id or area_role_name:
-            effective_role_id, effective_role_name = area_role_id, area_role_name
-        else:
-            effective_role_id, effective_role_name = auto_role_id, auto_role_name
-        await _try_assign_role(
-            sender,
-            uid,
-            area_id,
-            effective_role_id,
-            effective_role_name,
-        )
-        await notify("join", area_id, uid, channel)
-        if not channel:
-            logger.warning("域成员欢迎跳过: 域 %s 未获取到文字频道 uid=%s", area_id[:8], uid[:8])
-            return
-        try:
-            name = await _resolve_display_name(sender, uid)
-            join_msg = area_cfg.welcome_message or message_template_join
-            mention_text, mention_list = _build_member_mention(uid)
-            await sender.send_message(
-                f"{mention_text}\n{join_msg.format(name=name, uid=uid)}",
-                area=area_id,
-                channel=channel,
-                auto_recall=False,
-                mentionList=mention_list,
-            )
-        except Exception as exc:
-            logger.warning("域成员欢迎发送失败 area=%s uid=%s: %s", area_id[:8], uid[:8], exc)
-
-    async def handle_leave(area_id: str, channel: str, uid: str, area_cfg) -> None:
-        if deduper is not None and not deduper.claim("leave", area_id, uid):
-            return
-        try:
-            leave_msg = area_cfg.leave_message or message_template_leave
-            if leave_msg and channel:
-                name = await _resolve_display_name(sender, uid)
-                await sender.send_message(
-                    leave_msg.format(name=name, uid=uid),
-                    area=area_id,
-                    channel=channel,
-                    auto_recall=False,
-                )
-                logger.info("域成员退出通知已发送 area=%s channel=%s uid=%s", area_id, channel, uid)
-        except Exception as exc:
-            logger.warning("域成员退出通知发送失败 area=%s uid=%s: %s", area_id[:8], uid[:8], exc)
-        await notify("leave", area_id, uid, channel)
+    accepts_channel_arg = _callback_accepts_channel(on_member_change)
 
     async def handle_operate_log(area_id: str, channel: str, area_cfg, *, reprobe: bool = False) -> int:
         changes, rate_limited, error = await fetch_operate_log_changes(sender, area_id)
@@ -581,10 +497,22 @@ async def _run_join_poll_loop(
         for change in operate_log_cursor.consume(area_id, changes):
             if not change.uid or change.uid == current_bot_uid:
                 continue
-            if change.action == "join":
-                await handle_join(area_id, channel, change.uid, area_cfg)
-            elif change.action == "leave":
-                await handle_leave(area_id, channel, change.uid, area_cfg)
+            if change.action in {"join", "leave"}:
+                await _handle_member_event(
+                    sender,
+                    change.action,
+                    area_id,
+                    channel,
+                    change.uid,
+                    area_cfg,
+                    message_template_join=message_template_join,
+                    message_template_leave=message_template_leave,
+                    auto_role_id=auto_role_id,
+                    auto_role_name=auto_role_name,
+                    on_member_change=on_member_change,
+                    accepts_channel_arg=accepts_channel_arg,
+                    deduper=deduper,
+                )
         return False
 
     async def handle_snapshot(area_id: str, channel: str, area_cfg) -> int:
@@ -614,10 +542,36 @@ async def _run_join_poll_loop(
         current_bot_uid = _resolve_live_bot_uid(sender, bot_uid)
         for uid in current_uids - previous:
             if uid and uid != current_bot_uid:
-                await handle_join(area_id, channel, uid, area_cfg)
+                await _handle_member_event(
+                    sender,
+                    "join",
+                    area_id,
+                    channel,
+                    uid,
+                    area_cfg,
+                    message_template_join=message_template_join,
+                    message_template_leave=message_template_leave,
+                    auto_role_id=auto_role_id,
+                    auto_role_name=auto_role_name,
+                    on_member_change=on_member_change,
+                    accepts_channel_arg=accepts_channel_arg,
+                    deduper=deduper,
+                )
         for uid in previous - current_uids:
             if uid and uid != current_bot_uid:
-                await handle_leave(area_id, channel, uid, area_cfg)
+                await _handle_member_event(
+                    sender,
+                    "leave",
+                    area_id,
+                    channel,
+                    uid,
+                    area_cfg,
+                    message_template_join=message_template_join,
+                    message_template_leave=message_template_leave,
+                    on_member_change=on_member_change,
+                    accepts_channel_arg=accepts_channel_arg,
+                    deduper=deduper,
+                )
         return False
 
     async def poll_areas() -> list[str]:
@@ -915,14 +869,130 @@ class AreaJoinNotifier:
             logger.debug("AreaJoinPoll 停止时回收后台异常: %s", exc)
 
 
+def _render_member_template(template: str, *, name: str, uid: str) -> str:
+    """安全替换成员模板中的 ``{name}`` / ``{uid}`` 占位符，不因其余花括号抛错。"""
+    return str(template).replace("{name}", str(name)).replace("{uid}", str(uid))
+
+
+def _callback_accepts_channel(
+    on_member_change: Callable[..., Awaitable[None] | None] | None,
+) -> bool:
+    if on_member_change is None:
+        return False
+    try:
+        params = list(inspect.signature(on_member_change).parameters.values())
+        positional_count = sum(
+            1
+            for p in params
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        )
+        return positional_count >= 4 or any(p.name == "channel" for p in params)
+    except (TypeError, ValueError):
+        return False
+
+
+async def _handle_member_event(
+    sender: SenderGateway,
+    action: str,
+    area_id: str,
+    channel: str,
+    uid: str,
+    area_cfg,
+    *,
+    message_template_join: str = "",
+    message_template_leave: str = "",
+    auto_role_id: str = "",
+    auto_role_name: str = "",
+    on_member_change: Callable[..., Awaitable[None] | None] | None = None,
+    accepts_channel_arg: bool = False,
+    deduper: _RecentMemberEventDeduper | None = None,
+) -> None:
+    if deduper is not None and not deduper.claim(action, area_id, uid):
+        return
+
+    async def notify() -> None:
+        if on_member_change is None:
+            return
+        try:
+            result = (
+                on_member_change(action, area_id, uid, channel)
+                if accepts_channel_arg
+                else on_member_change(action, area_id, uid)
+            )
+            if inspect.isawaitable(result):
+                await result
+        except Exception as exc:
+            logger.warning(
+                "成员变更回调失败 action=%s area=%s uid=%s: %s",
+                action,
+                area_id[:8],
+                uid[:8],
+                exc,
+            )
+
+    if action == "join":
+        area_role_id = (area_cfg.auto_assign_role_id or "").strip()
+        area_role_name = (area_cfg.auto_assign_role_name or "").strip()
+        effective_role_id, effective_role_name = (
+            (area_role_id, area_role_name)
+            if (area_role_id or area_role_name)
+            else (auto_role_id, auto_role_name)
+        )
+        await _try_assign_role(
+            sender,
+            uid,
+            area_id,
+            effective_role_id,
+            effective_role_name,
+        )
+        await notify()
+        if not channel:
+            logger.warning("域成员欢迎跳过: 域 %s 未获取到文字频道 uid=%s", area_id[:8], uid[:8])
+            return
+        try:
+            name = await _resolve_display_name(sender, uid)
+            join_msg = area_cfg.welcome_message or message_template_join
+            mention_text, mention_list = _build_member_mention(uid)
+            await sender.send_message(
+                f"{mention_text}\n{_render_member_template(join_msg, name=name, uid=uid)}",
+                area=area_id,
+                channel=channel,
+                auto_recall=False,
+                mentionList=mention_list,
+            )
+        except Exception as exc:
+            logger.warning("域成员欢迎发送失败 area=%s uid=%s: %s", area_id[:8], uid[:8], exc)
+        return
+
+    try:
+        leave_msg = area_cfg.leave_message or message_template_leave
+        if leave_msg and channel:
+            name = await _resolve_display_name(sender, uid)
+            await sender.send_message(
+                _render_member_template(leave_msg, name=name, uid=uid),
+                area=area_id,
+                channel=channel,
+                auto_recall=False,
+            )
+            logger.info("域成员退出通知已发送 area=%s channel=%s uid=%s", area_id, channel, uid)
+    except Exception as exc:
+        logger.warning("域成员退出通知发送失败 area=%s uid=%s: %s", area_id[:8], uid[:8], exc)
+    await notify()
+
+
 def make_ws_handler(
     sender: SenderGateway,
     message_template_join: str,
     message_template_leave: str,
     *,
+    auto_role_id: str = "",
+    auto_role_name: str = "",
+    on_member_change: Callable[..., Awaitable[None] | None] | None = None,
     deduper: _RecentMemberEventDeduper | None = None,
 ):
     from core.area_config import get_area_registry
+
+    accepts_channel_arg = _callback_accepts_channel(on_member_change)
 
     async def on_other_event(event: int, data: dict) -> None:
         parsed = _parse_member_event(event, data)
@@ -935,36 +1005,23 @@ def make_ws_handler(
         configured = registry.get_all_area_ids()
         if configured and area not in configured:
             return
-        if deduper is not None and not deduper.claim(action, area, uid):
-            return
         channel = await _resolve_area_channel(sender, area)
-        if not channel:
-            logger.warning("域成员通知跳过: 域 %s 未获取到默认频道", area[:8])
-            return
         area_cfg = registry.get(area)
-        try:
-            name = await _resolve_display_name(sender, uid)
-            if action == "join":
-                text = (area_cfg.welcome_message or message_template_join).format(name=name, uid=uid)
-                mention_text, mention_list = _build_member_mention(uid)
-                await sender.send_message(
-                    f"{mention_text}\n{text}",
-                    area=area,
-                    channel=channel,
-                    auto_recall=False,
-                    mentionList=mention_list,
-                )
-            else:
-                template = area_cfg.leave_message or message_template_leave
-                if template:
-                    await sender.send_message(
-                        template.format(name=name, uid=uid),
-                        area=area,
-                        channel=channel,
-                        auto_recall=False,
-                    )
-        except Exception as exc:
-            logger.warning("域成员通知发送失败: %s", exc)
+        await _handle_member_event(
+            sender,
+            action,
+            area,
+            channel,
+            uid,
+            area_cfg,
+            message_template_join=message_template_join,
+            message_template_leave=message_template_leave,
+            auto_role_id=auto_role_id,
+            auto_role_name=auto_role_name,
+            on_member_change=on_member_change,
+            accepts_channel_arg=accepts_channel_arg,
+            deduper=deduper,
+        )
 
     return on_other_event
 
@@ -1004,6 +1061,9 @@ def start_area_join_notifier(
             s,
             spec.message_template_join,
             spec.message_template_leave,
+            auto_role_id=spec.auto_assign_role_id,
+            auto_role_name=spec.auto_assign_role_name,
+            on_member_change=member_change_cb,
             deduper=deduper,
         ),
         (

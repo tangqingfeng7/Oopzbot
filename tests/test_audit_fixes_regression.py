@@ -2460,6 +2460,97 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
                 if saved_b is not None:
                     os.environ["TEST_DEPLOY_B"] = saved_b
 
+    async def test_admin_plugin_config_save_does_not_deadlock_on_plugin_lock(self) -> None:
+        import json
+        import tempfile
+
+        from plugin_host import loader as plugin_loader
+        from plugin_host.base import BotModule, PluginMetadata
+        from plugin_host.runtime import PluginRuntime
+        from web.admin import plugins as admin_plugins
+
+        class _DemoPlugin(BotModule):
+            def __init__(self) -> None:
+                self.reloaded_values: list[object] = []
+
+            @property
+            def metadata(self) -> PluginMetadata:
+                return PluginMetadata(name="demo_lock_plugin", description="demo")
+
+            async def on_config_reload(self, handler: Any, config: Any) -> None:
+                self.reloaded_values.append(config.get("flag"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plugins_dir = Path(tmp) / "plugins"
+            config_dir = Path(tmp) / "config_plugins"
+            state_path = Path(tmp) / "state.json"
+            plugins_dir.mkdir()
+            config_dir.mkdir()
+
+            plugin = _DemoPlugin()
+            runtime = PluginRuntime(
+                plugins_dir=str(plugins_dir),
+                state_path=str(state_path),
+            )
+            await runtime.registry.register(plugin)
+            fake_req = SimpleNamespace(json=AsyncMock(return_value={"config": {"flag": "ok"}}))
+            real_load = plugin_loader.load_plugin_config
+            with (
+                patch.object(admin_plugins, "DEFAULT_PLUGIN_CONFIG_DIR", str(config_dir)),
+                patch.object(
+                    plugin_loader,
+                    "load_plugin_config",
+                    side_effect=lambda name: real_load(name, config_dir=str(config_dir)),
+                ),
+                patch.object(admin_plugins, "_get_plugin_runtime", return_value=runtime),
+                patch.object(admin_plugins, "_get_plugin_host", return_value=None),
+            ):
+                response = await asyncio.wait_for(
+                    admin_plugins.admin_plugin_config_save("demo_lock_plugin", cast(Any, fake_req)),
+                    timeout=2.0,
+                )
+
+            payload = json.loads(bytes(response.body))
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["reloaded"])
+            self.assertEqual(plugin.reloaded_values, ["ok"])
+            self.assertFalse(runtime.plugin_lock("demo_lock_plugin").locked())
+
+    def test_web_app_disables_public_openapi_schema(self) -> None:
+        from web.player import create_web_app
+
+        app = create_web_app()
+        self.assertIsNone(app.openapi_url)
+        paths = {getattr(route, "path", "") for route in app.routes}
+        self.assertNotIn("/openapi.json", paths)
+        self.assertNotIn("/docs", paths)
+        self.assertNotIn("/redoc", paths)
+
+    async def test_build_now_playing_text_respects_send_link_enabled(self) -> None:
+        from music.playback_engine import PlaybackEngine
+
+        host = SimpleNamespace(
+            _get_web_link=AsyncMock(return_value="http://player.test/w/abc"),
+        )
+        engine = PlaybackEngine(cast(Any, host))
+        self.addCleanup(engine.close_sync_hook)
+        song = {
+            "name": "晴天",
+            "artists": "周杰伦",
+            "platform": "netease",
+            "area": "AREA1",
+        }
+        with patch.dict("music.playback_engine.WEB_PLAYER_CONFIG", {"send_link_enabled": False}):
+            text_off = await engine.build_now_playing_text("自动播放", song)
+        host._get_web_link.assert_not_awaited()
+        self.assertNotIn("http://player.test", text_off)
+
+        with patch.dict("music.playback_engine.WEB_PLAYER_CONFIG", {"send_link_enabled": True}):
+            text_on = await engine.build_now_playing_text("自动播放", song)
+        host._get_web_link.assert_awaited_once()
+        self.assertIn("http://player.test/w/abc", text_on)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,7 @@ from oopz_sdk.models import ImageAttachment
 from oopz_sdk.models.segment import Image as ImageSegment
 
 from core.logger import get_logger
+from core.settings import WEB_PLAYER_CONFIG
 from music.audio_playback import PlaybackAbortedError
 from music.web_command import PlaybackSessionSnapshot
 from storage.database import SongCache
@@ -979,12 +980,13 @@ class PlaybackEngine:
         if song_data.get("duration"):
             text += f"时长: {song_data['duration']}\n"
 
-        link = await self._host._get_web_link(
-            area=str(song_data.get("area") or ""),
-            mark_active=False,
-        )
-        if link:
-            text += link
+        if bool(WEB_PLAYER_CONFIG.get("send_link_enabled", True)):
+            link = await self._host._get_web_link(
+                area=str(song_data.get("area") or ""),
+                mark_active=False,
+            )
+            if link:
+                text += link
 
         attachments = song_data.get("attachments", [])
         if attachments:

@@ -5,6 +5,7 @@ import sys
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
@@ -163,6 +164,28 @@ class LeaveNotificationTest(unittest.IsolatedAsyncioTestCase):
         handler = make_ws_handler(self.sender, "欢迎 {name}", "")
         await handler(99, {"body": {"area": "area-1", "person": "u1", "action": "leave"}})
         self.sender.send_message.assert_not_awaited()
+
+    async def test_ws_join_and_leave_assign_role_forward_callback_and_tolerate_braces(self):
+        self.sender.edit_user_role = AsyncMock(return_value=SimpleNamespace(ok=True, message=""))
+        handler = make_ws_handler(
+            self.sender,
+            "欢迎 {name} 加入 {公会}!",
+            "{name} 离开了 {公会}",
+            auto_role_id="9",
+            on_member_change=self.changed,
+        )
+        await handler(99, {"body": {"area": "area-1", "person": "u1", "action": "join"}})
+        self.sender.edit_user_role.assert_awaited_once_with("u1", 9, add=True, area="area-1")
+        self.changed.assert_awaited_once_with("join", "area-1", "u1")
+        self.assertIn("欢迎 小明 加入 {公会}!", self.sender.send_message.await_args.args[0])
+
+        self.changed.reset_mock()
+        self.sender.send_message.reset_mock()
+        await handler(99, {"body": {"area": "area-1", "person": "u1", "action": "leave"}})
+        self.changed.assert_awaited_once_with("leave", "area-1", "u1")
+        self.sender.send_message.assert_awaited_once_with(
+            "小明 离开了 {公会}", area="area-1", channel="text-1", auto_recall=False,
+        )
 
     async def test_name_lookup_uses_sdk_backed_resolver(self):
         self.resolver.ensure_users.return_value = {"u1": "查询到的昵称"}

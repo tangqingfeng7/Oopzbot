@@ -971,7 +971,12 @@ class _AuthAndRuntimeMiddleware:
 def create_web_app(runtime: WebRuntimeState | None = None) -> FastAPI:
     """构建完整装配好的 Web 播放器 + 管理后台 FastAPI 应用实例。"""
     app_runtime = runtime if runtime is not None else WebRuntimeState()
-    application = FastAPI(title="Oopz Music Player", docs_url=None, redoc_url=None)
+    application = FastAPI(
+        title="Oopz Music Player",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     application.state.runtime = app_runtime
     app_runtime.bind_app(application)
 

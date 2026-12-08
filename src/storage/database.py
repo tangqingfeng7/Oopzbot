@@ -21,7 +21,7 @@ logger = get_logger("Database")
 
 DB_PATH = os.path.join(DATA_DIR, "oopz_cache.db")
 CN_TZ = timezone(timedelta(hours=8))
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def safe_json_loads(raw: str | None, fallback: Any = None) -> Any:
@@ -300,6 +300,15 @@ _CORE_MIGRATIONS: tuple[tuple[int, str], ...] = (
         DROP INDEX IF EXISTS idx_play_history_user;
         CREATE INDEX IF NOT EXISTS idx_area_invite_requests_state_received
             ON area_invite_requests (state, received_at DESC);
+        """,
+    ),
+    (
+        2,
+        """
+        CREATE INDEX IF NOT EXISTS idx_play_history_song_played
+            ON play_history (song_cache_id, played_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_play_history_played_desc
+            ON play_history (played_at DESC);
         """,
     ),
 )

@@ -101,6 +101,25 @@ class DatabaseSchemaTest(AsyncDatabaseTestCase):
         ):
             indexes = {row["name"] for row in await cursor.fetchall()}
         self.assertFalse(indexes & legacy.keys())
+        self.assertIn("idx_play_history_song_played", indexes)
+        self.assertIn("idx_play_history_played_desc", indexes)
+
+    async def test_init_database_upgrades_v1_to_v2_play_history_indexes(self) -> None:
+        async with db_connection() as conn:
+            await conn.execute("DROP INDEX IF EXISTS idx_play_history_song_played")
+            await conn.execute("DROP INDEX IF EXISTS idx_play_history_played_desc")
+            await conn.execute("PRAGMA user_version = 1")
+
+        await init_database()
+
+        self.assertEqual(await get_schema_version(), SCHEMA_VERSION)
+        async with (
+            db_connection() as conn,
+            conn.execute("SELECT name FROM sqlite_master WHERE type='index'") as cursor,
+        ):
+            indexes = {row["name"] for row in await cursor.fetchall()}
+        self.assertIn("idx_play_history_song_played", indexes)
+        self.assertIn("idx_play_history_played_desc", indexes)
 
 
 class TransactionBoundaryTest(AsyncDatabaseTestCase):

@@ -307,9 +307,13 @@ class PluginRuntime:
                 )
             return result
 
+    async def reload_config_unlocked(self, plugin_name: str, handler=None) -> PluginOperationResult:
+        """在调用方已持有 ``plugin_lock(plugin_name)`` 时重载插件配置。"""
+        return await reload_plugin_config(self._registry, plugin_name, handler=handler)
+
     async def reload_config(self, plugin_name: str, handler=None) -> PluginOperationResult:
         async with self.plugin_lock(plugin_name):
-            return await reload_plugin_config(self._registry, plugin_name, handler=handler)
+            return await self.reload_config_unlocked(plugin_name, handler=handler)
 
     async def stop(self, timeout: float = 5.0) -> None:
         """在调用方预算内停止全部插件，不改写下次启用状态。"""

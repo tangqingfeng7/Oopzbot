@@ -143,6 +143,7 @@ class NginxCompatibilityConfigTest(unittest.TestCase):
                 self.assertIn("location ~ ^/admin(/|$) {", content)
                 self.assertIn("location ^~ /admin-assets/bundle/ {", content)
                 self.assertIn("location = /admin-assets/admin-shell-template.html {", content)
+                self.assertIn("location = /openapi.json {", content)
                 self.assertIn("return 404;", content)
 
 

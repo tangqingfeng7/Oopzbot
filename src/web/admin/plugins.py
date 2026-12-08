@@ -456,7 +456,7 @@ async def admin_plugin_config_save(name: str, request: Request):
         reload_msg = ""
         reloaded = False
         if runtime and loaded_module is not None:
-            result = await runtime.reload_config(plugin_name, handler=host)
+            result = await runtime.reload_config_unlocked(plugin_name, handler=host)
             reload_msg = result.message
             reloaded = bool(result.ok)
             if not result.ok:
