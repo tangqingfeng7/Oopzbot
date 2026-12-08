@@ -444,7 +444,41 @@ class WebRuntimeState:
                 self._snapshot_cache.pop(area_key, None)
             else:
                 self._snapshot_cache[area_key] = snapshot
+                self._trim_area_caches_locked()
             return snapshot
+
+    def _trim_area_caches_locked(self, max_entries: int = 128) -> None:
+        """限制按域缓存规模，防止随机伪造 area 参数导致内存无限增长。"""
+        with self._waiters_lock:
+            active_areas = set(self._playback_waiters.keys())
+            while len(self._snapshot_cache) > max_entries:
+                evict = next(
+                    (k for k in self._snapshot_cache if k not in active_areas),
+                    None,
+                )
+                if evict is None:
+                    break
+                self._snapshot_cache.pop(evict, None)
+            while len(self._area_playback_versions) > max_entries:
+                evict = next(
+                    (k for k in self._area_playback_versions if k not in active_areas),
+                    None,
+                )
+                if evict is None:
+                    break
+                self._area_playback_versions.pop(evict, None)
+        while len(self._snapshot_locks) > max_entries:
+            evict = next(
+                (
+                    k
+                    for k, (_loop, lock) in self._snapshot_locks.items()
+                    if k not in active_areas and not lock.locked()
+                ),
+                None,
+            )
+            if evict is None:
+                break
+            self._snapshot_locks.pop(evict, None)
 
     @contextmanager
     def subscribe_playback(self, area: str = "") -> Iterator[asyncio.Event]:

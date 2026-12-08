@@ -412,63 +412,92 @@ async def admin_plugin_config_save(name: str, request: Request):
 
     runtime = _get_plugin_runtime()
     host = _get_plugin_host()
-    loaded_module = runtime.registry.get(plugin_name) if runtime else None
-    if loaded_module is not None:
-        candidate = PluginConfig.from_mapping(
-            plugin_name,
-            config_data,
-            config_path,
-            exists=True,
-        )
+
+    async def _save_and_reload() -> JSONResponse:
+        loaded_module = runtime.registry.get(plugin_name) if runtime else None
+        if loaded_module is not None:
+            candidate = PluginConfig.from_mapping(
+                plugin_name,
+                config_data,
+                config_path,
+                exists=True,
+            )
+            try:
+                validate_update = getattr(loaded_module, "validate_config_update", None)
+                if callable(validate_update):
+                    validate_update(candidate)
+                else:
+                    loaded_module.config_spec.apply(candidate)
+            except PluginConfigValidationError as exc:
+                return JSONResponse(
+                    {"ok": False, "saved": False, "reloaded": False, "error": f"配置校验失败: {exc}"},
+                    status_code=400,
+                )
+
+        previous_existed = os.path.isfile(config_path)
+        previous_text: str | None = None
+        if previous_existed:
+            try:
+                with open(config_path, encoding="utf-8") as old_file:
+                    previous_text = old_file.read()
+            except OSError:
+                previous_text = None
+
         try:
-            validate_update = getattr(loaded_module, "validate_config_update", None)
-            if callable(validate_update):
-                validate_update(candidate)
-            else:
-                loaded_module.config_spec.apply(candidate)
-        except PluginConfigValidationError as exc:
+            serialized = json.dumps(config_data, ensure_ascii=False, indent=2) + "\n"
+            await asyncio.to_thread(os.makedirs, os.path.dirname(config_path), exist_ok=True)
+            await asyncio.to_thread(replace_text_files_atomically, [(config_path, serialized)])
+        except Exception as exc:
             return JSONResponse(
-                {"ok": False, "saved": False, "reloaded": False, "error": f"配置校验失败: {exc}"},
-                status_code=400,
+                {"ok": False, "saved": False, "reloaded": False, "error": f"写入配置失败: {exc}"},
+                status_code=500,
             )
 
-    try:
-        serialized = json.dumps(config_data, ensure_ascii=False, indent=2) + "\n"
-        await asyncio.to_thread(os.makedirs, os.path.dirname(config_path), exist_ok=True)
-        await asyncio.to_thread(replace_text_files_atomically, [(config_path, serialized)])
-    except Exception as exc:
+        reload_msg = ""
+        reloaded = False
+        if runtime and loaded_module is not None:
+            result = await runtime.reload_config(plugin_name, handler=host)
+            reload_msg = result.message
+            reloaded = bool(result.ok)
+            if not result.ok:
+                rolled_back = False
+                try:
+                    if previous_existed and previous_text is not None:
+                        await asyncio.to_thread(
+                            replace_text_files_atomically, [(config_path, previous_text)]
+                        )
+                        rolled_back = True
+                    elif not previous_existed and os.path.exists(config_path):
+                        await asyncio.to_thread(os.remove, config_path)
+                        rolled_back = True
+                except OSError:
+                    rolled_back = False
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "saved": not rolled_back,
+                        "reloaded": False,
+                        "rolled_back": rolled_back,
+                        "reload": reload_msg,
+                        "error": reload_msg or "配置热重载失败，已回滚原配置",
+                    },
+                    status_code=400,
+                )
+
         return JSONResponse(
-            {"ok": False, "saved": False, "reloaded": False, "error": f"写入配置失败: {exc}"},
-            status_code=500,
+            {
+                "ok": True,
+                "saved": True,
+                "reloaded": reloaded,
+                "message": "配置已保存",
+                "reload": reload_msg,
+            }
         )
 
-    reload_msg = ""
-    reloaded = False
-    if runtime and loaded_module is not None:
-        result = await runtime.reload_config(plugin_name, handler=host)
-        reload_msg = result.message
-        reloaded = bool(result.ok)
-        if not result.ok:
-            return JSONResponse(
-                {
-                    "ok": False,
-                    "saved": True,
-                    "reloaded": False,
-                    "reload": reload_msg,
-                    "error": reload_msg or "配置已保存，但热重载失败",
-                },
-                status_code=400,
-            )
-
-    return JSONResponse(
-        {
-            "ok": True,
-            "saved": True,
-            "reloaded": reloaded,
-            "message": "配置已保存",
-            "reload": reload_msg,
-        }
-    )
+    if runtime is not None:
+        async with runtime.plugin_lock(plugin_name):
+            return await _save_and_reload()
+    return await _save_and_reload()
 
 
 __all__ = ["router"]

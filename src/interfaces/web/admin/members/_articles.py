@@ -249,11 +249,19 @@ async def admin_article_upload_image(
     if not resolved_area or not channel_id:
         return JSONResponse({"ok": False, "error": "area 和 channel 不能为空"}, status_code=400)
 
-    payload = await file.read()
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > _MAX_ARTICLE_IMAGE_BYTES:
+            return JSONResponse({"ok": False, "error": "图片大小不能超过 15 MB"}, status_code=413)
+        chunks.append(chunk)
+    payload = b"".join(chunks)
     if not payload:
         return JSONResponse({"ok": False, "error": "上传文件为空"}, status_code=400)
-    if len(payload) > _MAX_ARTICLE_IMAGE_BYTES:
-        return JSONResponse({"ok": False, "error": "图片大小不能超过 15 MB"}, status_code=400)
 
     try:
         attachment = await sender.bot.articles.upload_image(resolved_area, channel_id, payload)

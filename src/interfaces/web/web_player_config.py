@@ -542,7 +542,11 @@ def _validate_config_patch(group_name: str, patch: object) -> tuple[dict, list[s
         if not meta:
             errors.append(f"配置项不允许修改: {group_name}.{field}")
             continue
-        if meta.get("sensitive") and (raw is None or str(raw).strip() == ""):
+        # 仅在后台隐藏展示的只写密码字段（expose_in_admin=False）留空表示不修改；
+        # 后台明文展示的可见敏感字段（如 Cookie、登录手机号）允许显式清空。
+        if meta.get("sensitive") and not meta.get("expose_in_admin") and (
+            raw is None or str(raw).strip() == ""
+        ):
             continue
         try:
             values[field] = coerce_config_value(meta, raw)

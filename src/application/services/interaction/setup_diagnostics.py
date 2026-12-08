@@ -34,7 +34,7 @@ class SetupDiagnostics:
 
     async def build_report(self) -> dict[str, Any]:
         timeout = aiohttp.ClientTimeout(total=HTTP_TIMEOUT_PROBE)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
             self._session = session
             checks = [
                 self._check_runtime_storage(),

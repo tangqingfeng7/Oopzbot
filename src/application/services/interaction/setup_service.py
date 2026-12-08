@@ -22,19 +22,37 @@ class SetupService:
         diagnostics = SetupDiagnostics(sender=self._sender, plugins=self._plugins)
         return await diagnostics.build_report()
 
-    async def show_health_check(self, channel: str, area: str) -> None:
+    def _can_view_sensitive_checks(self, user: str, area: str) -> bool:
+        access = self._runtime.services.routing.access
+        if not access.has_configured_admins():
+            return True
+        return bool(user and access.is_admin(user, area))
+
+    async def show_health_check(self, channel: str, area: str, user: str = "") -> None:
         report = await self.build_report()
-        summary = report["summary"]
+        allow_sensitive = self._can_view_sensitive_checks(user, area)
+        visible_checks = [
+            item
+            for item in report["checks"]
+            if allow_sensitive or item.get("id") != "admin_password"
+        ]
+        summary = {
+            "pass": sum(1 for item in visible_checks if item["level"] == "pass"),
+            "warn": sum(1 for item in visible_checks if item["level"] == "warn"),
+            "fail": sum(1 for item in visible_checks if item["level"] == "fail"),
+            "info": sum(1 for item in visible_checks if item["level"] == "info"),
+        }
+        status = "fail" if summary["fail"] else ("warn" if summary["warn"] else "pass")
         level_label = {
             "pass": "正常",
             "warn": "需关注",
             "fail": "存在阻塞项",
-        }.get(report["status"], "已生成")
+        }.get(status, "已生成")
         lines = [
             f"【系统体检】{level_label}",
             f"通过 {summary['pass']} | 警告 {summary['warn']} | 失败 {summary['fail']} | 信息 {summary['info']}",
         ]
-        issues = [item for item in report["checks"] if item["level"] in {"fail", "warn"}]
+        issues = [item for item in visible_checks if item["level"] in {"fail", "warn"}]
         if issues:
             lines.append("")
             lines.append("当前需要处理:")
@@ -81,8 +99,14 @@ class SetupService:
 
     async def show_setup_wizard(self, channel: str, area: str, user: str = "") -> None:
         report = await self.build_report()
+        allow_sensitive = self._can_view_sensitive_checks(user, area)
         lines = ["【首启向导】按顺序完成以下步骤"]
-        for index, step in enumerate(report["wizard_steps"], start=1):
+        visible_steps = [
+            step
+            for step in report["wizard_steps"]
+            if allow_sensitive or step.get("id") != "security"
+        ]
+        for index, step in enumerate(visible_steps, start=1):
             status_text = {
                 "done": "已完成",
                 "pending": "待处理",

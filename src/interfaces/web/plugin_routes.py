@@ -77,6 +77,21 @@ def admin_navigation_for_base(
     return items
 
 
+_RESERVED_CORE_EXACT_PATHS = frozenset({"/", "/health", "/admin", "/admin/api/login"})
+
+
+def _validate_plugin_routes(routes: tuple) -> None:
+    """防止插件路由无意覆盖核心页面或核心 API 前缀。"""
+    for route in routes:
+        path = str(getattr(route, "path", "") or "")
+        if not path:
+            continue
+        if path in _RESERVED_CORE_EXACT_PATHS or path.startswith("/w/"):
+            raise ValueError(f"插件路由不得占用核心保留路径: {path}")
+        if path.startswith("/admin/api/") and not path.startswith("/admin/api/plugins/"):
+            raise ValueError(f"插件管理 API 必须挂载在 /admin/api/plugins/ 下: {path}")
+
+
 def register_web(
     app: FastAPI,
     router: APIRouter,
@@ -84,6 +99,7 @@ def register_web(
     admin_nav: AdminNavItem | None = None,
 ) -> Callable[[], None]:
     routes = tuple(router.routes)
+    _validate_plugin_routes(routes)
     app.router.routes.extend(routes)
     app.openapi_schema = None
     registration = object()

@@ -79,7 +79,7 @@ class MentionCommandRouter:
             (mention_of("profile"), lambda: self._actions.community.show_profile(channel, area, user)),
             (mention_of("myinfo"), lambda: self._actions.community.show_myinfo(channel, area, user)),
             (mention_of("voice"), lambda: self._actions.interaction.show_voice_channels(channel, area)),
-            (mention_of("health"), lambda: self._actions.interaction.show_health_check(channel, area)),
+            (mention_of("health"), lambda: self._actions.interaction.show_health_check(channel, area, user)),
             (mention_of("setup"), lambda: self._actions.interaction.show_setup_wizard(channel, area, user)),
             (mention_of("clear_history"), lambda: self._actions.recall.clear_history(channel, area)),
             (mention_of("blocklist"), lambda: self._actions.moderation.show_block_list(channel, area)),

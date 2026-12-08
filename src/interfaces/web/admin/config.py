@@ -346,6 +346,12 @@ async def admin_update_config(
     if synced["area_join_notify"] is not None:
         runtime_payload["area_join_notify"] = synced["area_join_notify"]
 
+    if "web_player" in applied and "admin_password" in applied["web_player"]:
+        from interfaces.web.admin.shared._session import _revoke_other_admin_sessions
+
+        current_token = request.cookies.get(cfg.admin_cookie_name(), "")
+        await _revoke_other_admin_sessions(keep_token=current_token)
+
     response = JSONResponse({
         "ok": len(errors) == 0,
         "applied": applied,

@@ -206,6 +206,17 @@ async def load_plugin(
 
     try:
         instance = plugin_class()
+        declared_name = str(getattr(getattr(instance, "metadata", None), "name", "") or "").strip()
+        if declared_name and declared_name != plugin_name:
+            purge_plugin_modules(
+                plugin_name,
+                tuple(getattr(instance, "private_modules", ()) or ()),
+            )
+            return PluginOperationResult.failure(
+                f"插件元数据名称 ({declared_name}) 与目录名 ({plugin_name}) 不一致",
+                plugin_name=plugin_name,
+                code=PluginOperationCode.INVALID_MODULE,
+            )
         config = instance.config_spec.apply(load_plugin_config(plugin_name))
         if not await registry.register(instance, builtin=False):
             purge_plugin_modules(plugin_name)

@@ -195,19 +195,17 @@ class ClientAddressResolver:
 
         forwarded = request.headers.get("x-forwarded-for", "")
         if forwarded:
-            parts = forwarded.split(",")
-            if any(not part.strip() for part in parts):
-                return peer_text
-            raw_hops = [part.strip() for part in parts]
-            if len(raw_hops) > self._MAX_FORWARDED_HOPS:
-                return peer_text
-            hops = [self._parse_address(part) for part in raw_hops]
-            if any(hop is None for hop in hops):
-                return peer_text
-            chain = [*hops, peer]
-            while chain and self.is_trusted(chain[-1]):
-                chain.pop()
-            return str(chain[-1]) if chain else peer_text
+            parts = [part.strip() for part in forwarded.split(",")]
+            # 从右向左剥离可信代理，避免客户端伪造的最左侧垃圾片段把流量串桶到代理 IP。
+            if len(parts) <= self._MAX_FORWARDED_HOPS:
+                for raw_hop in reversed(parts):
+                    if not raw_hop:
+                        break
+                    parsed = self._parse_address(raw_hop)
+                    if parsed is None:
+                        break
+                    if not self.is_trusted(parsed):
+                        return str(parsed)
 
         real_ip = self._parse_address(request.headers.get("x-real-ip", ""))
         return str(real_ip) if real_ip is not None else peer_text

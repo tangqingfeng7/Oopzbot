@@ -5,6 +5,7 @@ import contextlib
 import json
 import math
 import os
+import posixpath
 import secrets
 import time
 from typing import Any, cast
@@ -104,6 +105,25 @@ def _finite_float(value: object, fallback: float = 0.0) -> float:
     except (TypeError, ValueError):
         return fallback
     return parsed if math.isfinite(parsed) else fallback
+
+
+def _safe_compare_digest(left: str, right: str) -> bool:
+    """统一按 UTF-8 编码比较摘要，避免非 ASCII 字符串触发 TypeError。"""
+    return secrets.compare_digest(
+        str(left or "").encode("utf-8"),
+        str(right or "").encode("utf-8"),
+    )
+
+
+def _normalize_asgi_path(path: str) -> str:
+    """规范化 ASGI 路径中的重复斜杠与 ./.. 段，避免隐藏路径规则被绕过。"""
+    raw = path or ""
+    if not raw.startswith("/"):
+        return raw
+    normalized = posixpath.normpath(raw)
+    if raw.endswith("/") and not normalized.endswith("/"):
+        normalized += "/"
+    return normalized
 
 
 def _area_resolver(active_area: str) -> PlaybackAreaResolver:
@@ -341,6 +361,8 @@ def create_player_router() -> APIRouter:
             resolved_area = await _resolve_area(r, area)
         except PlaybackAreaUnavailable:
             return _area_unavailable_response()
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
         client_token = request.cookies.get(WEB_TOKEN_COOKIE, "")
 
@@ -363,6 +385,7 @@ def create_player_router() -> APIRouter:
             last_signature: tuple[Any, str] | None = None
             last_push_at = time.monotonic()
             last_token_check_at = last_push_at
+            token_check_failures = 0
             needs_refresh = True
             with runtime.subscribe_playback(resolved_area) as changed:
                 while not runtime.closing:
@@ -374,12 +397,17 @@ def create_player_router() -> APIRouter:
                         try:
                             redis_conn = await runtime.get_redis()
                             active = await get_token(redis_client=redis_conn)
-                            if not active or not secrets.compare_digest(client_token, active):
+                            if not active or not _safe_compare_digest(client_token, active):
                                 yield "event: unauthorized\ndata: {}\n\n"
                                 break
+                            token_check_failures = 0
                             await touch_access(redis_client=redis_conn)
                         except Exception:
+                            token_check_failures += 1
                             logger.debug("/api/stream 校验令牌失败", exc_info=True)
+                            if token_check_failures >= 2:
+                                yield "event: unauthorized\ndata: {}\n\n"
+                                break
 
                     if needs_refresh:
                         changed.clear()
@@ -494,19 +522,27 @@ def create_player_router() -> APIRouter:
             current, play_state, queue_len = await asyncio.gather(
                 r.get(current_key), r.get(ps_key), r.llen(queue_key)
             )
+            current_payload = redis_json_object(current, field="当前播放歌曲") if current else None
+            if isinstance(current_payload, dict):
+                current_payload = {
+                    k: v
+                    for k, v in current_payload.items()
+                    if k not in {"url", "user", "attachments", "channel"}
+                }
             return JSONResponse({
                 "redis": "degraded_memory" if degraded else "connected",
                 "backend": "memory" if degraded else "redis",
                 "degraded": degraded,
                 "area": resolved_area or "(default)",
-                current_key: redis_json_object(current, field="当前播放歌曲") if current else None,
+                current_key: current_payload,
                 ps_key: redis_json_object(play_state, field="播放状态") if play_state else None,
                 "queue_length": queue_len,
             })
         except PlaybackAreaUnavailable:
             return _area_unavailable_response()
-        except Exception as e:
-            return JSONResponse({"redis": "error", "detail": str(e)})
+        except Exception:
+            logger.debug("/api/debug 查询失败", exc_info=True)
+            return JSONResponse({"redis": "error"})
 
     @router.get("/api/liked")
     async def api_liked(
@@ -750,7 +786,7 @@ def create_player_router() -> APIRouter:
     ):
         r = await runtime.get_redis()
         active = await get_token(redis_client=r)
-        if not active or not secrets.compare_digest(token, active):
+        if not active or not _safe_compare_digest(token, active):
             return HTMLResponse(
                 "播放器链接无效或已失效，请重新让 Bot 发送最新链接。",
                 status_code=403,
@@ -810,17 +846,22 @@ class _AdminPathRewriteMiddleware:
             await self.app(scope, receive, send)
             return
 
+        path = scope.get("path") or ""
+        normalized_path = _normalize_asgi_path(path)
+        if normalized_path == "/admin-assets/admin-shell-template.html":
+            response = JSONResponse({"detail": "Not Found"}, status_code=404)
+            await response(scope, receive, send)
+            return
+
         base = cfg.admin_path()
         if base == "/admin":
             await self.app(scope, receive, send)
             return
 
-        path = scope.get("path") or ""
         if (
-            path == "/admin"
-            or path.startswith("/admin/")
-            or path.startswith("/admin-assets/bundle/")
-            or path == "/admin-assets/admin-shell-template.html"
+            normalized_path == "/admin"
+            or normalized_path.startswith("/admin/")
+            or normalized_path.startswith("/admin-assets/bundle/")
         ):
             response = JSONResponse({"detail": "Not Found"}, status_code=404)
             await response(scope, receive, send)
@@ -899,7 +940,7 @@ class _AuthAndRuntimeMiddleware:
                 redis_conn = await self.runtime.get_redis()
                 active = await get_token(redis_client=redis_conn)
                 client_token = request.cookies.get(WEB_TOKEN_COOKIE, "")
-                if not active or not secrets.compare_digest(client_token, active):
+                if not active or not _safe_compare_digest(client_token, active):
                     response = JSONResponse(
                         {"ok": False, "error": "未授权或链接已失效"},
                         status_code=403,
