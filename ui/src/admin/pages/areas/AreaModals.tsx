@@ -101,16 +101,28 @@ export function EditChannelSheet({
                 <input className="ed-input" type="number" value={editCh.commentGapSecond} onChange={(e) => setEditCh({ ...editCh, commentGapSecond: e.target.value })} />
               </div>
             </div>
-          ) : (
+          ) : editCh.type === "VOICE" || editCh.type === "AUDIO" ? (
             <div className="ed-form-grid">
               <div className="ed-field">
-                <label className="ed-field__label">人数上限</label>
-                <input className="ed-input" type="number" value={editCh.maxMember} onChange={(e) => setEditCh({ ...editCh, maxMember: e.target.value })} />
+                <label className="ed-field__label">人数上限（留空不限）</label>
+                <input
+                  className="ed-input"
+                  type="number"
+                  min={1}
+                  placeholder="不限"
+                  value={editCh.maxMember}
+                  onChange={(e) => setEditCh({ ...editCh, maxMember: e.target.value })}
+                />
               </div>
               <div className="ed-field">
                 <label className="ed-field__label">慢速模式（秒）</label>
                 <input className="ed-input" type="number" value={editCh.textGapSecond} onChange={(e) => setEditCh({ ...editCh, textGapSecond: e.target.value })} />
               </div>
+            </div>
+          ) : (
+            <div className="ed-field">
+              <label className="ed-field__label">慢速模式（秒）</label>
+              <input className="ed-input" type="number" value={editCh.textGapSecond} onChange={(e) => setEditCh({ ...editCh, textGapSecond: e.target.value })} />
             </div>
           )}
           {(editCh.type === "VOICE" || editCh.type === "AUDIO") && (

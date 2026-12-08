@@ -61,6 +61,16 @@ let _cachedAreasList: AreaItem[] = [];
 let _cachedInvitesList: AreaInviteItem[] = [];
 const _cachedAreaDetails = new Map<string, AreaDetailSnapshot>();
 
+const UNLIMITED_MAX_MEMBER = 2147483647;
+
+function formatEditableMaxMember(raw: unknown): number | string {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0 || num >= UNLIMITED_MAX_MEMBER) {
+    return "";
+  }
+  return Math.trunc(num);
+}
+
 export function AreasPage() {
   const { setStatus, toast, confirm, hasPlugin, navigate } = useApp();
   const showScreenShare = hasPlugin("screen-share");
@@ -347,7 +357,7 @@ export function AreasPage() {
         id: ch.id,
         type: String(ch.type || "TEXT").toUpperCase(),
         name: s.name || ch.name || "",
-        maxMember: s.maxMember || 30000,
+        maxMember: formatEditableMaxMember(s.maxMember),
         textGapSecond: s.textGapSecond || 0,
         articleGapSecond: s.articleGapSecond || 0,
         commentGapSecond: s.commentGapSecond || 0,
@@ -382,8 +392,20 @@ export function AreasPage() {
     if (isArticle) {
       body.articleGapSecond = Number(editCh.articleGapSecond) || 0;
       body.commentGapSecond = Number(editCh.commentGapSecond) || 0;
+    } else if (isVoice) {
+      const rawMax = String(editCh.maxMember ?? "").trim();
+      if (rawMax === "") {
+        body.maxMember = UNLIMITED_MAX_MEMBER;
+      } else {
+        const parsedMax = Number(rawMax);
+        if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > UNLIMITED_MAX_MEMBER) {
+          toast("人数上限请填写正整数，留空表示不限", "warning");
+          return;
+        }
+        body.maxMember = parsedMax;
+      }
+      body.textGapSecond = Number(editCh.textGapSecond) || 0;
     } else {
-      body.maxMember = Number(editCh.maxMember) || 30000;
       body.textGapSecond = Number(editCh.textGapSecond) || 0;
     }
     const accessMembersChanged =
