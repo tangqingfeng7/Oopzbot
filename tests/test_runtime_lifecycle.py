@@ -39,8 +39,8 @@ def _handler_stub(plugins: Any = None, music: Any = None) -> Any:
 
 class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     async def test_shutdown_order_keeps_dependencies_alive_during_dispatcher_drain(self) -> None:
-        from application.lifecycle.shutdown_coordinator import ShutdownCoordinator
-        from infrastructure.storage import database as database_module
+        from app.shutdown_coordinator import ShutdownCoordinator
+        from storage import database as database_module
 
         events: list[str] = []
         netease = AsyncMock()
@@ -115,16 +115,16 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         netease.stop.assert_awaited_once()
 
     async def test_dispatcher_drains_plugin_command_before_registry_unload(self) -> None:
-        from application.lifecycle.background_services import BackgroundServiceRunner
-        from application.lifecycle.shutdown_coordinator import ShutdownCoordinator
-        from domain.plugins.base import (
+        from app.background_services import BackgroundServiceRunner
+        from app.message_dispatcher import MessageDispatcher
+        from app.shutdown_coordinator import ShutdownCoordinator
+        from plugin_host.base import (
             BotModule,
             PluginCommandCapabilities,
             PluginMetadata,
         )
-        from infrastructure.runtime.bot_runtime import PluginRuntime
-        from infrastructure.runtime.message_dispatcher import MessageDispatcher
-        from infrastructure.storage import database as database_module
+        from plugin_host.runtime import PluginRuntime
+        from storage import database as database_module
 
         events: list[str] = []
         dispatch_results: list[bool] = []
@@ -205,16 +205,16 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plugins.enabled_plugin_names(), [])
 
     async def test_dispatcher_timeout_skips_plugin_unload_until_worker_exits(self) -> None:
-        from application.lifecycle.background_services import BackgroundServiceRunner
-        from application.lifecycle.shutdown_coordinator import ShutdownCoordinator
-        from domain.plugins.base import (
+        from app.background_services import BackgroundServiceRunner
+        from app.message_dispatcher import MessageDispatcher
+        from app.shutdown_coordinator import ShutdownCoordinator
+        from plugin_host.base import (
             BotModule,
             PluginCommandCapabilities,
             PluginMetadata,
         )
-        from infrastructure.runtime.bot_runtime import PluginRuntime
-        from infrastructure.runtime.message_dispatcher import MessageDispatcher
-        from infrastructure.storage import database as database_module
+        from plugin_host.runtime import PluginRuntime
+        from storage import database as database_module
 
         entered = asyncio.Event()
         release = asyncio.Event()
@@ -282,7 +282,7 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         try:
             with (
                 mock.patch.object(database_module, "close_database", new=AsyncMock()),
-                mock.patch("application.lifecycle.shutdown_coordinator.logger.warning") as warning,
+                mock.patch("app.shutdown_coordinator.logger.warning") as warning,
             ):
                 await coordinator.stop(context, netease, background)
 
@@ -303,7 +303,7 @@ class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
 class BackgroundServiceRunnerIsolationTest(unittest.IsolatedAsyncioTestCase):
     async def test_stop_ingress_survives_web_player_failure(self) -> None:
-        from application.lifecycle.background_services import BackgroundServiceRunner
+        from app.background_services import BackgroundServiceRunner
 
         web_player = AsyncMock()
         web_player.stop.side_effect = RuntimeError("web player stop failed")
@@ -317,7 +317,7 @@ class BackgroundServiceRunnerIsolationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runner._web_player, "失败也要清引用，避免二次关停重复触发")
 
     async def test_stop_producers_continues_after_each_service_fails(self) -> None:
-        from application.lifecycle.background_services import BackgroundServiceRunner
+        from app.background_services import BackgroundServiceRunner
 
         music = AsyncMock()
         music.stop.side_effect = RuntimeError("music stop failed")
@@ -352,8 +352,8 @@ class BackgroundServiceRunnerIsolationTest(unittest.IsolatedAsyncioTestCase):
 
 class MusicListenerLifecycleTest(unittest.IsolatedAsyncioTestCase):
     async def test_stop_is_idempotent_and_cancels_auto_play_monitor(self) -> None:
-        import infrastructure.music.handler as music_module
-        from infrastructure.music.playback_engine import PlaybackEngine
+        import music.handler as music_module
+        from music.playback_engine import PlaybackEngine
 
         entered = asyncio.Event()
         exited = asyncio.Event()
@@ -394,7 +394,7 @@ class MusicListenerLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
 class AreaNotifierLifecycleTest(unittest.IsolatedAsyncioTestCase):
     async def test_notifier_stop_wakes_and_cancels_poll_task(self) -> None:
-        import application.services.area_join_notifier as notifier_module
+        import bot.area_join_notifier as notifier_module
 
         stopped = asyncio.Event()
 
@@ -417,10 +417,10 @@ class WebPlayerSignalAndStartupLifecycleTest(unittest.IsolatedAsyncioTestCase):
         import signal
         import socket
 
-        from infrastructure.redis.keys import WEB_TOKEN_COOKIE
-        from infrastructure.redis.memory_fallback import _InMemoryRedis
-        from interfaces.web.runtime import WebRuntimeState
-        from interfaces.web.web_player import WebPlayerService, create_web_app
+        from storage.memory_fallback import _InMemoryRedis
+        from storage.redis_keys import WEB_TOKEN_COOKIE
+        from web.player import WebPlayerService, create_web_app
+        from web.runtime import WebRuntimeState
 
         redis = _InMemoryRedis()
         await redis.set("music:web_access_token", "tok-live")
@@ -481,8 +481,8 @@ class WebPlayerSignalAndStartupLifecycleTest(unittest.IsolatedAsyncioTestCase):
     async def test_context_builder_continues_when_populate_names_fails_but_reraises_auth_error(self) -> None:
         from oopz_sdk.exceptions import OopzApiError, OopzAuthError
 
-        from application.lifecycle.context_builder import AppContextBuilder
-        from application.lifecycle.task_supervisor import TaskSupervisor
+        from app.context_builder import AppContextBuilder
+        from app.task_supervisor import TaskSupervisor
 
         async def _build_with(error: Exception):
             populate_mock = AsyncMock(side_effect=error)
@@ -511,11 +511,11 @@ class WebPlayerSignalAndStartupLifecycleTest(unittest.IsolatedAsyncioTestCase):
             )
             supervisor = TaskSupervisor()
             with (
-                mock.patch("application.lifecycle.context_builder.env_flag", return_value=True),
-                mock.patch("application.lifecycle.context_builder.OopzSession.create", AsyncMock(return_value=fake_session)),
-                mock.patch("application.lifecycle.context_builder.CommandHandler", return_value=fake_handler),
-                mock.patch("application.lifecycle.context_builder.get_resolver", return_value=SimpleNamespace(bind_gateway=AsyncMock(), set_area=mock.Mock(), set_channel=mock.Mock())),
-                mock.patch("application.lifecycle.context_builder.start_area_join_notifier", return_value=None),
+                mock.patch("app.context_builder.env_flag", return_value=True),
+                mock.patch("app.context_builder.OopzSession.create", AsyncMock(return_value=fake_session)),
+                mock.patch("app.context_builder.CommandHandler", return_value=fake_handler),
+                mock.patch("app.context_builder.get_resolver", return_value=SimpleNamespace(bind_gateway=AsyncMock(), set_area=mock.Mock(), set_channel=mock.Mock())),
+                mock.patch("app.context_builder.start_area_join_notifier", return_value=None),
             ):
                 ctx = await AppContextBuilder().build(supervisor)
                 return ctx, fake_session, supervisor
@@ -535,7 +535,7 @@ class WebPlayerSignalAndStartupLifecycleTest(unittest.IsolatedAsyncioTestCase):
             await _build_with(OopzAuthError("401 unauthorized"))
 
     async def test_bootstrap_cancels_startup_step_and_stops_when_signal_arrives(self) -> None:
-        from application.bootstrap import BotApplication
+        from app.bootstrap import BotApplication
 
         app = BotApplication()
         started_netease = asyncio.Event()

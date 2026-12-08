@@ -105,7 +105,7 @@ nginx/ssl/key.pem    # 私钥
 
 以下为 Web 播放器服务提供的接口，根路径为 `http://<host>:<port>`。
 
-播放器接口在 `src/interfaces/web/web_player.py`，共享对象和状态推送在 `src/interfaces/web/runtime.py`，后台接口在 `src/interfaces/web/admin/`，配置读写和热更新在 `src/interfaces/web/web_player_config.py`。
+播放器接口在 `src/web/player.py`，共享对象和状态推送在 `src/web/runtime.py`，后台接口在 `src/web/admin/`，配置读写和热更新在 `src/web/config.py`。
 
 ### 播放状态与实时流
 
@@ -306,10 +306,10 @@ nginx/ssl/key.pem    # 私钥
 
 | 路径 | 职责 |
 |------|------|
-| `src/interfaces/web/runtime.py` | 集中管理 Web 用到的共享对象（音乐模块、插件、Redis）和播放器实时推送 |
-| `src/interfaces/web/web_player.py` | 创建 FastAPI 应用、登录校验、播放器接口、`/api/stream` 实时推送和静态文件挂载 |
-| `src/interfaces/web/admin/` | 后台路由装配（`create_admin_router()`）及各功能接口：`pages` / `auth` / `config` / `music` / `plugins` / `members` / `articles` / `shared` |
-| `src/interfaces/web/web_player_config.py` | 配置校验、`config/settings.yaml` 原子写回和热更新 |
+| `src/web/runtime.py` | 集中管理 Web 用到的共享对象（音乐模块、插件、Redis）和播放器实时推送 |
+| `src/web/player.py` | 创建 FastAPI 应用、登录校验、播放器接口、`/api/stream` 实时推送和静态文件挂载 |
+| `src/web/admin/` | 后台路由装配（`create_admin_router()`）及按资源平铺的接口：`pages` / `auth` / `config` / `music` / `plugins` / `members` / `bot_admins` / `channels` / `articles` / `messaging` / `area_*` / `shared` |
+| `src/web/config.py` | 配置校验、`config/settings.yaml` 原子写回和热更新 |
 | `ui/src/admin/` | 管理后台 React 19 + TypeScript 源码（含插件市场与动态插件 UI 宿主 `pluginHost.tsx`） |
 | `ui/src/player/` | Web 播放器 React 19 + TypeScript 源码（带 SSE 实时同步） |
 | `ui/public/` | 前端入口 HTML 和编译输出目录（`bundle/` 编译产物已忽略，不提交 Git） |

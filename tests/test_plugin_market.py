@@ -20,11 +20,9 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from domain.plugins.plugin_operation import PluginOperationCode  # noqa: E402
-from infrastructure.config import settings as settings_store  # noqa: E402
-from infrastructure.runtime.bot_runtime import PluginRuntime  # noqa: E402
-from infrastructure.runtime.plugin_runtime.loader import get_plugin_config_schema  # noqa: E402
-from infrastructure.runtime.plugin_runtime.market import (  # noqa: E402
+from core import settings as settings_store  # noqa: E402
+from plugin_host.loader import get_plugin_config_schema  # noqa: E402
+from plugin_host.market import (  # noqa: E402
     INSTALL_META_FILENAME,
     PluginMarketService,
     check_plugin_compatibility,
@@ -33,7 +31,9 @@ from infrastructure.runtime.plugin_runtime.market import (  # noqa: E402
     rewrite_github_url,
     validate_market_settings,
 )
-from interfaces.web.plugin_routes import (  # noqa: E402
+from plugin_host.plugin_operation import PluginOperationCode  # noqa: E402
+from plugin_host.runtime import PluginRuntime  # noqa: E402
+from web.plugin_routes import (  # noqa: E402
     AdminNavItem,
     admin_navigation_for_base,
     register_web,
@@ -83,14 +83,14 @@ def _make_plugin_zip(
         """
     )
 
-    init_code = f'''from domain.plugins.base import (
+    init_code = f'''from plugin_host.base import (
     BotModule,
     PluginCommandCapabilities,
     PluginConfigField,
     PluginConfigSpec,
     PluginMetadata,
 )
-from infrastructure.runtime.plugin_runtime.sdk import PluginCommandMixin
+from plugin_host.sdk import PluginCommandMixin
 
 VERSION_MARKER = "{version}"
 
@@ -556,9 +556,9 @@ class PluginMarketCoreTest(unittest.IsolatedAsyncioTestCase):
         from fastapi import APIRouter
         from fastapi.testclient import TestClient
 
-        import interfaces.web.web_player as web_player
-        import interfaces.web.web_rate_limit as web_rate_limit
-        from interfaces.web.runtime import WebRuntimeState
+        import web.player as web_player
+        import web.rate_limit as web_rate_limit
+        from web.runtime import WebRuntimeState
 
         # 写入模拟插件的动态前端模块
         ui_file = self.plugins_dir / "demo_ui" / "assets" / "admin" / "index.mjs"
@@ -706,7 +706,7 @@ class PluginMarketCoreTest(unittest.IsolatedAsyncioTestCase):
     async def test_update_settings_does_not_persist_env_locked_values_to_yaml(self) -> None:
         import yaml
 
-        from application.runtime import apply_runtime_overrides
+        from app.runtime import apply_runtime_overrides
 
         yaml_path = self.root / "settings.yaml"
         yaml_path.write_text(

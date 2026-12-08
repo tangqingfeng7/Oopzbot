@@ -12,7 +12,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 
-from application.services.runtime import CommandRuntimeView  # noqa: E402
+from bot.command_runtime import CommandRuntimeView  # noqa: E402
 
 
 def _runtime(**components: object) -> CommandRuntimeView:
@@ -22,14 +22,14 @@ def _runtime(**components: object) -> CommandRuntimeView:
 
 
 def _build_recent_store():
-    from application.services.runtime import RecentMessageStore
+    from bot.command_runtime import RecentMessageStore
 
     return RecentMessageStore()
 
 
 class MessageContextTest(unittest.TestCase):
     def test_message_context_normalizes_message_payload(self) -> None:
-        from application.services.routing.command_message_service import MessageContext
+        from bot.message_service import MessageContext
 
         ctx = MessageContext.from_message(
             {
@@ -52,7 +52,7 @@ class MessageContextTest(unittest.TestCase):
         self.assertFalse(ctx.is_mention_command("(met)bot(met)"))
 
     def test_message_context_extracts_mention_text(self) -> None:
-        from application.services.routing.command_message_service import MessageContext
+        from bot.message_service import MessageContext
 
         ctx = MessageContext.from_message(
             {
@@ -84,12 +84,12 @@ class CommandMessageServiceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     def _build_service(self):
-        from application.services.routing.command_message_service import CommandMessageService
+        from bot.message_service import CommandMessageService
 
         return CommandMessageService(self.runtime)
 
     def test_remember_message_appends_and_limits_recent_messages(self) -> None:
-        from application.services.routing.command_message_service import MessageContext
+        from bot.message_service import MessageContext
 
         service = self._build_service()
         for index in range(55):
@@ -111,7 +111,7 @@ class CommandMessageServiceTest(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_reject_unauthorized_command_sends_denial_message(self) -> None:
-        from application.services.routing.command_message_service import MessageContext
+        from bot.message_service import MessageContext
 
         service = self._build_service()
         ctx = MessageContext(
@@ -157,12 +157,12 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
         )
 
     def _build_router(self):
-        from application.services.routing.command_router import CommandRouter
+        from bot.command_router import CommandRouter
 
         return CommandRouter(self.runtime)
 
     async def test_route_mention_dispatches_and_schedules_recall(self) -> None:
-        from application.services.routing.command_message_service import MessageContext
+        from bot.message_service import MessageContext
 
         router = self._build_router()
         ctx = MessageContext(
@@ -193,7 +193,7 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_route_slash_dispatches_and_schedules_recall(self) -> None:
-        from application.services.routing.command_message_service import MessageContext
+        from bot.message_service import MessageContext
 
         router = self._build_router()
         ctx = MessageContext(
@@ -224,7 +224,7 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_route_plain_chat_delegates_to_plugins(self) -> None:
-        from application.services.routing.command_message_service import MessageContext
+        from bot.message_service import MessageContext
 
         router = self._build_router()
         ctx = MessageContext(
@@ -247,7 +247,7 @@ class CommandRouterTest(unittest.IsolatedAsyncioTestCase):
 
 class MentionCommandRouterTest(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_command_returns_hint(self) -> None:
-        from application.services.routing.mention_command_router import MentionCommandRouter
+        from bot.mention_router import MentionCommandRouter
 
         sender = Mock()
         plugins = Mock()
@@ -279,14 +279,14 @@ class MentionCommandRouterTest(unittest.IsolatedAsyncioTestCase):
 
 class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_plugin_in_area_receives_no_commands_or_observations(self) -> None:
-        from domain.plugins.base import (
+        from core.area_config import get_area_registry
+        from plugin_host.base import (
             BotModule,
             PluginCommandCapabilities,
             PluginHelpTopic,
             PluginMetadata,
         )
-        from infrastructure.config.area_config import get_area_registry
-        from infrastructure.runtime.plugin_runtime.registry import PluginRegistry
+        from plugin_host.registry import PluginRegistry
 
         observed: list[str] = []
         handled: list[tuple[str, str]] = []
@@ -359,8 +359,8 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
     async def test_public_command_cooldown_blocks_consecutive_non_admin_commands(self) -> None:
         from unittest.mock import patch
 
-        from infrastructure.config import settings as settings_store
-        from interfaces.bot.command_handler import CommandHandler
+        from bot.command_handler import CommandHandler
+        from core import settings as settings_store
 
         now = 100.0
         sender = AsyncMock()
@@ -407,7 +407,7 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(handler.services.routing.command.route.await_count, 4)
 
     async def test_chinese_playlist_mention_routes_to_queue_not_play(self) -> None:
-        from application.services.interaction.music_command_service import MusicCommandService
+        from music.command_service import MusicCommandService
 
         sender = Mock(send_message=AsyncMock())
         music = Mock(
@@ -446,7 +446,7 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
     async def test_parse_mute_args_preserves_spaced_name_and_rejects_ambiguous(self) -> None:
         from unittest.mock import patch
 
-        from application.services.community.target_resolution_service import TargetResolutionService
+        from bot.target_resolution import TargetResolutionService
 
         members = [SimpleNamespace(uid="u-blue"), SimpleNamespace(uid="u-blue-cat")]
         sender = SimpleNamespace(
@@ -461,7 +461,7 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
         )
         svc = TargetResolutionService(SimpleNamespace(sender=sender))
 
-        with patch("application.services.community.target_resolution_service.get_resolver", return_value=resolver_stub):
+        with patch("bot.target_resolution.get_resolver", return_value=resolver_stub):
             uid, duration = await svc.parse_mute_args("Blue Cat 5", area="area-1")
             self.assertEqual((uid, duration), ("u-blue-cat", 5))
 
@@ -474,8 +474,8 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((uid_dup, duration_dup), (None, 5))
 
     async def test_song_candidates_keep_previous_on_send_failure_and_keep_until_commit(self) -> None:
-        from application.services.interaction.music_command_service import MusicCommandService
-        from application.services.interaction.selection_service import SelectionService
+        from bot.selection_service import SelectionService
+        from music.command_service import MusicCommandService
 
         selection = SelectionService()
         sender = Mock(send_message=AsyncMock(side_effect=[None, RuntimeError("503")]))
@@ -511,8 +511,8 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
     async def test_recall_removes_recalled_message_from_recent_store(self) -> None:
         import asyncio
 
-        from application.services.safety.message_recall_scheduler import MessageRecallScheduler
-        from application.services.safety.recall_service import RecallService
+        from bot.recall_scheduler import MessageRecallScheduler
+        from bot.recall_service import RecallService
 
         recent = _build_recent_store()
         recent.append({"messageId": "m-plain", "channel": "ch-1", "area": "area-1", "content": "hi", "timestamp": "1"})
@@ -587,10 +587,10 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
     async def test_recall_ignores_messages_sent_after_recall_command(self) -> None:
         from unittest.mock import patch
 
-        from application.services.routing.command_message_service import CommandMessageService
-        from application.services.routing.command_router import CommandRouter
-        from application.services.routing.slash_command_router import SlashCommandRouter
-        from application.services.safety.recall_service import MessageLookupService, RecallService
+        from bot.command_router import CommandRouter
+        from bot.message_service import CommandMessageService
+        from bot.recall_service import MessageLookupService, RecallService
+        from bot.slash_router import SlashCommandRouter
 
         recall_mock = AsyncMock(return_value=SimpleNamespace(ok=True, message=""))
         # 1) /recall last: 等待接口返回期间有成员插嘴发了新消息（按服务端常见倒序返回）
@@ -667,7 +667,7 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recall_mock.await_args_list[-1].args[0], "m-bot-reply")
 
         recall_mock.reset_mock()
-        with patch("application.services.safety.recall_service.asyncio.sleep", new=AsyncMock()):
+        with patch("bot.recall_service.asyncio.sleep", new=AsyncMock()):
             await router.route(
                 msg_svc.build_context({
                     "messageId": "m-cmd-2",
@@ -696,8 +696,8 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
     async def test_unblock_resolves_from_area_block_list_by_full_name_or_uid(self) -> None:
         from unittest.mock import patch
 
-        from application.services.community.target_resolution_service import TargetResolutionService
-        from application.services.routing.builtin_command_actions import ModerationCommandActions
+        from bot.builtin_actions import ModerationCommandActions
+        from bot.target_resolution import TargetResolutionService
 
         blocked_uid = "a" * 32
         blocks = [SimpleNamespace(uid=blocked_uid, name="Blocked Cat")]
@@ -723,7 +723,7 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
         )
         actions = ModerationCommandActions(runtime)
 
-        with patch("application.services.community.target_resolution_service.get_resolver", return_value=resolver_stub):
+        with patch("bot.target_resolution.get_resolver", return_value=resolver_stub):
             await actions.unblock_in_area("Blocked Cat", "ch-1", "area-1", "usage")
             unblock_mock.assert_awaited_once_with(blocked_uid, "ch-1", "area-1")
 
@@ -739,7 +739,7 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
     async def test_show_block_list_uses_block_name_and_full_uid_when_duplicate_or_unnamed(self) -> None:
         from unittest.mock import patch
 
-        from application.services.safety.moderation_service import ModerationService
+        from bot.moderation_service import ModerationService
 
         uid_1, uid_2, uid_3, uid_4 = "1" * 32, "2" * 32, "3" * 32, "4" * 32
         blocks = [
@@ -760,7 +760,7 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
         )
         svc = ModerationService(cast(Any, SimpleNamespace(sender=sender)))
 
-        with patch("application.services.safety.moderation_service.get_resolver", return_value=resolver_stub):
+        with patch("bot.moderation_service.get_resolver", return_value=resolver_stub):
             await svc.show_block_list("ch-1", "area-1")
 
         assert send_message.await_args is not None
@@ -771,9 +771,9 @@ class AreaPluginFilterAndCooldownTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"4. {uid_4}", text)
 
     async def test_play_song_choice_consumes_selection_on_commit_even_if_ack_fails_and_keeps_on_reject(self) -> None:
-        from application.services.interaction.music_command_service import MusicCommandService
-        from application.services.interaction.selection_service import SelectionService
-        from infrastructure.music.handler import MusicHandler
+        from bot.selection_service import SelectionService
+        from music.command_service import MusicCommandService
+        from music.handler import MusicHandler
 
         selection = SelectionService()
         sender = Mock(send_message=AsyncMock(side_effect=[None, RuntimeError("503")]))

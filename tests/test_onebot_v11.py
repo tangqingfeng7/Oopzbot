@@ -40,7 +40,7 @@ from oopz_sdk.adapters.onebot.v11.types import (  # noqa: E402
 )
 from oopz_sdk.client.bot import OopzBot  # noqa: E402
 
-from infrastructure.storage.onebot_migration import (  # noqa: E402
+from storage.onebot_migration import (  # noqa: E402
     SDK_BACKUP_SUFFIX,
     migrate_onebot_v11_database,
 )
@@ -552,11 +552,11 @@ class OneBotMemberChangeForwardingTest(unittest.IsolatedAsyncioTestCase):
 
         from oopz_sdk.models import AreaOperateLogEntry
 
-        from application.services.area_join_notifier import (
+        from bot.area_join_notifier import (
             _run_join_poll_loop,
             make_onebot_member_change_callback,
         )
-        from infrastructure.config.area_config import AreaConfig
+        from core.area_config import AreaConfig
 
         sender = self._make_sender(enable_onebot=True)
         sender.bot.areas.get_area_operate_logs = AsyncMock(
@@ -594,9 +594,9 @@ class OneBotMemberChangeForwardingTest(unittest.IsolatedAsyncioTestCase):
 
         callback = make_onebot_member_change_callback(cast(Any, sender))
         with (
-            patch("infrastructure.config.area_config.get_area_registry", return_value=registry),
-            patch("infrastructure.oopz.name_resolver.get_resolver", return_value=resolver),
-            patch("application.services.area_join_notifier._wait_or_stop", side_effect=wait_three),
+            patch("core.area_config.get_area_registry", return_value=registry),
+            patch("oopz.name_resolver.get_resolver", return_value=resolver),
+            patch("bot.area_join_notifier._wait_or_stop", side_effect=wait_three),
         ):
             await _run_join_poll_loop(
                 cast(Any, sender),

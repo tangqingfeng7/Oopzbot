@@ -19,8 +19,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from async_barrier import AsyncBarrier  # noqa: E402
 
-import infrastructure.redis.client as qm  # noqa: E402
-from infrastructure.redis.music_queue import QueueManager  # noqa: E402
+import storage.redis_client as qm  # noqa: E402
+from storage.music_queue import QueueManager  # noqa: E402
 
 
 def _real_client(name: str) -> AsyncMock:
@@ -341,9 +341,9 @@ class PlaybackControlRedisSwapTest(unittest.IsolatedAsyncioTestCase):
     """慢速平台解析结束后，提交必须使用恢复后的当前 Redis，并通过进程内直调通知。"""
 
     async def test_add_song_does_not_write_to_retired_fallback(self) -> None:
-        from application.services.playback.control_service import PlaybackControlService
-        from domain.playback import AreaId, AreaWebCommand
-        from infrastructure.redis.keys import QUEUE, area_key
+        from music.control_service import PlaybackControlService
+        from music.web_command import AreaId, AreaWebCommand
+        from storage.redis_keys import QUEUE, area_key
 
         retired = qm._InMemoryRedis()
         recovered = qm._InMemoryRedis()
@@ -400,8 +400,8 @@ class PlaybackControlRedisSwapTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_concurrent_add_song_returns_distinct_atomic_positions(self) -> None:
-        from application.services.playback.control_service import PlaybackControlService
-        from infrastructure.redis.keys import QUEUE, area_key
+        from music.control_service import PlaybackControlService
+        from storage.redis_keys import QUEUE, area_key
 
         queue_key = area_key(QUEUE, "area-A")
         barrier = AsyncBarrier(2)
@@ -529,10 +529,10 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
     async def test_config_reload_only_reconnects_for_changed_redis_options(self) -> None:
         from copy import deepcopy
 
-        from infrastructure.config import settings
-        from infrastructure.config.area_config import get_area_registry
-        from interfaces.web.admin import config
-        from interfaces.web.runtime import WebRuntimeState
+        from core import settings
+        from core.area_config import get_area_registry
+        from web.admin import config
+        from web.runtime import WebRuntimeState
 
         saved = deepcopy(settings.SECTION_CONTAINERS)
         self.addCleanup(get_area_registry().reload)
@@ -583,7 +583,7 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
             self.assertEqual(await queue.get_queue(), [])
 
     async def test_partial_merge_keeps_all_areas_usable_and_retries_latest_queues(self) -> None:
-        from infrastructure.redis.keys import QUEUE, area_key
+        from storage.redis_keys import QUEUE, area_key
 
         fallback = qm._InMemoryRedis()
         self._reset_state(fallback)
@@ -627,7 +627,7 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
         self.assertEqual([s["name"] for s in await c.get_queue()], ["原有歌曲", "最后的域"])
 
     async def test_recovery_merges_offline_additions_and_clears_per_area(self) -> None:
-        from infrastructure.redis.keys import QUEUE, area_key
+        from storage.redis_keys import QUEUE, area_key
 
         remote = _FakeRemoteRedis()
         # 断线前远端 Redis 已存有四个域的队列
@@ -686,7 +686,7 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
         )
 
     async def test_merge_failure_keeps_fallback_and_retries_without_losing_songs(self) -> None:
-        from infrastructure.redis.keys import QUEUE, area_key
+        from storage.redis_keys import QUEUE, area_key
 
         fallback = qm._InMemoryRedis()
         self._reset_state(fallback)
@@ -752,8 +752,8 @@ class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
         real.aclose.assert_not_awaited()
 
     async def test_stop_discovers_disconnect_and_clears_remote_state_on_recovery(self) -> None:
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.playback_engine import PlaybackEngine
+        from music.handler import MusicHandler
+        from music.playback_engine import PlaybackEngine
 
         remote = _FakeRemoteRedis()
         self._reset_state(remote)

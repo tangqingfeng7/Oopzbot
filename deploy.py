@@ -335,7 +335,7 @@ _LEGACY_MIGRATE_SCRIPT = (
     "root = Path(sys.argv[1])\n"
     "src = Path(sys.argv[2])\n"
     "sys.path.insert(0, str(src))\n"
-    "from infrastructure.config.settings import migrate_legacy_config_files\n"
+    "from core.settings import migrate_legacy_config_files\n"
     "migrated = migrate_legacy_config_files(\n"
     "    settings_path=str(root / 'config' / 'settings.yaml'),\n"
     "    private_key_path=str(root / 'config' / 'private_key.pem'),\n"
@@ -494,7 +494,7 @@ def _dump_yaml_text(data: dict[str, Any]) -> str:
         script = (
             "import json, sys\n"
             "sys.path.insert(0, sys.argv[1])\n"
-            "from infrastructure.config.settings import _format_settings_yaml\n"
+            "from core.settings import _format_settings_yaml\n"
             "data = json.loads(sys.stdin.read())\n"
             "sys.stdout.write(_format_settings_yaml(data))\n"
         )

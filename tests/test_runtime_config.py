@@ -9,7 +9,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from application import runtime  # noqa: E402
+from app import runtime  # noqa: E402
 
 
 class RuntimeConfigValidationTest(unittest.TestCase):
@@ -284,7 +284,7 @@ class DockerRuntimeConfigTest(unittest.TestCase):
 
         import yaml
 
-        from infrastructure.config import settings as settings_module
+        from core import settings as settings_module
 
         app_id = "a" * 32
         with tempfile.TemporaryDirectory() as tmp:

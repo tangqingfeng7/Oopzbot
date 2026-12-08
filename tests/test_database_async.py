@@ -10,8 +10,8 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from infrastructure.storage import database  # noqa: E402
-from infrastructure.storage.database import (  # noqa: E402
+from storage import database  # noqa: E402
+from storage.database import (  # noqa: E402
     SCHEMA_VERSION,
     ImageCache,
     SongCache,
@@ -208,7 +208,7 @@ class MusicCacheTest(AsyncDatabaseTestCase):
     async def test_statistics_get_recent_filters_by_cn_date_window(self) -> None:
         from datetime import datetime, timedelta
 
-        from infrastructure.storage.database import CN_TZ, db_connection
+        from storage.database import CN_TZ, db_connection
 
         today = datetime.now(CN_TZ).date()
         dates = [
@@ -231,7 +231,7 @@ class MusicCacheTest(AsyncDatabaseTestCase):
         self.assertEqual([item["date"] for item in recent], dates[:2])
 
     async def test_admin_top_songs_snapshot_reads_play_history(self) -> None:
-        from interfaces.web.admin.shared._snapshots import _top_songs_from_play_history
+        from web.admin.shared._snapshots import _top_songs_from_play_history
 
         song = {"name": "夜曲", "artists": "周杰伦", "album": "十一月的萧邦"}
         await SongCache.record_play("1001", "netease", song, None, "channel-1", "user-1")
@@ -243,7 +243,7 @@ class MusicCacheTest(AsyncDatabaseTestCase):
 
     async def test_clear_play_history_empties_recent_and_top_while_preserving_caches_and_stats(self) -> None:
         """清空播放历史后最近播放和排行榜均为空，缓存与累计统计保留，重播一首只出现这一首（回归 28）。"""
-        from interfaces.web.admin.shared._snapshots import _top_songs_from_play_history
+        from web.admin.shared._snapshots import _top_songs_from_play_history
 
         cover_id = await ImageCache.save(
             "1001",
@@ -300,10 +300,10 @@ class PlaybackRecordingRegressionTest(AsyncDatabaseTestCase):
     def _build_handler(self):
         import asyncio
 
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.playback_engine import PlaybackEngine
-        from infrastructure.redis.memory_fallback import _InMemoryRedis
-        from infrastructure.redis.music_queue import QueueManager
+        from music.handler import MusicHandler
+        from music.playback_engine import PlaybackEngine
+        from storage.memory_fallback import _InMemoryRedis
+        from storage.music_queue import QueueManager
 
         mem = _InMemoryRedis()
         queue = QueueManager("area-1")

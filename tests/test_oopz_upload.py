@@ -11,8 +11,8 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from infrastructure.http.proxy import is_fake_ip, resolve_proxy_settings  # noqa: E402
-from infrastructure.http.remote_fetch import (  # noqa: E402
+from storage.proxy import is_fake_ip, resolve_proxy_settings  # noqa: E402
+from storage.remote_fetch import (  # noqa: E402
     PublicTargetResolver,
     RemoteFetchError,
     ResolvedTarget,
@@ -240,7 +240,7 @@ class TrustedDnsTest(unittest.TestCase):
         fake_pool = mock.Mock()
         fake_pool.request.side_effect = responses
         with mock.patch.object(
-            sys.modules["infrastructure.http.remote_fetch"],
+            sys.modules["storage.remote_fetch"],
             "_create_doh_pool_manager",
             return_value=fake_pool,
         ):
@@ -259,7 +259,7 @@ class TrustedDnsTest(unittest.TestCase):
         fake_pool = mock.Mock()
         fake_pool.request.return_value = response
         with mock.patch.object(
-            sys.modules["infrastructure.http.remote_fetch"],
+            sys.modules["storage.remote_fetch"],
             "_create_doh_pool_manager",
             return_value=fake_pool,
         ):
@@ -382,9 +382,9 @@ class DownloadLimitedTest(unittest.TestCase):
         resp = _FakeResponse([b"ok"])
         fetcher, transport = _fetcher(resp, proxy_value="")
         with (
-            mock.patch("infrastructure.http.remote_fetch.proxy_bypass", return_value=False),
+            mock.patch("storage.remote_fetch.proxy_bypass", return_value=False),
             mock.patch(
-                "infrastructure.http.remote_fetch.getproxies",
+                "storage.remote_fetch.getproxies",
                 return_value={
                     "http": "http://http-proxy.example:8080",
                     "https": "http://https-proxy.example:8443",
@@ -404,8 +404,8 @@ class DownloadLimitedTest(unittest.TestCase):
         resp = _FakeResponse([b"ok"])
         fetcher, transport = _fetcher(resp, proxy_value="")
         with (
-            mock.patch("infrastructure.http.remote_fetch.proxy_bypass", return_value=True),
-            mock.patch("infrastructure.http.remote_fetch.getproxies") as getproxies_mock,
+            mock.patch("storage.remote_fetch.proxy_bypass", return_value=True),
+            mock.patch("storage.remote_fetch.getproxies") as getproxies_mock,
         ):
             fetcher.fetch(
                 "https://8.8.8.8/file",
@@ -431,7 +431,7 @@ class PinnedTransportTest(unittest.TestCase):
 
     def test_direct_https_pins_ip_and_preserves_sni_and_certificate_name(self) -> None:
         response = _FakeResponse([b"ok"])
-        with mock.patch("infrastructure.http.remote_fetch.HTTPSConnectionPool") as pool_factory:
+        with mock.patch("storage.remote_fetch.HTTPSConnectionPool") as pool_factory:
             pool_factory.return_value.request.return_value = response
             result = self.transport.request(
                 self.target,
@@ -455,7 +455,7 @@ class PinnedTransportTest(unittest.TestCase):
 
     def test_http_proxy_receives_only_the_validated_ip_target(self) -> None:
         response = _FakeResponse([b"ok"])
-        with mock.patch("infrastructure.http.remote_fetch.ProxyManager") as manager_factory:
+        with mock.patch("storage.remote_fetch.ProxyManager") as manager_factory:
             manager_factory.return_value.request.return_value = response
             result = self.transport.request(
                 self.target,
@@ -482,7 +482,7 @@ class PinnedTransportTest(unittest.TestCase):
 
     def test_socks_proxy_receives_only_the_validated_ip_target(self) -> None:
         response = _FakeResponse([b"ok"])
-        with mock.patch("infrastructure.http.remote_fetch.SOCKSProxyManager") as manager_factory:
+        with mock.patch("storage.remote_fetch.SOCKSProxyManager") as manager_factory:
             manager_factory.return_value.request.return_value = response
             result = self.transport.request(
                 self.target,

@@ -623,7 +623,7 @@ def display_results(credentials):
 
 def save_config(credentials):
     """将捕获的凭据写入 config/settings.yaml 和 config/private_key.pem"""
-    from infrastructure.oopz.credentials import save_credentials
+    from oopz.credentials import save_credentials
 
     saved = save_credentials(credentials, require_private_key=False)
     pem = credentials.get("private_key_pem")

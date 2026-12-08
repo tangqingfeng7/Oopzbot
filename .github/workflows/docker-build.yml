@@ -137,7 +137,7 @@ jobs:
           import os
           from pathlib import Path
           import yaml
-          from interfaces.web.web_player_config import persist_admin_uids
+          from web.config import persist_admin_uids
 
           assert os.getuid() == int(os.environ["EXPECTED_UID"])
           assert os.getgid() == int(os.environ["EXPECTED_GID"])

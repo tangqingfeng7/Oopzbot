@@ -14,7 +14,7 @@ if PROJECT_ROOT not in sys.path:
 if SRC_ROOT not in sys.path:
     sys.path.insert(0, SRC_ROOT)
 
-from infrastructure.runtime.plugin_runtime import create_plugin_scaffold  # noqa: E402
+from plugin_host import create_plugin_scaffold  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:

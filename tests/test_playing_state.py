@@ -16,11 +16,11 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-import interfaces.web.web_player_config as cfg  # noqa: E402
-from application.services.interaction.common_command_service import (  # noqa: E402
+import web.config as cfg  # noqa: E402
+from bot.common_commands import (  # noqa: E402
     CommonCommandService,
 )
-from infrastructure.oopz.playing_state import (  # noqa: E402
+from oopz.playing_state import (  # noqa: E402
     PlayingStateManager,
     build_music_activity,
     normalize_display_type,
@@ -50,7 +50,7 @@ def _last_payload(request: AsyncMock) -> dict:
 
 
 def _admin_client() -> TestClient:
-    from interfaces.web.admin.config import router
+    from web.admin.config import router
 
     app = FastAPI()
     app.include_router(router)
@@ -226,8 +226,8 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         patch_body = {"playing_state": {"default_display": "GAME", "default_text": "新动态"}}
         with (
             _admin_client() as client,
-            patch("interfaces.web.admin.config._get_sender", return_value=sender),
-            patch("interfaces.web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
+            patch("web.admin.config._get_sender", return_value=sender),
+            patch("web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
             patch.object(
                 cfg.settings_store, "replace_text_files_atomically",
                 wraps=cfg.settings_store.replace_text_files_atomically,
@@ -248,8 +248,8 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
     def test_offline_admin_validates_whole_patch_before_saving(self) -> None:
         with (
             _admin_client() as client,
-            patch("interfaces.web.admin.config._get_sender", return_value=None),
-            patch("interfaces.web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
+            patch("web.admin.config._get_sender", return_value=None),
+            patch("web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
             patch.object(cfg, "persist_config_updates") as write,
         ):
             invalid = {"default_display": "MUSIC", "default_text": "歌" * 65}
@@ -417,7 +417,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         sender.playing_state = PlayingStateManager(sender)
         with (
             _admin_client() as client,
-            patch("interfaces.web.admin.config._get_sender", return_value=sender),
+            patch("web.admin.config._get_sender", return_value=sender),
             patch.object(cfg, "persist_config_updates") as persist_mock,
         ):
             response = client.post("/admin/api/playing-state", json={
@@ -487,7 +487,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("#116 绝区零", sender.send_message.await_args.args[0])
 
     async def test_probe_game_icon_preset_and_remote_restore(self) -> None:
-        from interfaces.web.admin.config import admin_probe_playing_state_icon
+        from web.admin.config import admin_probe_playing_state_icon
 
         sender, request = _fake_transport()
         sender.bot.config = SimpleNamespace(person_uid="bot-uid")
@@ -507,7 +507,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         await manager.sync()
         request.reset_mock()
 
-        with patch("interfaces.web.admin.config._get_sender", return_value=sender):
+        with patch("web.admin.config._get_sender", return_value=sender):
             # 预设命中：零远程请求
             r_preset = await admin_probe_playing_state_icon(game_id=116)
             self.assertEqual(r_preset.status_code, 200)
@@ -534,7 +534,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         manager = PlayingStateManager(sender)
         await manager.on_song_started({"name": "歌曲 A"})
         request.side_effect = [_response(), _response(503), _response()]
-        with patch.dict("infrastructure.oopz.playing_state._PROBED_ICON_CACHE", clear=True):
+        with patch.dict("oopz.playing_state._PROBED_ICON_CACHE", clear=True):
             preview = await manager.probe_game_icon(999251)
             self.assertTrue(preview["found"])
             self.assertFalse(preview["restored"])

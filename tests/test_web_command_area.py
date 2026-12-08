@@ -12,15 +12,15 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from domain.playback import (  # noqa: E402
+from music.web_command import (  # noqa: E402
     AreaId,
     AreaWebCommand,
     GlobalWebCommand,
     PlaybackSessionSnapshot,
     WebCommandDecodeError,
 )
-from infrastructure.redis.keys import decode_web_command, encode_web_command  # noqa: E402
-from infrastructure.redis.protocol import RedisPipeline  # noqa: E402
+from storage.redis_keys import decode_web_command, encode_web_command  # noqa: E402
+from storage.redis_protocol import RedisPipeline  # noqa: E402
 
 
 class EncodeDecodeTest(unittest.TestCase):
@@ -135,7 +135,7 @@ class EncodeDecodeTest(unittest.TestCase):
 
 class CommandAreaGateTest(unittest.TestCase):
     def _handler(self, current_area) -> Any:
-        from infrastructure.music.handler import MusicHandler
+        from music.handler import MusicHandler
 
         handler = MusicHandler.__new__(MusicHandler)  # 跳过 __init__ 的重量级构造
         handler._voice_channel_area = current_area
@@ -169,7 +169,7 @@ class ConsumeWebCommandTest(unittest.IsolatedAsyncioTestCase):
     """直接测进程内 dispatch_web_command 的域隔离与快照锁语义。"""
 
     def _handler(self, current_area) -> Any:
-        from infrastructure.music.handler import MusicHandler
+        from music.handler import MusicHandler
 
         handler = MusicHandler.__new__(MusicHandler)
         handler._voice_channel_area = current_area
@@ -261,7 +261,7 @@ class ConsumeWebCommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(handler._voice_channel_area, "area-B")
 
     async def test_only_current_audio_start_publishes_the_song(self) -> None:
-        from infrastructure.music.playback_engine import PlaybackEngine
+        from music.playback_engine import PlaybackEngine
 
         handler = self._handler("area-A")
         handler._voice_channel_id = "voice-A"
@@ -287,8 +287,8 @@ class ConsumeWebCommandTest(unittest.IsolatedAsyncioTestCase):
         handler.playback.notify_playing_state_started.assert_called_once_with({"name": "B", "platform": "qq"})
 
     async def test_stale_stream_task_cannot_play_in_new_area(self) -> None:
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.playback_engine import PlaybackEngine
+        from music.handler import MusicHandler
+        from music.playback_engine import PlaybackEngine
 
         handler = MusicHandler.__new__(MusicHandler)
         handler._playback_lock = asyncio.Lock()
@@ -310,8 +310,8 @@ class ConsumeWebCommandTest(unittest.IsolatedAsyncioTestCase):
         handler.voice.play_audio.assert_not_called()
 
     async def test_stale_stream_task_cannot_override_new_song_in_same_area(self) -> None:
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.playback_engine import PlaybackEngine
+        from music.handler import MusicHandler
+        from music.playback_engine import PlaybackEngine
 
         handler = MusicHandler.__new__(MusicHandler)
         handler._playback_lock = asyncio.Lock()
@@ -366,7 +366,7 @@ class ProducerCarriesAreaTest(unittest.IsolatedAsyncioTestCase):
             return True
 
     def _service(self, recorder: _Recorder):
-        from application.services.playback.control_service import PlaybackControlService
+        from music.control_service import PlaybackControlService
 
         return PlaybackControlService(
             recorder,
@@ -445,7 +445,7 @@ class ProducerCarriesAreaTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.dispatched, [])
 
     async def test_area_action_fails_cleanly_when_music_dispatcher_missing(self) -> None:
-        from application.services.playback.control_service import PlaybackControlService
+        from music.control_service import PlaybackControlService
 
         r = self._Recorder()
         service = PlaybackControlService(r, command_dispatcher=None)
@@ -455,12 +455,12 @@ class ProducerCarriesAreaTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("未就绪", str(result["error"]))
 
     async def test_web_next_dequeue_error_preserves_current_song_and_distinguishes_empty_queue(self) -> None:
-        from application.services.playback.control_service import PlaybackControlService
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.playback_engine import PlaybackEngine
-        from infrastructure.music.web_control import WebControlExecutor
-        from infrastructure.redis.memory_fallback import _InMemoryRedis
-        from infrastructure.redis.music_queue import QueueManager
+        from music.control_service import PlaybackControlService
+        from music.handler import MusicHandler
+        from music.playback_engine import PlaybackEngine
+        from music.web_control import WebControlExecutor
+        from storage.memory_fallback import _InMemoryRedis
+        from storage.music_queue import QueueManager
 
         mem = _InMemoryRedis()
         qa = QueueManager("area-A")
@@ -535,7 +535,7 @@ class ProducerCarriesAreaTest(unittest.IsolatedAsyncioTestCase):
 
         # 3. 真实空队列：停止播放并明确返回 empty=True, switched=False
         await qa.set_play_mode("list")
-        with mock.patch("infrastructure.music.handler._music_auto_play_enabled", return_value=False):
+        with mock.patch("music.handler._music_auto_play_enabled", return_value=False):
             res_empty = await service.control(action="next", payload={}, area="area-A")
         self.assertTrue(res_empty["ok"])
         self.assertFalse(res_empty["switched"])

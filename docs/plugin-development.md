@@ -19,10 +19,10 @@ Oopz Bot 的插件不再放在主项目源码目录中，而是按需从云端�
 
 ## 2. 插件 Python SDK
 
-主程序提供稳定的基础契约与共享基类，无需在插件仓库重复造轮子：
+主程序提供统一的插件 SDK 入口，无需在插件仓库重复造轮子：
 
-- 核心契约：`from domain.plugins.base import BotModule, PluginCommandCapabilities, PluginConfig, PluginConfigField, PluginConfigSpec, PluginHelpTopic, PluginMetadata`
-- 运行时 SDK：`from infrastructure.runtime.plugin_runtime.sdk import PluginCommandMixin, IntervalWorker, JsonHttpClient, HeadlessBrowser`
+- 推荐统一导入：`from plugin_host.sdk import BotModule, PluginCommandCapabilities, PluginCommandMixin, PluginConfig, PluginConfigField, PluginConfigSpec, PluginHelpTopic, PluginMetadata, IntervalWorker, JsonHttpClient, HeadlessBrowser, ManagedHttpClient, get_logger, Msg`
+- 兼容说明：已发布旧插件中的 `domain.plugins.*` / `infrastructure.*` / `interfaces.web.*` 路径由插件加载器在运行时按需转发，新插件统一使用 `plugin_host.sdk`。
 
 基本约定：
 

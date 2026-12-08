@@ -18,8 +18,8 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 
-import infrastructure.config.settings as settings_store  # noqa: E402
-import interfaces.web.web_player_config as cfg  # noqa: E402
+import core.settings as settings_store  # noqa: E402
+import web.config as cfg  # noqa: E402
 
 
 class WebPlayerConfigPersistTest(unittest.TestCase):
@@ -60,7 +60,7 @@ class WebPlayerConfigPersistTest(unittest.TestCase):
             self.assertEqual(yaml.safe_load(path.read_text(encoding="utf-8"))["music"]["default_volume"], 50)
 
     def test_invalid_patch_and_file_reload_leave_all_live_settings_intact(self) -> None:
-        from infrastructure.config.area_config import get_area_registry
+        from core.area_config import get_area_registry
 
         before = copy.deepcopy(settings_store.SECTION_CONTAINERS)
         locked = settings_store.get_env_locked_fields()
@@ -385,7 +385,7 @@ class WebPlayerConfigPersistTest(unittest.TestCase):
         self.assertTrue(docker_patterns <= dockerignore)
 
     def test_reload_config_refreshes_running_area_config_registry(self) -> None:
-        from infrastructure.config.area_config import get_area_registry
+        from core.area_config import get_area_registry
 
         saved_areas = copy.deepcopy(settings_store.AREA_CONFIGS)
         saved_locked = settings_store.get_env_locked_fields()

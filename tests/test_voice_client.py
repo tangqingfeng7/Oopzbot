@@ -9,10 +9,10 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from infrastructure.music.audio_playback import AudioPlayback  # noqa: E402
-from infrastructure.music.handler import MusicHandler  # noqa: E402
-from infrastructure.music.web_control import WebControlExecutor  # noqa: E402
-from infrastructure.oopz.voice_browser import ProjectBrowserVoiceTransport  # noqa: E402
+from music.audio_playback import AudioPlayback  # noqa: E402
+from music.handler import MusicHandler  # noqa: E402
+from music.web_control import WebControlExecutor  # noqa: E402
+from oopz.voice_browser import ProjectBrowserVoiceTransport  # noqa: E402
 
 
 class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
@@ -37,7 +37,7 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
             await self.controller.destroy()
 
     async def test_rejected_web_controls_leave_playback_unchanged(self) -> None:
-        from domain.playback import AreaId, AreaWebCommand
+        from music.web_command import AreaId, AreaWebCommand
 
         handler = Mock(voice=self.controller, _playback_lock=asyncio.Lock())
         handler._playback_snapshot_locked.return_value.area = AreaId("A")
@@ -249,7 +249,7 @@ class PlaybackEndDetectionTest(unittest.IsolatedAsyncioTestCase):
         self.voice.get_state = AsyncMock(return_value="playing")
         self.controller = AudioPlayback(self.voice, proxy_value=False)
         self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/mpeg"))
-        patcher = patch("infrastructure.music.audio_playback._PLAY_POLL_INTERVAL", 0.01)
+        patcher = patch("music.audio_playback._PLAY_POLL_INTERVAL", 0.01)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -427,7 +427,7 @@ class WarmupBeforeJoinTest(unittest.IsolatedAsyncioTestCase):
         self.voice.join.assert_awaited_once()
 
     async def test_join_gives_up_waiting_after_timeout(self) -> None:
-        with patch("infrastructure.music.audio_playback._WARMUP_WAIT_TIMEOUT", 0.05):
+        with patch("music.audio_playback._WARMUP_WAIT_TIMEOUT", 0.05):
             warm = asyncio.get_running_loop().create_task(self.controller.warmup())
             await self.started.wait()
 
@@ -694,7 +694,7 @@ class NeteaseDownloadConfigTest(unittest.IsolatedAsyncioTestCase):
             await self.controller.destroy()
 
     async def test_failed_preload_and_playback_share_download_attempts(self) -> None:
-        from infrastructure.config.settings import NETEASE_CLOUD
+        from core.settings import NETEASE_CLOUD
 
         url = "https://m703.music.126.net/next.mp3"
         fetch = Mock(side_effect=TimeoutError("timeout"))
@@ -715,8 +715,8 @@ class NeteaseDownloadConfigTest(unittest.IsolatedAsyncioTestCase):
     async def test_web_stop_cancels_inflight_preload_without_retry(self) -> None:
         import threading
 
-        from infrastructure.config.settings import NETEASE_CLOUD
-        from infrastructure.music.playback_engine import PlaybackEngine
+        from core.settings import NETEASE_CLOUD
+        from music.playback_engine import PlaybackEngine
 
         started = asyncio.Event()
         release = threading.Event()

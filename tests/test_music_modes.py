@@ -14,8 +14,8 @@ if str(SRC_ROOT) not in sys.path:
 
 from oopz_sdk.models import ImageAttachment  # noqa: E402
 
-import interfaces.web.web_player_config as cfg  # noqa: E402
-from infrastructure.music.handler import (  # noqa: E402
+import web.config as cfg  # noqa: E402
+from music.handler import (  # noqa: E402
     PLAY_MODE_AUTOPLAY,
     PLAY_MODE_LIST,
     PLAY_MODE_SHUFFLE,
@@ -23,7 +23,7 @@ from infrastructure.music.handler import (  # noqa: E402
     PLAY_MODE_STOP,
     MusicHandler,
 )
-from infrastructure.music.playback_engine import PlaybackEngine  # noqa: E402
+from music.playback_engine import PlaybackEngine  # noqa: E402
 
 
 class MusicModeTest(unittest.IsolatedAsyncioTestCase):
@@ -218,7 +218,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         q.client = AsyncMock(return_value=q_client)
         self.handler._web_link_released_due_to_idle = True
 
-        with patch("infrastructure.music.handler.set_active_area", new=AsyncMock()) as set_active_area:
+        with patch("music.handler.set_active_area", new=AsyncMock()) as set_active_area:
             await self.handler._mark_web_active_area("area-2", queue=q)
 
         set_active_area.assert_awaited_once_with("area-2", redis_client=q_client)
@@ -232,8 +232,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler._web_link_released_due_to_idle = True
 
         with (
-            patch("infrastructure.music.handler._web_player_link", new=AsyncMock(return_value="")),
-            patch("infrastructure.music.handler.set_active_area", new=AsyncMock()) as set_active_area,
+            patch("music.handler._web_player_link", new=AsyncMock(return_value="")),
+            patch("music.handler.set_active_area", new=AsyncMock()) as set_active_area,
         ):
             link = await self.handler._get_web_link(area="area-2")
 
@@ -255,7 +255,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
             "attachments": [],
         }
 
-        with patch.dict("infrastructure.music.handler.WEB_PLAYER_CONFIG", {"send_link_enabled": False}):
+        with patch.dict("music.handler.WEB_PLAYER_CONFIG", {"send_link_enabled": False}):
             text = await self.handler._build_song_request_text(song)
 
         self.assertNotIn("打开播放器", text)
@@ -275,7 +275,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
             "attachments": [],
         }
 
-        with patch.dict("infrastructure.music.handler.WEB_PLAYER_CONFIG", {"send_link_enabled": True}):
+        with patch.dict("music.handler.WEB_PLAYER_CONFIG", {"send_link_enabled": True}):
             text = await self.handler._build_song_request_text(song)
 
         self.assertTrue(text.startswith("测试用户 点播了"))
@@ -312,9 +312,9 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
             texts.append(await self.handler._build_song_request_text(song))
 
         with (
-            patch("infrastructure.music.handler._web_player_link", new=AsyncMock(return_value="[player](https://example.test)")),
-            patch("infrastructure.music.handler.set_active_area", new=AsyncMock()) as set_active_area,
-            patch.dict("infrastructure.music.handler.WEB_PLAYER_CONFIG", {"send_link_enabled": True}),
+            patch("music.handler._web_player_link", new=AsyncMock(return_value="[player](https://example.test)")),
+            patch("music.handler.set_active_area", new=AsyncMock()) as set_active_area,
+            patch.dict("music.handler.WEB_PLAYER_CONFIG", {"send_link_enabled": True}),
         ):
             worker = asyncio.create_task(finish_old_request())
             await asyncio.wait_for(old_request_ready.wait(), timeout=1)
@@ -341,8 +341,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with (
-            patch("infrastructure.music.handler._web_player_link", new=AsyncMock(return_value="[player](https://example.test)")),
-            patch("infrastructure.music.handler.set_active_area", new=AsyncMock()) as set_active_area,
+            patch("music.handler._web_player_link", new=AsyncMock(return_value="[player](https://example.test)")),
+            patch("music.handler.set_active_area", new=AsyncMock()) as set_active_area,
         ):
             await self.handler._mark_web_active_area("area-B", queue=queue)
             text = await self.handler.playback.build_now_playing_text("正在播放", song)
@@ -363,8 +363,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with (
-            patch("infrastructure.music.handler.ImageCache.get_by_source", new=AsyncMock(return_value=None)),
-            patch("infrastructure.music.handler.ImageCache.save", new=AsyncMock(return_value=7)) as save,
+            patch("music.handler.ImageCache.get_by_source", new=AsyncMock(return_value=None)),
+            patch("music.handler.ImageCache.save", new=AsyncMock(return_value=7)) as save,
         ):
             attachments, image_cache_id, cache_hit = await self.handler._resolve_song_attachments(song)
 
@@ -386,8 +386,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler.sender.upload_image_from_url.side_effect = RuntimeError("请求失败")
         song = {"platform": "netease", "song_id": "1", "cover": "https://example.test/cover", "attachments": [{"fileKey": "existing"}]}
         with (
-            patch("infrastructure.music.handler.ImageCache.get_by_source", new=AsyncMock(return_value=None)),
-            patch("infrastructure.music.handler.ImageCache.save", new=AsyncMock()) as save,
+            patch("music.handler.ImageCache.get_by_source", new=AsyncMock(return_value=None)),
+            patch("music.handler.ImageCache.save", new=AsyncMock()) as save,
             self.assertLogs("Music", level="WARNING"),
         ):
             result = await self.handler._resolve_song_attachments(song)
@@ -399,8 +399,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         song = {"platform": "netease", "song_id": "1", "cover": "https://example.test/cover"}
         cached = {"id": 7, "attachment_data": {"fileKey": "cached"}}
         with (
-            patch("infrastructure.music.handler.ImageCache.get_by_source", new=AsyncMock(return_value=cached)),
-            patch("infrastructure.music.handler.ImageCache.increment_use", new=AsyncMock()),
+            patch("music.handler.ImageCache.get_by_source", new=AsyncMock(return_value=cached)),
+            patch("music.handler.ImageCache.increment_use", new=AsyncMock()),
         ):
             result = await self.handler._resolve_song_attachments(song)
         self.assertEqual(result, ([cached["attachment_data"]], 7, True))
@@ -496,7 +496,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler.playback.is_playing = AsyncMock(return_value=True)
         self.handler.names = Mock()
 
-        with patch.dict("infrastructure.music.handler.OOPZ_CONFIG", {"person_uid": "bot-uid"}):
+        with patch.dict("music.handler.OOPZ_CONFIG", {"person_uid": "bot-uid"}):
             result = await self.handler._check_and_enter_voice_channel(
                 user="user-1", channel="text-1", area="area-1",
             )
@@ -518,7 +518,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler.names = Mock()
         self.handler.names.channel = Mock(return_value="语音频道")
 
-        with patch.dict("infrastructure.music.handler.OOPZ_CONFIG", {"person_uid": "bot-uid"}):
+        with patch.dict("music.handler.OOPZ_CONFIG", {"person_uid": "bot-uid"}):
             result = await self.handler._check_and_enter_voice_channel(
                 user="user-1", channel="text-1", area="area-1",
             )
@@ -579,8 +579,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler.sender.send_message.assert_called_once()
 
     async def test_short_track_remains_busy_until_loading_finishes_then_switch_clears_old_area(self):
-        from infrastructure.redis.memory_fallback import _InMemoryRedis
-        from infrastructure.redis.music_queue import QueueManager
+        from storage.memory_fallback import _InMemoryRedis
+        from storage.music_queue import QueueManager
 
         queue = QueueManager("area-1")
         queue.client = AsyncMock(return_value=_InMemoryRedis())
@@ -597,7 +597,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         h.sender = Mock(playing_state=None)
         await h.playback.set_current_song({"name": "短曲", "duration_ms": 30000}, "area-1", queue)
         await queue.add_to_queue({"name": "待播"})
-        with patch("infrastructure.music.playback_engine.time.time", return_value=time.time() + 31):
+        with patch("music.playback_engine.time.time", return_value=time.time() + 31):
             self.assertTrue(await h.playback.is_playing(queue))
             self.assertTrue((await h.enter_voice_channel("vc-B", "area-2"))["busy"])
         h.voice.service.leave.assert_not_awaited()
@@ -749,8 +749,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler.voice.service.join.assert_not_awaited()
 
     async def test_chat_and_web_manual_next_share_shuffle_single_and_stop_mode_rules(self) -> None:
-        from domain.playback import AreaId, AreaWebCommand
-        from infrastructure.music.web_control import WebControlExecutor
+        from music.web_command import AreaId, AreaWebCommand
+        from music.web_control import WebControlExecutor
 
         self.handler.voice = Mock(available=True, service=Mock(stop=AsyncMock()))
         self.handler.voice.set_playing = Mock()

@@ -54,11 +54,11 @@ NeteaseCloud API (:3000)
                 storage (aiosqlite 持久连接 + 版本化建表升级)
 
   ┌──────────────────────────┐  进程内直接调用 ┌──────────────────────┐
-  │ interfaces/web           │◄──────────────►│ infrastructure/music │
+  │ src/web/                 │◄──────────────►│ src/music/           │
   │  ├ runtime.py (共享对象) │ 控制播放 /      │  ├ handler.py        │
-  │  ├ web_player.py         │ 推送播放状态    │  └ playback_engine.py│
+  │  ├ player.py             │ 推送播放状态    │  └ playback_engine.py│
   │  └ admin/ (后台接口)     │ 共用音乐平台缓存 │                      │
-  │    (FastAPI :8080)       │                │  voice_browser.py    │
+  │    (FastAPI :8080)       │                │  oopz/voice_browser  │
   └──────────┬───────────────┘                └──────────┬───────────┘
              │                                           │
    ┌─────────┴──────────┐                        Agora RTC (语音频道)
@@ -87,7 +87,7 @@ NeteaseCloud API (:3000)
 | 前端 UI | React 19 + TypeScript + Framer Motion + Vite（源码都在 `ui/src/`，打包产物不进 Git，由 Docker 或 `deploy.py` 编出来） |
 | 队列与会话 | `redis.asyncio`（播放队列、播放状态、屏幕共享和后台会话），Redis 挂了会临时切到内存，恢复后再切回来 |
 | 数据库 | `aiosqlite` 持久连接（WAL 模式 + `user_version` 版本升级），核心和插件各自管自己的表 |
-| HTTP 客户端 | aiohttp（`infrastructure/http/async_client.py` 统一管连接池、代理和超时） |
+| HTTP 客户端 | aiohttp（`storage/http_client.py` 统一管连接池、代理和超时） |
 | 加密签名 | cryptography（RSA PKCS1v15 + SHA256），由 SDK 完成 |
 | 音乐 API | NeteaseCloudMusicApi（Node.js） |
 | 语音推流 | Agora Web SDK（优先 Playwright，不行再退回 Selenium） |
@@ -105,34 +105,21 @@ NeteaseCloud API (:3000)
 │   ├── private_key.pem                  # RSA 私钥
 │   └── plugins/<插件名>/                 # 插件配置
 │
-├── src/                                 # 核心代码，按职责分四个目录
-│   ├── domain/                          # 纯业务规则、数据结构和插件接口定义
-│   │   ├── community/                   # 社区和域相关模型
-│   │   ├── playback/                    # 播放命令和规则
-│   │   ├── plugins/                     # 插件基类和配置规范
-│   │   └── routing/                     # 命令匹配和帮助分组
-│   ├── application/                     # 启动组装和主要业务流程
-│   │   ├── bootstrap.py                 # 启动时把各模块串起来
-│   │   ├── runtime.py                   # 主程序启停流程
-│   │   ├── lifecycle/                   # 后台任务、Oopz 会话、配置热更新、优雅退出
-│   │   └── services/                    # 路由、社区管理、播放控制、安全撤回等具体功能
-│   ├── infrastructure/                  # 对接外部服务和底层工具
-│   │   ├── config/                      # settings.yaml / private_key.pem 读写、域配置、路径、日志
-│   │   ├── storage/                     # SQLite 持久连接、表升级、OneBot 迁移
-│   │   ├── redis/                       # Redis 客户端、内存兜底、音乐队列和键名
-│   │   ├── http/                        # 共享 aiohttp 连接池、代理规则和远端抓取安全检查
-│   │   ├── runtime/                     # 运行状态、缓存、分片消息分发和插件加载管理
-│   │   ├── oopz/                        # Oopz 连接、发消息、凭据保存、名称缓存、在玩状态、voice_browser.py
-│   │   └── music/                       # handler.py、playback_engine.py、audio_playback.py、多平台音乐实现
-│   └── interfaces/                      # 对外入口
-│       ├── bot/                         # 接频道消息和命令
-│       └── web/                         # FastAPI 路由和页面
-│           ├── runtime.py               # 集中放 Web 用到的共享对象
-│           ├── web_player.py            # 创建 FastAPI 应用、登录校验、播放器接口和 /api/stream 推送
-│           ├── web_player_config.py     # Web 和后台配置热更新、写回磁盘
-│           ├── web_link_token.py        # 播放器访问链接令牌
-│           ├── plugin_routes.py         # 动态挂载插件页面和后台导航
-│           └── admin/                   # 后台各模块接口（登录/配置/音乐/成员/帖子/插件）
+├── src/                                 # 核心代码，按 8 个业务模块平铺
+│   ├── app/                             # 启动组装、Oopz 会话、后台服务、消息分发与优雅退出
+│   ├── core/                            # settings.yaml / private_key.pem 读写、域配置、路径、日志、常量
+│   ├── storage/                         # SQLite、OneBot 迁移、Redis 与内存兜底、队列、HTTP 与安全抓取
+│   ├── oopz/                            # Oopz 连接、发消息、凭据保存、名称缓存、在玩状态、voice_browser.py
+│   ├── music/                           # handler.py、playback_engine.py、audio_playback.py、多平台源与控制
+│   ├── bot/                             # 命令入口与路由、权限、成员/角色、入域通知/邀请、帮助、体检、撤回
+│   ├── plugin_host/                     # 插件基类/配置/SDK、加载器、注册表、云端市场、脚手架与管理服务
+│   └── web/                             # FastAPI 应用与后台
+│       ├── runtime.py                   # 集中放 Web 用到的共享对象
+│       ├── player.py                    # 创建 FastAPI 应用、登录校验、播放器接口和 /api/stream 推送
+│       ├── config.py                    # Web 和后台配置热更新、写回磁盘
+│       ├── link_token.py                # 播放器访问链接令牌
+│       ├── plugin_routes.py             # 动态挂载插件页面和后台导航
+│       └── admin/                       # 后台按资源平铺的路由（登录/配置/音乐/成员/域/帖子/频道/插件）
 │
 ├── ui/                                  # 主程序前端
 │   ├── package.json                     # 打包脚本
@@ -154,47 +141,47 @@ NeteaseCloud API (:3000)
 
 ### Oopz 通信层
 
-平台协议（签名、WebSocket、事件模型、OneBot 适配器）由安装的 `oopz-sdk` 提供，语音推流页面放在 `src/infrastructure/oopz/assets/voice/agora_player.html`。
+平台协议（签名、WebSocket、事件模型、OneBot 适配器）由安装的 `oopz-sdk` 提供，语音推流页面放在 `src/oopz/assets/voice/agora_player.html`。
 
 项目自己维护的适配层：
 
 | 模块 | 做什么 |
 |------|------|
-| `infrastructure/oopz/sender_gateway.py` | 封装发消息、默认频道、按域公告样式、上传图片、自动撤回和域管理操作 |
-| `application/lifecycle/oopz_session.py` | 组装 `OopzConfig`，管 SDK 启停和事件回调；凭据缺失或快过期时自动重登 |
-| `infrastructure/oopz/connection.py` | 管 HTTP/WebSocket 代理、超时、断线探活和频道变更后的缓存清理 |
-| `infrastructure/oopz/voice_browser.py` | 语音推流浏览器管理（Playwright 优先，Selenium 兜底），浏览器挂了自动拉起并重新进频道 |
-| `infrastructure/oopz/credentials.py` | 把凭据原子写进 `config/settings.yaml` 和 `config/private_key.pem`，写一半失败会回滚 |
+| `oopz/sender_gateway.py` | 封装发消息、默认频道、按域公告样式、上传图片、自动撤回和域管理操作 |
+| `app/oopz_session.py` | 组装 `OopzConfig`，管 SDK 启停和事件回调；凭据缺失或快过期时自动重登 |
+| `oopz/connection.py` | 管 HTTP/WebSocket 代理、超时、断线探活和频道变更后的缓存清理 |
+| `oopz/voice_browser.py` | 语音推流浏览器管理（Playwright 优先，Selenium 兜底），浏览器挂了自动拉起并重新进频道 |
+| `oopz/credentials.py` | 把凭据原子写进 `config/settings.yaml` 和 `config/private_key.pem`，写一半失败会回滚 |
 
 SDK 遇到非 200、空返回或业务失败时直接抛 `OopzApiError`，限流抛 `OopzRateLimitError`。
 
 ### 异步代码的设计原则
 
 1. **同步地方只读缓存，不做网络/数据库请求**。属性之类不能 `await` 的地方，拆成同步版（读缓存）和异步版（发请求并回写缓存）。
-2. **外部请求都要带超时**。超时统一配在 `ClientSession`（`infrastructure/http/async_client.py`）、`SafeRemoteFetcher` 或单次请求上，避免外部接口无响应时拖死事件循环。
+2. **外部请求都要带超时**。超时统一配在 `ClientSession`（`storage/http_client.py`）、`SafeRemoteFetcher` 或单次请求上，避免外部接口无响应时拖死事件循环。
 
 ### Music 模块（组合替代继承）
 
 | 模块 | 做什么 |
 |------|------|
-| `infrastructure/music/handler.py` | `MusicHandler`：搜歌、多域队列、喜欢列表缓存、直接响应网页控制指令、通知播放状态变化 |
-| `infrastructure/music/playback_engine.py` | `PlaybackEngine`：不再用 Mixin 继承，直接组合进 `MusicHandler`，负责下载预加载、推流、自动切歌和生成播放器链接 |
-| `infrastructure/music/audio_playback.py` | 控制语音播放器的播放、暂停、跳转和音量 |
-| `infrastructure/music/platform.py` | `PlatformRegistry`：统一管理网易云、QQ、B站平台，Bot 和 Web 共用同一份实例和缓存 |
+| `music/handler.py` | `MusicHandler`：搜歌、多域队列、喜欢列表缓存、直接响应网页控制指令、通知播放状态变化 |
+| `music/playback_engine.py` | `PlaybackEngine`：不再用 Mixin 继承，直接组合进 `MusicHandler`，负责下载预加载、推流、自动切歌和生成播放器链接 |
+| `music/audio_playback.py` | 控制语音播放器的播放、暂停、跳转和音量 |
+| `music/platform.py` | `PlatformRegistry`：统一管理网易云、QQ、B站平台，Bot 和 Web 共用同一份实例和缓存 |
 
 ### Web 与管理后台模块
 
 | 模块 | 做什么 |
 |------|------|
-| `interfaces/web/runtime.py` | `WebRuntimeState`：把 Web 要用到的发送器、音乐模块、插件、Redis 和播放器状态推送集中放一起，不靠模块全局变量 |
-| `interfaces/web/web_player.py` | `create_web_app()` 工厂函数、权限拦截中间件、播放器 `/api/*` 和 `/api/stream` 实时推送 |
-| `interfaces/web/admin/` | 后台路由装配（`create_admin_router()`）与各功能路由（登录和导航 `/admin/api/nav`、配置、音乐、成员、帖子、插件） |
-| `interfaces/web/web_player_config.py` | 配置校验、`config/settings.yaml` 原子保存和热更新 |
+| `web/runtime.py` | `WebRuntimeState`：把 Web 要用到的发送器、音乐模块、插件、Redis 和播放器状态推送集中放一起，不靠模块全局变量 |
+| `web/player.py` | `create_web_app()` 工厂函数、权限拦截中间件、播放器 `/api/*` 和 `/api/stream` 实时推送 |
+| `web/admin/` | 后台路由装配（`create_admin_router()`）与按资源平铺的路由（登录、配置、音乐、成员、域、帖子、频道、插件） |
+| `web/config.py` | 配置校验、`config/settings.yaml` 原子保存和热更新 |
 | `data/plugins/screen_share/` | 云端屏幕共享插件（按需安装），动态挂页面和后台接口，用 Redis 管会话、签发声网 Token |
 
 ## 数据库表结构
 
-`src/infrastructure/storage/database.py` 复用持久的 `aiosqlite` 连接，并用 `PRAGMA user_version` 管理表结构升级。核心只建下面前 5 张表，插件各自的表在插件加载时自己建：
+`src/storage/database.py` 复用持久的 `aiosqlite` 连接，并用 `PRAGMA user_version` 管理表结构升级。核心只建下面前 5 张表，插件各自的表在插件加载时自己建：
 
 | 表名 | 归属 | 用途 | 关键字段 |
 |------|------|------|----------|
@@ -229,11 +216,11 @@ Nginx / OpenResty (:80 HTTP, :443 HTTPS)
   │  = /api/stream → bot:8080 (SSE，关闭代理缓冲)
   │  /admin/api/overview/stream → bot:8080 (SSE，关闭代理缓冲)
   ▼
-interfaces/web/web_player.py (create_web_app + WebRuntimeState)
+web/player.py (create_web_app + WebRuntimeState)
   │  ├── 读写 Redis：music:<area>:current / queue / play_state / play_mode, music:volume
   │  └── 进程内直接调 MusicHandler.dispatch_web_command → PlaybackEngine
   ▼
-SDK Voice → infrastructure/oopz/voice_browser.py → agora_player.html（崩了自动恢复）
+SDK Voice → oopz/voice_browser.py → agora_player.html（崩了自动恢复）
   │  Agora Web SDK：推流/暂停/跳转/音量
   ▼
 Agora RTC (语音频道)

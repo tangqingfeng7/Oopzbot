@@ -24,14 +24,14 @@ from oopz_sdk import OopzBot  # noqa: E402
 from oopz_sdk.models import Message  # noqa: E402
 from oopz_sdk.testing.factories import make_config  # noqa: E402
 
-from application.lifecycle.oopz_session import OopzSession  # noqa: E402
-from application.services.area_invite_inbox import (  # noqa: E402
+from app.oopz_session import OopzSession  # noqa: E402
+from bot.area_invite_inbox import (  # noqa: E402
     capture_private_area_invites,
     extract_area_invite_codes,
 )
-from infrastructure.oopz.sender_gateway import SenderGateway  # noqa: E402
-from infrastructure.storage import database  # noqa: E402
-from infrastructure.storage.database import AreaInviteRequestDB, init_database  # noqa: E402
+from oopz.sender_gateway import SenderGateway  # noqa: E402
+from storage import database  # noqa: E402
+from storage.database import AreaInviteRequestDB, init_database  # noqa: E402
 
 INVITE_DETAIL = {
     "status": "INVITE_NORMAL",
@@ -115,7 +115,7 @@ class PrivateInviteCaptureTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with (
-            patch("application.services.area_invite_inbox.get_resolver", return_value=resolver),
+            patch("bot.area_invite_inbox.get_resolver", return_value=resolver),
             patch.object(AreaInviteRequestDB, "upsert_pending", new=AsyncMock()) as save,
         ):
             captured = await capture_private_area_invites(sender, message)
@@ -162,8 +162,8 @@ class PrivateInviteCaptureTest(unittest.IsolatedAsyncioTestCase):
         gateway = OopzSession(on_private_message=AsyncMock())
         bot = Mock()
         with (
-            patch("application.lifecycle.oopz_session.OopzBot", return_value=bot),
-            patch("application.lifecycle.oopz_session.install_project_transports"),
+            patch("app.oopz_session.OopzBot", return_value=bot),
+            patch("app.oopz_session.install_project_transports"),
         ):
             gateway._create_bot(Mock(), None, None)
         bot.on_private_message.assert_called_once_with(gateway._handle_sdk_private_message)
@@ -202,7 +202,7 @@ class AreaInvitePersistenceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await AreaInviteRequestDB.list_pending(), [])
 
     async def test_unverified_invite_captured_on_timeout_and_resolved_on_list_and_expiry_persisted(self) -> None:
-        from application.services.area_invite_inbox import UNVERIFIED_INVITE_STATUS
+        from bot.area_invite_inbox import UNVERIFIED_INVITE_STATUS
 
         sender = SimpleNamespace(
             get_area_invite_detail=AsyncMock(side_effect=TimeoutError("codeDetail timeout")),
@@ -212,7 +212,7 @@ class AreaInvitePersistenceTest(unittest.IsolatedAsyncioTestCase):
             ensure_users=AsyncMock(return_value={"user-1": "邀请人"}),
             user_cached=Mock(return_value="邀请人"),
         )
-        with patch("application.services.area_invite_inbox.get_resolver", return_value=resolver):
+        with patch("bot.area_invite_inbox.get_resolver", return_value=resolver):
             captured = await capture_private_area_invites(
                 sender,
                 {
@@ -248,16 +248,16 @@ class AdminAreaInviteApiTest(unittest.TestCase):
     def setUp(self) -> None:
         if TestClient is None:
             self.skipTest(f"缺少 TestClient 依赖: {_TESTCLIENT_ERROR}")
-        import interfaces.web.web_player as web_player
+        import web.player as web_player
 
         self.web_player = web_player
-        import interfaces.web.web_rate_limit as web_rate_limit
+        import web.rate_limit as web_rate_limit
 
         web_rate_limit.reset_all()
         self.client = TestClient(web_player.app, client=("127.0.0.1", 50001))
 
     def _request(self, sender, method: str, path: str, payload: dict | None = None):
-        import interfaces.web.admin.shared._runtime as runtime
+        import web.admin.shared._runtime as runtime
 
         with (
             patch.object(self.web_player.cfg, "admin_enabled", return_value=True),
@@ -301,7 +301,7 @@ class AdminAreaInviteApiTest(unittest.TestCase):
 
     def test_accept_reresolves_and_joins_server_supplied_area(self) -> None:
         sender = SimpleNamespace(get_area_invite_detail=AsyncMock(return_value=INVITE_DETAIL), bot=SimpleNamespace(areas=SimpleNamespace(get_joined_areas=AsyncMock(return_value=[]), enter_area=AsyncMock(return_value=SimpleNamespace(ok=True, message='')))))
-        import interfaces.web.admin.members._members as member_routes
+        import web.admin.members as member_routes
 
         with (
             patch.object(
@@ -347,7 +347,7 @@ class AdminAreaInviteApiTest(unittest.TestCase):
         sender.bot.areas.enter_area.assert_not_awaited()
 
     def test_list_rechecks_unverified_and_accept_persists_expired_status(self) -> None:
-        from application.services.area_invite_inbox import UNVERIFIED_INVITE_STATUS
+        from bot.area_invite_inbox import UNVERIFIED_INVITE_STATUS
 
         unverified_row = {
             **PENDING_ROW,

@@ -22,22 +22,23 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from domain.playback import AreaId, AreaWebCommand, GlobalWebCommand  # noqa: E402
-from infrastructure.music.platform import PlatformRegistry  # noqa: E402
-from infrastructure.redis.keys import (  # noqa: E402
+from music.platform import PlatformRegistry  # noqa: E402
+from music.web_command import AreaId, AreaWebCommand, GlobalWebCommand  # noqa: E402
+from storage.memory_fallback import _InMemoryRedis  # noqa: E402
+from storage.redis_keys import (  # noqa: E402
     CURRENT as KEY_CURRENT,
 )
-from infrastructure.redis.keys import (  # noqa: E402
+from storage.redis_keys import (  # noqa: E402
     QUEUE as KEY_QUEUE,
 )
-from infrastructure.redis.keys import (  # noqa: E402
+from storage.redis_keys import (  # noqa: E402
     WEB_TOKEN_COOKIE,
     area_key,
 )
-from infrastructure.redis.memory_fallback import _InMemoryRedis  # noqa: E402
-from interfaces.web import web_player, web_rate_limit  # noqa: E402
-from interfaces.web.plugin_routes import AdminNavItem, register_web  # noqa: E402
-from interfaces.web.runtime import WebRuntimeState  # noqa: E402
+from web import player as web_player  # noqa: E402
+from web import rate_limit as web_rate_limit  # noqa: E402
+from web.plugin_routes import AdminNavItem, register_web  # noqa: E402
+from web.runtime import WebRuntimeState  # noqa: E402
 
 
 class _FakeMusicStub:
@@ -378,7 +379,7 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         from fastapi import APIRouter
         from fastapi.responses import PlainTextResponse
 
-        from infrastructure.runtime.bot_runtime import PluginHost
+        from plugin_host.runtime import PluginHost
 
         rt_a = self._make_runtime(_InMemoryRedis())
         rt_b = self._make_runtime(_InMemoryRedis())
@@ -546,7 +547,7 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_player_link_and_legacy_entry_pin_area_against_active_area_switch(self) -> None:
         import re
 
-        from infrastructure.music import audio_playback
+        from music import audio_playback
 
         redis = await self._seed_player_redis("tok-pin", "area-A")
         await redis.rpush(
@@ -608,9 +609,9 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         import time
         from unittest.mock import Mock
 
-        from infrastructure.music.handler import PLAY_MODE_LIST, MusicHandler
-        from infrastructure.music.playback_engine import PlaybackEngine
-        from infrastructure.redis.music_queue import QueueManager
+        from music.handler import PLAY_MODE_LIST, MusicHandler
+        from music.playback_engine import PlaybackEngine
+        from storage.music_queue import QueueManager
 
         redis = await self._seed_player_redis("tok-end", "area-A")
         qa = QueueManager("area-A")
@@ -683,7 +684,7 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with (
-            patch("infrastructure.music.handler._music_auto_play_enabled", return_value=False),
+            patch("music.handler._music_auto_play_enabled", return_value=False),
             runtime.subscribe_playback("area-B") as other_area_event,
         ):
             stream_task = asyncio.create_task(app(scope, asgi_receive, asgi_send))
@@ -715,10 +716,10 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         import time
         from typing import cast
 
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.redis.memory_fallback import _InMemoryRedis
-        from infrastructure.redis.music_queue import QueueManager
-        from interfaces.web import web_link_token
+        from music.handler import MusicHandler
+        from storage.memory_fallback import _InMemoryRedis
+        from storage.music_queue import QueueManager
+        from web import link_token as web_link_token
 
         redis = _InMemoryRedis()
         q = QueueManager("area-1")
@@ -738,7 +739,7 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(web_link_token.KEY_WEB_ACCESS_TOKEN, redis._expires_at)
 
         # 2) 队列已空闲超时，后台重置令牌后应以新令牌签发时间为起点，不立即回收
-        with patch("infrastructure.music.handler.WEB_PLAYER_CONFIG", {"link_idle_release_seconds": 300}):
+        with patch("music.handler.WEB_PLAYER_CONFIG", {"link_idle_release_seconds": 300}):
             await web_link_token.clear_token(redis_client=redis)
             tok2 = await web_link_token.ensure_token(redis_client=redis, ttl_seconds=0)
             await handler._release_web_link_if_needed(queue=q)
@@ -764,9 +765,10 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await web_link_token.get_token(redis_client=redis), "")
 
     async def test_admin_player_link_includes_resolved_area_or_returns_warning(self) -> None:
-        from infrastructure.redis.memory_fallback import _InMemoryRedis
-        from interfaces.web import web_link_token, web_player
-        from interfaces.web.admin import music as admin_music
+        from storage.memory_fallback import _InMemoryRedis
+        from web import link_token as web_link_token
+        from web import player as web_player
+        from web.admin import music as admin_music
 
         redis = _InMemoryRedis()
         await web_link_token.clear_token(redis_client=redis)

@@ -20,34 +20,34 @@ for p in (str(REPO_ROOT), str(SRC_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from application.services.area_join_notifier import _run_join_poll_loop  # noqa: E402
-from application.services.community.target_resolution_service import (  # noqa: E402
+from bot.area_join_notifier import _run_join_poll_loop  # noqa: E402
+from bot.moderation_service import ModerationService  # noqa: E402
+from bot.target_resolution import (  # noqa: E402
     TargetResolutionService,
 )
-from application.services.playback import PlaybackControlService  # noqa: E402
-from application.services.safety.moderation_service import ModerationService  # noqa: E402
-from domain.plugins.plugin_config import PluginConfig  # noqa: E402
-from domain.plugins.plugin_operation import PluginOperationCode  # noqa: E402
-from infrastructure.config.area_config import AreaConfig, AreaConfigRegistry  # noqa: E402
-from infrastructure.music.handler import MusicHandler  # noqa: E402
-from infrastructure.music.netease import NeteaseCloud  # noqa: E402
-from infrastructure.music.playback_engine import PlaybackEngine  # noqa: E402
-from infrastructure.music.web_control import WebControlExecutor  # noqa: E402
-from infrastructure.redis.keys import (  # noqa: E402
+from core.area_config import AreaConfig, AreaConfigRegistry  # noqa: E402
+from music import PlaybackControlService  # noqa: E402
+from music.handler import MusicHandler  # noqa: E402
+from music.netease import NeteaseCloud  # noqa: E402
+from music.playback_engine import PlaybackEngine  # noqa: E402
+from music.web_control import WebControlExecutor  # noqa: E402
+from plugin_host.loader import load_plugin  # noqa: E402
+from plugin_host.plugin_config import PluginConfig  # noqa: E402
+from plugin_host.plugin_operation import PluginOperationCode  # noqa: E402
+from plugin_host.registry import PluginRegistry  # noqa: E402
+from storage.memory_fallback import _InMemoryRedis  # noqa: E402
+from storage.music_queue import QueueManager, queue_item_fingerprint  # noqa: E402
+from storage.redis_keys import (  # noqa: E402
     QUEUE,
     VOLUME,
     WEB_TOKEN_COOKIE,
     area_key,
 )
-from infrastructure.redis.memory_fallback import _InMemoryRedis  # noqa: E402
-from infrastructure.redis.music_queue import QueueManager, queue_item_fingerprint  # noqa: E402
-from infrastructure.runtime.plugin_runtime.loader import load_plugin  # noqa: E402
-from infrastructure.runtime.plugin_runtime.registry import PluginRegistry  # noqa: E402
-from interfaces.web import web_player_config as cfg  # noqa: E402
-from interfaces.web.admin.shared import _area as admin_area_mod  # noqa: E402
-from interfaces.web.runtime import WebRuntimeState  # noqa: E402
-from interfaces.web.web_link_token import set_active_area, set_token  # noqa: E402
-from interfaces.web.web_player import create_web_app  # noqa: E402
+from web import config as cfg  # noqa: E402
+from web.admin.shared import _area as admin_area_mod  # noqa: E402
+from web.link_token import set_active_area, set_token  # noqa: E402
+from web.player import create_web_app  # noqa: E402
+from web.runtime import WebRuntimeState  # noqa: E402
 
 
 def _make_admin_client(redis: _InMemoryRedis, *, sender=None, music=None) -> tuple[TestClient, WebRuntimeState]:
@@ -445,8 +445,8 @@ class MustFix5And6PlaybackRecoveryTest(unittest.IsolatedAsyncioTestCase):
         queue = QueueManager("AREA1")
 
         with (
-            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
+            patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.handler.get_redis_client", AsyncMock(return_value=redis)),
         ):
             with (
                 patch.object(queue, "set_current", AsyncMock(side_effect=asyncio.TimeoutError("SET timeout"))),
@@ -471,8 +471,8 @@ class MustFix5And6PlaybackRecoveryTest(unittest.IsolatedAsyncioTestCase):
         handler.add_state_listener(notified.append)
 
         with (
-            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
+            patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.handler.get_redis_client", AsyncMock(return_value=redis)),
         ):
             # 模拟正在加载/暂停的旧会话 + 待播队列有歌
             await handler.playback.set_current_song(
@@ -500,8 +500,8 @@ class MustFix5And6PlaybackRecoveryTest(unittest.IsolatedAsyncioTestCase):
         queue = QueueManager("AREA1")
 
         with (
-            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
+            patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.handler.get_redis_client", AsyncMock(return_value=redis)),
         ):
             await handler.playback.set_current_song(
                 {"song_id": "1", "name": "PlayingBeforeShutdown", "duration_ms": 120000},
@@ -535,7 +535,7 @@ class MustFix5And6PlaybackRecoveryTest(unittest.IsolatedAsyncioTestCase):
         redis = _InMemoryRedis()
         handler = self._make_handler(redis)
 
-        with patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)):
+        with patch("music.handler.get_redis_client", AsyncMock(return_value=redis)):
             with patch.dict(cfg.MUSIC_CONFIG, {"default_volume": 12}):
                 await handler._restore_volume_from_redis()
                 handler.voice.service.set_volume.assert_awaited_once_with(12)
@@ -596,8 +596,8 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
         changed: list[str] = []
 
         with (
-            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
+            patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.handler.get_redis_client", AsyncMock(return_value=redis)),
         ):
             await queue.set_current({"song_id": "1", "name": "Playing"})
             await queue.add_to_queue({"song_id": "2", "name": "Queued"})
@@ -627,8 +627,8 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
         handler.voice.service.leave = AsyncMock(side_effect=asyncio.TimeoutError("leave timeout"))
 
         with (
-            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
+            patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.handler.get_redis_client", AsyncMock(return_value=redis)),
         ):
             await queue.set_current({"song_id": "1", "name": "Playing"})
             await queue.add_to_queue({"song_id": "2", "name": "Queued"})
@@ -657,8 +657,8 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
         handler.playback.start_stream_task = Mock()
 
         with (
-            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
+            patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.handler.get_redis_client", AsyncMock(return_value=redis)),
         ):
             await queue.set_current({"song_id": "1", "name": "OldTrack"})
             await queue.set_play_mode("single")
@@ -707,9 +707,9 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
         handler.add_state_listener(notified.append)
 
         with (
-            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.playback_engine.is_degraded", return_value=True),
+            patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.handler.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.playback_engine.is_degraded", return_value=True),
         ):
             cleaned = await handler.playback.clear_current_playback("AREA1", queue)
             self.assertTrue(cleaned)
@@ -745,8 +745,8 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
                 handler.playback.build_now_playing_text = AsyncMock(return_value="自动播放 B")
 
                 with (
-                    patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-                    patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
+                    patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+                    patch("music.handler.get_redis_client", AsyncMock(return_value=redis)),
                 ):
                     await queue.set_play_mode("single")
                     await queue.set_current({"song_id": "A", "name": "Song A", "channel": "C1", "area": "AREA1"})
@@ -803,8 +803,8 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
         handler._queue_cache["AREA1"] = queue
 
         with (
-            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.handler.get_redis_client", AsyncMock(return_value=redis)),
+            patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.handler.get_redis_client", AsyncMock(return_value=redis)),
         ):
             await handler.playback.set_current_song(
                 {"song_id": "1", "name": "ResumeTrack", "duration_ms": 200000},
@@ -876,8 +876,8 @@ class Worth1AreaRoleGroupInheritanceTest(unittest.IsolatedAsyncioTestCase):
             return ev.is_set()
 
         with (
-            patch("infrastructure.config.area_config.get_area_registry", return_value=reg),
-            patch("application.services.area_join_notifier._wait_or_stop", side_effect=_fake_wait),
+            patch("core.area_config.get_area_registry", return_value=reg),
+            patch("bot.area_join_notifier._wait_or_stop", side_effect=_fake_wait),
         ):
             await _run_join_poll_loop(
                 sender=sender,  # type: ignore[arg-type]
@@ -1029,7 +1029,7 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
         runtime = WebRuntimeState(redis_override=redis, music=music)
 
         # 直接通过 create_player_router 调用 api_stream 的内部流生成器，验证快照超时后下一轮自动重试
-        from interfaces.web import web_player as wp
+        from web import player as wp
 
         original_lrange = redis.lrange
         fail_once = {"failed": False}
@@ -1094,7 +1094,7 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
         music = SimpleNamespace(add_state_listener=Mock(), remove_state_listener=Mock())
         runtime = WebRuntimeState(redis_override=cast(Any, _FlakyBackfillRedis()), music=music)
 
-        from interfaces.web import web_player as wp
+        from web import player as wp
 
         router = wp.create_player_router()
         stream_endpoint = next(
@@ -1145,7 +1145,7 @@ class MustFix7LolFa8LocalDependencyTest(unittest.IsolatedAsyncioTestCase):
         )
         reg_ok = PluginRegistry()
         with patch(
-            "infrastructure.runtime.plugin_runtime.loader.load_plugin_config",
+            "plugin_host.loader.load_plugin_config",
             return_value=enabled_cfg,
         ):
             res_ok = await load_plugin(
@@ -1175,7 +1175,7 @@ class MustFix7LolFa8LocalDependencyTest(unittest.IsolatedAsyncioTestCase):
             try:
                 reg_fail = PluginRegistry()
                 with patch(
-                    "infrastructure.runtime.plugin_runtime.loader.load_plugin_config",
+                    "plugin_host.loader.load_plugin_config",
                     return_value=enabled_cfg,
                 ):
                     res_fail = await load_plugin(
@@ -1212,7 +1212,7 @@ class MustFix7LolFa8LocalDependencyTest(unittest.IsolatedAsyncioTestCase):
             return disabled_base if name == "lol_fa8" else enabled_local
 
         reg = PluginRegistry()
-        with patch("infrastructure.runtime.plugin_runtime.loader.load_plugin_config", side_effect=_fake_cfg):
+        with patch("plugin_host.loader.load_plugin_config", side_effect=_fake_cfg):
             res_base = await load_plugin(
                 reg,
                 "lol_fa8",
@@ -1251,11 +1251,11 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
     async def test_recall_last_and_multiple_exclude_command_message_and_explicit_id_works(self) -> None:
         from collections import deque
 
-        from application.services.routing.command_message_service import CommandMessageService
-        from application.services.routing.command_router import CommandRouter
-        from application.services.routing.mention_command_router import MentionCommandRouter
-        from application.services.routing.slash_command_router import SlashCommandRouter
-        from application.services.safety.recall_service import MessageLookupService, RecallService
+        from bot.command_router import CommandRouter
+        from bot.mention_router import MentionCommandRouter
+        from bot.message_service import CommandMessageService
+        from bot.recall_service import MessageLookupService, RecallService
+        from bot.slash_router import SlashCommandRouter
 
         recall_mock = AsyncMock(return_value=SimpleNamespace(ok=True, message=""))
         remote_last_messages = [
@@ -1407,7 +1407,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
             "timestamp": "300",
         })
         msg_svc.remember_message(cmd_multi)
-        with patch("application.services.safety.recall_service.asyncio.sleep", new=AsyncMock()):
+        with patch("bot.recall_service.asyncio.sleep", new=AsyncMock()):
             await router.route(cmd_multi)
         recalled_ids = [call.args[0] for call in recall_mock.await_args_list]
         self.assertEqual(recalled_ids, ["m-normal-2", "m-remote"])
@@ -1429,8 +1429,8 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recall_mock.await_args_list[0].args[0], "explicit-id-999")
 
     async def test_autorecall_rejects_zero_and_invalid_delay_without_enabling(self) -> None:
-        from application.services.safety.recall_service import RecallService
-        from infrastructure.config.settings import AUTO_RECALL_CONFIG
+        from bot.recall_service import RecallService
+        from core.settings import AUTO_RECALL_CONFIG
 
         saved = dict(AUTO_RECALL_CONFIG)
         try:
@@ -1458,7 +1458,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
             AUTO_RECALL_CONFIG.update(saved)
 
     async def test_cross_area_members_fetches_all_pages_beyond_100_and_preserves_partial_errors(self) -> None:
-        from interfaces.web.admin.members import _members as members_mod
+        from web.admin import members as members_mod
 
         area1_members = [
             SimpleNamespace(
@@ -1611,7 +1611,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"{deploy.REDIS_VOLUME_NAME}:/data", cmds_create[0])
 
     async def test_liked_list_chat_index_remains_bound_after_web_refresh(self) -> None:
-        from infrastructure.music.handler import MusicHandler
+        from music.handler import MusicHandler
 
         handler = MusicHandler.__new__(MusicHandler)
         handler._supervisor = None
@@ -1651,8 +1651,8 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         handler._fetch_netease_song_data.assert_awaited_once_with(102, "CH1", "AREA1", "U1")
 
     async def test_liked_list_send_failure_preserves_previous_snapshot_and_account_reload_clears_it(self) -> None:
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.platform import PlatformRegistry
+        from music.handler import MusicHandler
+        from music.platform import PlatformRegistry
 
         handler = MusicHandler.__new__(MusicHandler)
         handler._supervisor = None
@@ -1707,7 +1707,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
 
         # 3) 网易云配置热更新切换账号后，旧频道编号快照必须清空
         new_netease = SimpleNamespace(name="netease", close=AsyncMock())
-        with patch("infrastructure.music.handler.NeteaseCloud", return_value=new_netease):
+        with patch("music.handler.NeteaseCloud", return_value=new_netease):
             await handler.refresh_platforms({"netease"})
 
         handler._fetch_netease_song_data.reset_mock()
@@ -1719,8 +1719,8 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/like list", last_call.args[0])
 
     async def test_inflight_liked_list_does_not_write_stale_snapshot_after_account_switch(self) -> None:
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.platform import PlatformRegistry
+        from music.handler import MusicHandler
+        from music.platform import PlatformRegistry
 
         handler = MusicHandler.__new__(MusicHandler)
         handler._supervisor = None
@@ -1760,7 +1760,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
 
         # 列表发送在途时热更新切换到账号 B
         new_netease = SimpleNamespace(name="netease", close=AsyncMock())
-        with patch("infrastructure.music.handler.NeteaseCloud", return_value=new_netease):
+        with patch("music.handler.NeteaseCloud", return_value=new_netease):
             await handler.refresh_platforms({"netease"})
 
         allow_send_finish.set()
@@ -1778,7 +1778,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
     async def test_recall_last_falls_back_to_channel_history_when_local_only_has_command(self) -> None:
         from collections import deque
 
-        from application.services.safety.recall_service import MessageLookupService, RecallService
+        from bot.recall_service import MessageLookupService, RecallService
 
         recall_mock = AsyncMock(return_value=SimpleNamespace(ok=True, message=""))
         get_messages_mock = AsyncMock(
@@ -1838,7 +1838,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_liked_search_index_rebuilds_after_clear_and_throttles_failed_retries(self) -> None:
-        from infrastructure.music.handler import MusicHandler
+        from music.handler import MusicHandler
 
         handler = MusicHandler.__new__(MusicHandler)
         handler._supervisor = None
@@ -1882,10 +1882,10 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(get_details.await_count, 2)
 
     async def test_disabling_auto_recall_cancels_queued_jobs_from_chat_and_admin(self) -> None:
-        from application.services.safety.message_recall_scheduler import MessageRecallScheduler
-        from application.services.safety.recall_service import RecallService
-        from infrastructure.config.settings import AUTO_RECALL_CONFIG
-        from interfaces.web.admin import config as admin_config_mod
+        from bot.recall_scheduler import MessageRecallScheduler
+        from bot.recall_service import RecallService
+        from core.settings import AUTO_RECALL_CONFIG
+        from web.admin import config as admin_config_mod
 
         saved = dict(AUTO_RECALL_CONFIG)
         recall_mock = AsyncMock(return_value=SimpleNamespace(ok=True, message=""))
@@ -1936,13 +1936,13 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
             AUTO_RECALL_CONFIG.update(saved)
 
     async def test_chat_play_next_requeues_song_and_replies_when_voice_stop_fails(self) -> None:
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.playback_engine import PlaybackEngine
+        from music.handler import MusicHandler
+        from music.playback_engine import PlaybackEngine
 
         redis = _InMemoryRedis()
         queue = QueueManager("AREA1")
         with patch(
-            "infrastructure.redis.music_queue.redis_client_store.get_redis_client",
+            "storage.music_queue.redis_client_store.get_redis_client",
             AsyncMock(return_value=redis),
         ):
             await queue.set_current({"song_id": "1", "name": "OldSong"})
@@ -1986,7 +1986,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
     async def test_voice_channels_startup_isolates_area_failure_and_retries_failed_area(self) -> None:
         from oopz_sdk.exceptions import OopzError
 
-        from application.lifecycle.oopz_session import OopzSession
+        from app.oopz_session import OopzSession
 
         session = OopzSession()
         area1_calls = {"count": 0}
@@ -2024,14 +2024,14 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session._voice_chat_areas_pending, set())
 
     async def test_resume_after_browser_recovery_clears_lost_paused_track_and_keeps_queue(self) -> None:
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.playback_engine import PlaybackEngine
-        from infrastructure.music.web_control import WebControlExecutor
+        from music.handler import MusicHandler
+        from music.playback_engine import PlaybackEngine
+        from music.web_control import WebControlExecutor
 
         redis = _InMemoryRedis()
         queue = QueueManager("AREA1")
         with patch(
-            "infrastructure.redis.music_queue.redis_client_store.get_redis_client",
+            "storage.music_queue.redis_client_store.get_redis_client",
             AsyncMock(return_value=redis),
         ):
             await queue.set_current({"song_id": "1", "name": "PausedSong"})
@@ -2082,7 +2082,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
     async def test_onebot_member_change_reuses_polled_channel_without_second_lookup(self) -> None:
         from oopz_sdk.adapters.onebot.v11.types import make_group_source
 
-        from application.services import area_join_notifier as ajn
+        from bot import area_join_notifier as ajn
 
         emitted: list[dict[str, Any]] = []
 
@@ -2130,7 +2130,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch("infrastructure.config.area_config.get_area_registry", return_value=fake_registry),
+            patch("core.area_config.get_area_registry", return_value=fake_registry),
             patch.object(ajn, "_resolve_area_channel", side_effect=_flaky_resolve),
             patch.object(ajn, "_resolve_display_name", new=AsyncMock(return_value="新人")),
             patch.object(ajn, "_wait_or_stop", new=AsyncMock()),
@@ -2182,9 +2182,9 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
 
 class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
     async def test_redis_keyspace_isolation_blocks_admin_session_forgery(self) -> None:
-        from domain.playback.web_command import AreaId
-        from infrastructure.redis.keys import ADMIN_SESSION, PLAY_MODE, area_key
-        from interfaces.web.runtime import WebRuntimeState, is_admin_authorized
+        from music.web_command import AreaId
+        from storage.redis_keys import ADMIN_SESSION, PLAY_MODE, area_key
+        from web.runtime import WebRuntimeState, is_admin_authorized
 
         self.assertFalse(ADMIN_SESSION.startswith("music:"))
         with self.assertRaises(ValueError):
@@ -2204,8 +2204,8 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await is_admin_authorized(fake_req_valid, runtime))  # type: ignore[arg-type]
 
     async def test_admin_overview_stream_exits_promptly_when_runtime_closes(self) -> None:
-        from interfaces.web.admin.music import admin_overview_stream
-        from interfaces.web.runtime import WebRuntimeState
+        from web.admin.music import admin_overview_stream
+        from web.runtime import WebRuntimeState
 
         runtime = WebRuntimeState(redis_override=_InMemoryRedis())
         req = SimpleNamespace(
@@ -2215,7 +2215,7 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(cfg, "admin_enabled", return_value=True),
             patch(
-                "interfaces.web.admin.music._overview_payload",
+                "web.admin.music._overview_payload",
                 AsyncMock(return_value={"ok": True, "uptime_seconds": 1}),
             ),
         ):
@@ -2237,7 +2237,7 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
             self.assertLess(elapsed, 0.5)
 
     async def test_voice_chat_history_poll_survives_non_oopz_errors_and_bad_timestamp(self) -> None:
-        from application.lifecycle.oopz_session import (
+        from app.oopz_session import (
             OopzSession,
             _message_position,
             _VoiceChatHistory,
@@ -2264,14 +2264,14 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
 
         session._poll_voice_chat = _flaky_poll  # type: ignore[method-assign]
         with (
-            patch("application.lifecycle.oopz_session._VOICE_CHAT_POLL_SECONDS", 0.0),
+            patch("app.oopz_session._VOICE_CHAT_POLL_SECONDS", 0.0),
             self.assertRaises(asyncio.CancelledError),
         ):
             await session._run_voice_chat_history()
         self.assertEqual(poll_calls, 2)
 
     async def test_audio_playback_stops_browser_when_aborted_after_publish(self) -> None:
-        from infrastructure.music.audio_playback import AudioPlayback, PlaybackAbortedError
+        from music.audio_playback import AudioPlayback, PlaybackAbortedError
 
         allow = True
         voice_service = SimpleNamespace(
@@ -2296,8 +2296,8 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
         voice_service.stop.assert_awaited_once()
 
     async def test_refetch_passes_netease_duration_and_updates_current_url(self) -> None:
-        from domain.playback import AreaId, PlaybackSessionSnapshot
-        from infrastructure.music.playback_engine import PlaybackEngine
+        from music.playback_engine import PlaybackEngine
+        from music.web_command import AreaId, PlaybackSessionSnapshot
 
         redis = _InMemoryRedis()
         queue = QueueManager("AREA1")
@@ -2342,8 +2342,8 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
         session = PlaybackSessionSnapshot(area=AreaId("AREA1"), channel="vc-1", generation=1)
 
         with (
-            patch("infrastructure.redis.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
-            patch("infrastructure.music.playback_engine.SongCache.record_play", AsyncMock()),
+            patch("storage.music_queue.redis_client_store.get_redis_client", AsyncMock(return_value=redis)),
+            patch("music.playback_engine.SongCache.record_play", AsyncMock()),
         ):
             await engine.set_current_song(song, "AREA1", queue)
             await engine.stream_to_voice_channel(
@@ -2368,8 +2368,8 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["url"], "https://example.test/fresh.mp3")
 
     async def test_web_next_autoplay_does_not_hold_playback_lock_during_fetch(self) -> None:
-        from domain.playback import AreaId, AreaWebCommand
-        from infrastructure.music.web_control import WebControlExecutor
+        from music.web_command import AreaId, AreaWebCommand
+        from music.web_control import WebControlExecutor
 
         redis = _InMemoryRedis()
         queue = QueueManager("AREA1")
@@ -2390,7 +2390,7 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
         )
 
         def _snap():
-            from domain.playback import PlaybackSessionSnapshot
+            from music.web_command import PlaybackSessionSnapshot
 
             return PlaybackSessionSnapshot(
                 area=AreaId("AREA1"),
@@ -2424,7 +2424,7 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
         executor = WebControlExecutor(handler)
 
         with patch(
-            "infrastructure.redis.music_queue.redis_client_store.get_redis_client",
+            "storage.music_queue.redis_client_store.get_redis_client",
             AsyncMock(return_value=redis),
         ):
             res = await executor.execute(AreaWebCommand(AreaId("AREA1"), "next", {}), queue=queue)

@@ -12,10 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from oopz_sdk.models import Message
 from oopz_sdk.testing.factories import make_config
 
-from application.lifecycle import oopz_session
-from infrastructure.http.proxy import ProxySettings
-from infrastructure.oopz.voice_browser import ProjectBrowserVoiceTransport
-from infrastructure.runtime.bot_runtime import build_bot_infrastructure
+from app import oopz_session
+from oopz.voice_browser import ProjectBrowserVoiceTransport
+from plugin_host.runtime import build_bot_infrastructure
+from storage.proxy import ProxySettings
 
 
 class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
@@ -82,7 +82,7 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
         voice.bind_service.assert_called_once_with(old_bot.voice, proxy_value=False)
 
     async def _make_supervised_session(self):
-        from application.lifecycle.task_supervisor import TaskSupervisor
+        from app.task_supervisor import TaskSupervisor
 
         dispatched: list[dict[str, Any]] = []
 
@@ -133,9 +133,9 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
         return candidate
 
     async def test_rebuild_failure_modes_do_not_trigger_supervisor_failure(self):
-        import interfaces.web.web_player_config as web_cfg
-        from infrastructure.config import settings as settings_store
-        from interfaces.web.admin.shared import _oopz as admin_oopz
+        import web.config as web_cfg
+        from core import settings as settings_store
+        from web.admin.shared import _oopz as admin_oopz
 
         modes = ("immediate", "async", "timeout")
         for mode in modes:
@@ -200,8 +200,8 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([m["messageId"] for m in dispatched], [f"m-{mode}"])
 
     async def test_rebuild_invalidates_music_voice_session_before_voice_destroy(self):
-        from infrastructure.music.handler import MusicHandler
-        from infrastructure.music.playback_engine import PlaybackEngine
+        from music.handler import MusicHandler
+        from music.playback_engine import PlaybackEngine
 
         voice = Mock(
             available=True,
@@ -375,10 +375,10 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
 
 class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
     async def test_bot_disable_voice_keeps_empty_app_id_and_skips_voice_warmup(self) -> None:
-        from application.lifecycle.background_services import BackgroundServiceRunner
-        from application.lifecycle.context_builder import AppContextBuilder
-        from application.lifecycle.task_supervisor import TaskSupervisor
-        from infrastructure.config import settings as settings_store
+        from app.background_services import BackgroundServiceRunner
+        from app.context_builder import AppContextBuilder
+        from app.task_supervisor import TaskSupervisor
+        from core import settings as settings_store
 
         saved_locked = settings_store.get_env_locked_fields()
         fake_oopz = {
@@ -399,7 +399,7 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(oopz_session, "_load_private_key", return_value=None),
                 patch.object(oopz_session, "_persist_credentials", AsyncMock()),
             ):
-                from application.runtime import apply_runtime_overrides
+                from app.runtime import apply_runtime_overrides
 
                 apply_runtime_overrides()
                 self.assertEqual(settings_store.OOPZ_CONFIG["agora_app_id"], "")
@@ -431,10 +431,10 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
                 )
 
                 with (
-                    patch("application.lifecycle.context_builder.OopzSession.create", AsyncMock(return_value=fake_session)),
-                    patch("application.lifecycle.context_builder.CommandHandler", return_value=fake_handler),
-                    patch("application.lifecycle.context_builder.get_resolver", return_value=Mock(bind_gateway=AsyncMock(), set_area=Mock(), set_channel=Mock())),
-                    patch("application.lifecycle.context_builder.start_area_join_notifier", return_value=None),
+                    patch("app.context_builder.OopzSession.create", AsyncMock(return_value=fake_session)),
+                    patch("app.context_builder.CommandHandler", return_value=fake_handler),
+                    patch("app.context_builder.get_resolver", return_value=Mock(bind_gateway=AsyncMock(), set_area=Mock(), set_channel=Mock())),
+                    patch("app.context_builder.start_area_join_notifier", return_value=None),
                 ):
                     ctx = await AppContextBuilder().build(supervisor)
 
@@ -461,8 +461,8 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
         from oopz_sdk.auth import OopzLoginCredentials
         from oopz_sdk.exceptions import OopzAuthError
 
-        import infrastructure.config.settings as settings_store
-        from interfaces.web.admin import config as admin_config
+        import core.settings as settings_store
+        from web.admin import config as admin_config
 
         pem = make_config().private_key.private_bytes(
             encoding=serialization.Encoding.PEM,
@@ -553,8 +553,8 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
         from cryptography.hazmat.primitives import serialization
         from oopz_sdk.auth import OopzLoginCredentials
 
-        import infrastructure.config.settings as settings_store
-        from infrastructure.oopz import credentials as creds_store
+        import core.settings as settings_store
+        from oopz import credentials as creds_store
 
         def _make_jwt(exp_ts: int) -> str:
             header = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
@@ -681,8 +681,8 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
     async def test_refresh_oopz_runtime_invalidates_joined_areas_cache_on_account_switch(self):
         from types import SimpleNamespace
 
-        from interfaces.web.admin.members import _members as members_mod
-        from interfaces.web.admin.shared import _oopz as admin_oopz
+        from web.admin import members as members_mod
+        from web.admin.shared import _oopz as admin_oopz
 
         members_mod._areas_cache.invalidate()
         members_mod._area_meta_cache.invalidate()
