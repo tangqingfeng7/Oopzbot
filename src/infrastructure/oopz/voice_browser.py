@@ -73,6 +73,8 @@ class ProjectBrowserVoiceTransport(BrowserVoiceTransport):
         self._recovery_count = 0
         self._recovery_lock: asyncio.Lock | None = None
         self._recovery_lock_loop: asyncio.AbstractEventLoop | None = None
+        self._start_lock: asyncio.Lock | None = None
+        self._start_lock_loop: asyncio.AbstractEventLoop | None = None
 
         # 记录当前语音会话参数，Chromium 崩溃重启后自动重连并恢复音量与状态。
         self._last_join_params: dict[str, Any] | None = None
@@ -90,6 +92,25 @@ class ProjectBrowserVoiceTransport(BrowserVoiceTransport):
             self._recovery_lock = asyncio.Lock()
             self._recovery_lock_loop = loop
         return self._recovery_lock
+
+    def _get_start_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._start_lock is None or self._start_lock_loop is not loop:
+            self._start_lock = asyncio.Lock()
+            self._start_lock_loop = loop
+        return self._start_lock
+
+    async def start(self) -> None:
+        async with self._get_start_lock():
+            if self._started and self._init_done.is_set() and not self._init_error:
+                return
+            await super().start()
+
+    async def play_url(self, url: str) -> dict[str, Any]:
+        # 仅走浏览器直载，禁止 SDK 内部裸 aiohttp 回退与 stop_audio，
+        # 避免切歌被 superseded 时反向掐断新歌并绕过 SafeRemoteFetcher。
+        result = await self._prepare_and_play("agoraPlayAudio", url)
+        return result if isinstance(result, dict) else {"ok": False, "error": "empty result"}
 
     def _clear_session_state(self) -> None:
         self._last_join_params = None
@@ -168,12 +189,11 @@ class ProjectBrowserVoiceTransport(BrowserVoiceTransport):
         try:
             from playwright.async_api import async_playwright
         except ModuleNotFoundError as exc:
-            self._init_error = (
+            # 不在此处提前 set _init_done，交由外层 _init_browser 回退 Selenium 后再通知主线程。
+            raise RuntimeError(
                 "playwright is required for voice browser backend. "
                 "Install with: pip install playwright && playwright install chromium"
-            )
-            self._init_done.set()
-            raise exc
+            ) from exc
 
         self._playwright = await async_playwright().start()
         launch_kwargs: dict[str, Any] = {
@@ -447,6 +467,8 @@ class ProjectBrowserVoiceTransport(BrowserVoiceTransport):
             self._recovering = True
             try:
                 for attempt in range(1, self._max_recovery_attempts + 1):
+                    if self._closing:
+                        raise RuntimeError("语音浏览器正在关闭，跳过崩溃恢复")
                     logger.warning(
                         "语音浏览器异常 (%s)，开始第 %d/%d 次重启恢复",
                         reason,
@@ -454,8 +476,13 @@ class ProjectBrowserVoiceTransport(BrowserVoiceTransport):
                         self._max_recovery_attempts,
                     )
                     await self._teardown_for_recovery()
+                    if self._closing:
+                        raise RuntimeError("语音浏览器正在关闭，跳过崩溃恢复")
                     try:
                         await self.start()
+                        if self._closing:
+                            await self._teardown_for_recovery(keep_closing=True)
+                            raise RuntimeError("语音浏览器正在关闭，跳过崩溃恢复")
                         if join_params is not None:
                             await self._replay_session_after_recovery(
                                 join_params,
@@ -472,6 +499,8 @@ class ProjectBrowserVoiceTransport(BrowserVoiceTransport):
                         self._recovery_count += 1
                         return
                     except Exception as exc:
+                        if self._closing:
+                            raise RuntimeError("语音浏览器正在关闭，跳过崩溃恢复") from exc
                         last_error = exc
                         self._available = False
                         self._started = False
@@ -486,6 +515,8 @@ class ProjectBrowserVoiceTransport(BrowserVoiceTransport):
                         if attempt < self._max_recovery_attempts and self._recovery_backoff_base > 0:
                             delay = self._recovery_backoff_base * (2 ** (attempt - 1))
                             await asyncio.sleep(delay)
+                            if self._closing:
+                                raise RuntimeError("语音浏览器正在关闭，跳过崩溃恢复") from exc
 
                 raise RuntimeError(
                     f"语音浏览器重启恢复失败（已重试 {self._max_recovery_attempts} 次）: {last_error}"
@@ -568,15 +599,17 @@ class ProjectBrowserVoiceTransport(BrowserVoiceTransport):
     async def close(self) -> None:
         self._closing = True
         self._clear_session_state()
-        try:
-            if self._crashed or (self._started and not self._is_browser_healthy()):
-                await self._teardown_for_recovery(keep_closing=True)
-            else:
-                await super().close()
-        finally:
-            self._crashed = False
-            self._crash_reason = ""
-            self._closing = False
+        lock = self._get_recovery_lock()
+        async with lock:
+            try:
+                if self._crashed or (self._started and not self._is_browser_healthy()):
+                    await self._teardown_for_recovery(keep_closing=True)
+                else:
+                    await super().close()
+            finally:
+                self._crashed = False
+                self._crash_reason = ""
+                self._closing = False
 
     async def _shutdown_browser(self) -> None:
         driver = self._selenium_driver

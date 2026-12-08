@@ -37,6 +37,7 @@ logger = get_logger("MusicPlayback")
 _AUTO_PLAY_CHECK_INTERVAL = 10
 _PLAY_FADE_DELAY = 5
 _DEFAULT_PLAY_DURATION = 300
+_PLAY_MODE_STOP = "stop"
 
 
 class PlaybackHost(Protocol):
@@ -95,6 +96,8 @@ class PlaybackHost(Protocol):
     ) -> tuple[dict | None, str]: ...
 
     async def _build_autoplay_song(self, current_song: dict | None) -> dict | None: ...
+
+    async def get_play_mode(self, queue: QueueManager | None = None) -> str: ...
 
 
 @dataclass
@@ -345,6 +348,14 @@ class PlaybackEngine:
                                     else:
                                         try:
                                             await self.set_current_song(next_song, area, queue)
+                                        except (TypeError, ValueError) as data_exc:
+                                            logger.warning(
+                                                "自动播放跳过异常曲目数据 name=%s: %s",
+                                                next_song.get("name"),
+                                                data_exc,
+                                            )
+                                            wait_seconds = 1
+                                            continue
                                         except Exception:
                                             if source == "queue":
                                                 try:
@@ -377,8 +388,16 @@ class PlaybackEngine:
                     ap_session, ap_finished, ap_area, ap_queue = pending_autoplay
                     autoplay_song = await h._build_autoplay_song(ap_finished)
                     async with h._playback_lock:
+                        from infrastructure.config.settings import MUSIC_CONFIG
+
+                        ap_mode = await h.get_play_mode(ap_queue)
+                        ap_queue_empty = await ap_queue.get_queue_length() == 0
+                        ap_enabled = bool(MUSIC_CONFIG.get("auto_play_enabled", True))
                         if (
                             autoplay_song is not None
+                            and ap_enabled
+                            and ap_mode != _PLAY_MODE_STOP
+                            and ap_queue_empty
                             and h._playback_snapshot_is_current_locked(ap_session)
                             and not await self.is_playing(queue=ap_queue)
                             and await ap_queue.get_current() is None
@@ -858,7 +877,11 @@ class PlaybackEngine:
         """记录播放开始时间和时长，同步到 Redis 供 Web 播放器读取。"""
         h = self._host
         h._play_start_time = time.time()
-        h._play_duration = duration_ms / 1000 if duration_ms else _DEFAULT_PLAY_DURATION
+        try:
+            numeric_ms = float(duration_ms) if duration_ms and not isinstance(duration_ms, bool) else 0.0
+        except (TypeError, ValueError):
+            numeric_ms = 0.0
+        h._play_duration = numeric_ms / 1000 if numeric_ms > 0 else _DEFAULT_PLAY_DURATION
         try:
             q = h._get_queue(area) if area is not None else h.queue
             await q.set_play_state({

@@ -321,6 +321,7 @@ class AudioPlayback:
                         "浏览器直载网易云音频未成功，回退安全下载: %s",
                         (result or {}).get("error") or "empty result",
                     )
+                    self._ensure_can_publish(should_play)
         if cached is None:
             if preloaded:
                 raise RuntimeError("网易云预加载已用完该地址的下载次数")

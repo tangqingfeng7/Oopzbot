@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
@@ -252,12 +253,24 @@ class PlaybackControlService:
             return {"ok": False, "error": "缺少歌曲 ID"}
         platform_name = str(body.get("platform") or "netease")
         platform = self._platform_resolver(platform_name)
-        name = str(body.get("name") or "")
-        artists = str(body.get("artists") or "")
-        album = str(body.get("album") or "")
+        name = str(body.get("name") or "")[:200]
+        artists = str(body.get("artists") or "")[:200]
+        album = str(body.get("album") or "")[:200]
         cover = _sanitize_cover_url(body.get("cover"))
-        duration_ms = body.get("duration", 0)
-        duration_text = str(body.get("durationText") or "")
+        raw_duration = body.get("duration", 0)
+        if raw_duration is None or raw_duration == "":
+            duration_ms = 0
+        elif isinstance(raw_duration, bool) or not isinstance(raw_duration, (int, float, str)):
+            return {"ok": False, "error": "歌曲时长格式无效"}
+        else:
+            try:
+                parsed_duration = float(raw_duration)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "歌曲时长格式无效"}
+            if not math.isfinite(parsed_duration) or parsed_duration < 0:
+                return {"ok": False, "error": "歌曲时长格式无效"}
+            duration_ms = int(parsed_duration)
+        duration_text = str(body.get("durationText") or "")[:64]
         try:
             url = await platform.get_song_url(
                 song_id,
@@ -299,16 +312,16 @@ class PlaybackControlService:
         )
         self._notify_change(area_id.value)
         if self._command_dispatcher is not None:
-            notify_command = AreaWebCommand(
-                area_id,
-                "notify",
-                {
-                    "name": name,
-                    "artists": artists,
-                    "position": queue_length,
-                },
-            )
             try:
+                notify_command = AreaWebCommand(
+                    area_id,
+                    "notify",
+                    {
+                        "name": name,
+                        "artists": artists,
+                        "position": queue_length,
+                    },
+                )
                 await self._command_dispatcher(notify_command)
             except Exception as exc:
                 logger.debug("进程内发送 Web 点歌通知失败: %s", exc)

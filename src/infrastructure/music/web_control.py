@@ -111,6 +111,20 @@ class WebControlExecutor:
         async with h._playback_lock:
             if not h._playback_snapshot_is_current_locked(pending_session):
                 return False, None
+            # 锁外拉取推荐歌期间若有新歌入队，优先播放用户新点的队列歌曲。
+            if await queue.get_queue_length() > 0:
+                try:
+                    queued_song, queued_source = await h._dequeue_manual_next(
+                        queue=queue,
+                        allow_autoplay=False,
+                    )
+                except Exception as e:
+                    logger.warning(f"Web next 复查队列失败，保持当前播放不变: {e}")
+                    return False, None
+                if queued_song is not None:
+                    return await self._commit_next_locked(
+                        queue, area, pending_session, queued_song, queued_source
+                    )
             return await self._commit_next_locked(queue, area, pending_session, autoplay_song, "autoplay")
 
     async def _handle_next(self, queue, area: str, session) -> tuple[bool | dict[str, object], dict | None]:
