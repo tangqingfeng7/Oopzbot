@@ -1,10 +1,8 @@
 oopz-sdk==0.17.1
-requests[socks]>=2.32,<3
 urllib3>=2.7,<3
 brotli>=1.2,<2
 zstandard>=0.23,<1
 cryptography>=42,<48
-websocket-client>=1.8,<2
 python-socks>=2.5,<3
 pillow>=10,<13
 qrcode[pil]>=7.4,<9

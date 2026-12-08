@@ -9,13 +9,16 @@ import unittest
 from collections.abc import MutableMapping
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
-try:
+if TYPE_CHECKING:
     import httpx2 as httpx
-except ImportError:
-    import httpx  # type: ignore[import-not-found,no-redef]
+else:
+    try:
+        import httpx2 as httpx
+    except ImportError:
+        import httpx
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"

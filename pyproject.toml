@@ -10,6 +10,6 @@ allowed-confusables = ["，", "。", "：", "；", "（", "）"]
 # basedpyright 也读这一段；两个工具的配置段不能同时存在，勿再添加 [tool.basedpyright]。
 typeCheckingMode = "standard"
 pythonVersion = "3.10"
-include = ["main.py", "src", "tools", "tests"]
+include = ["main.py", "deploy.py", "src", "tools", "tests"]
 # 列出前两项是因为显式 exclude 会覆盖 pyright 的默认值。
 exclude = ["**/node_modules", "**/__pycache__"]

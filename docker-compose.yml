@@ -1,7 +1,14 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   nginx:
     image: nginx:alpine
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       bot:
         condition: service_healthy
@@ -22,6 +29,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *default-logging
     environment:
       BOT_REDIS_PASSWORD: "${BOT_REDIS_PASSWORD:-}"
     command:
@@ -60,6 +68,7 @@ services:
         BOT_GID: "${BOT_GID:-1000}"
     init: true
     restart: unless-stopped
+    logging: *default-logging
     # 应覆盖 20 秒应用关停预算，并为容器调度和退出留出余量。
     stop_grace_period: 30s
     depends_on:
@@ -93,7 +102,7 @@ services:
       # 不设默认值：未配置时保留 config/settings.yaml，显式空 WS 地址则恢复自动配对。
       BOT_OOPZ_BASE_URL:
       BOT_OOPZ_WS_URL:
-      BOT_DISABLE_AUTO_START_NETEASE: "${BOT_DISABLE_AUTO_START_NETEASE:-0}"
+      BOT_DISABLE_AUTO_START_NETEASE: "${BOT_DISABLE_AUTO_START_NETEASE:-1}"
       BOT_DISABLE_VOICE: "${BOT_DISABLE_VOICE:-0}"
       # 云端插件仓库可选覆盖（默认落盘在已挂载的 /app/data/plugins）
       BOT_PLUGINS_DIR:
@@ -119,6 +128,7 @@ services:
   netease-api:
     image: moefurina/ncm-api:latest
     restart: unless-stopped
+    logging: *default-logging
     environment:
       TZ: Asia/Shanghai
     healthcheck:

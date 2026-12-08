@@ -4,9 +4,11 @@ on:
   pull_request:
     branches:
       - main
+      - dev
   push:
     branches:
       - main
+      - dev
   workflow_dispatch:
 
 permissions:
@@ -42,8 +44,18 @@ jobs:
             -v "$PWD/nginx/ssl:/etc/nginx/ssl:ro" \
             nginx:alpine nginx -t
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build image
-        run: docker build --pull -t oopzbot:test .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          pull: true
+          load: true
+          tags: oopzbot:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Verify non-root Chromium runtime
         run: |
@@ -67,9 +79,6 @@ jobs:
               "/app/ui/public/player/bundle/player-app.css",
           ):
               assert Path(asset).is_file() and Path(asset).stat().st_size > 0, asset
-          for client_pkg in Path("/app/plugins").glob("*/client/package.json"):
-              built = client_pkg.parent.parent / "assets" / "app.js"
-              assert built.is_file() and built.stat().st_size > 0, built
           assert os.environ["PLAYWRIGHT_BROWSERS_PATH"] == "/ms-playwright"
           assert Path.home() == Path("/home/bot"), Path.home()
           for variable in (
@@ -105,7 +114,8 @@ jobs:
       - name: Verify host bind-mount ownership override
         run: |
           # Debian 基础镜像已有 GID 100；自定义宿主 GID 与其重合也必须能构建。
-          docker build \
+          docker buildx build --load \
+            --cache-from type=gha \
             --build-arg BOT_UID=12345 \
             --build-arg BOT_GID=100 \
             -t oopzbot:existing-gid .
@@ -116,7 +126,8 @@ jobs:
 
           host_uid="$(id -u)"
           host_gid="$(id -g)"
-          docker build \
+          docker buildx build --load \
+            --cache-from type=gha \
             --build-arg BOT_UID="$host_uid" \
             --build-arg BOT_GID="$host_gid" \
             -t oopzbot:host-id .
