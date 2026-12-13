@@ -717,7 +717,6 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_rotated_link_idle_release_and_zero_ttl_clearing(self) -> None:
         import time
-        from typing import cast
 
         from music.handler import MusicHandler
         from storage.memory_fallback import _InMemoryRedis
@@ -731,7 +730,6 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         handler._playlist_idle_since = time.time() - 3600
         handler._web_link_released_due_to_idle = False
         handler._released_web_token = ""
-        handler.playback = cast(Any, SimpleNamespace(is_playing=AsyncMock(return_value=False)))
 
         # 1) token_ttl_seconds 改为 0 后复用令牌，必须清除 Redis 中的旧 TTL
         await web_link_token.clear_token(redis_client=redis)
@@ -745,26 +743,26 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         with patch("music.handler.WEB_PLAYER_CONFIG", {"link_idle_release_seconds": 300}):
             await web_link_token.clear_token(redis_client=redis)
             tok2 = await web_link_token.ensure_token(redis_client=redis, ttl_seconds=0)
-            await handler._release_web_link_if_needed(queue=q)
+            await handler._release_web_link_if_needed(q, idle=True)
             self.assertEqual(await web_link_token.get_token(redis_client=redis), tok2)
 
             # 超过空闲阈值后应回收 tok2
             stale_ts = time.time() - 400
             await redis.set(web_link_token.KEY_WEB_LAST_ACCESS, str(stale_ts))
             web_link_token._memory_last_access = stale_ts
-            await handler._release_web_link_if_needed(queue=q)
+            await handler._release_web_link_if_needed(q, idle=True)
             self.assertEqual(await web_link_token.get_token(redis_client=redis), "")
             self.assertTrue(handler._web_link_released_due_to_idle)
 
             # 3) 已回收后再次后台重置签发 tok3：刚签发时保留，超时后照常回收（不因旧标记永久跳过）
             await web_link_token.clear_token(redis_client=redis)
             tok3 = await web_link_token.ensure_token(redis_client=redis, ttl_seconds=0)
-            await handler._release_web_link_if_needed(queue=q)
+            await handler._release_web_link_if_needed(q, idle=True)
             self.assertEqual(await web_link_token.get_token(redis_client=redis), tok3)
 
             await redis.set(web_link_token.KEY_WEB_LAST_ACCESS, str(stale_ts))
             web_link_token._memory_last_access = stale_ts
-            await handler._release_web_link_if_needed(queue=q)
+            await handler._release_web_link_if_needed(q, idle=True)
             self.assertEqual(await web_link_token.get_token(redis_client=redis), "")
 
     async def test_admin_player_link_includes_resolved_area_or_returns_warning(self) -> None:

@@ -39,6 +39,8 @@ Copy-Item config/settings.example.yaml config/settings.yaml
 | `agora_app_id` | Oopz 语音频道使用的 Agora App ID |
 | `agora_init_timeout` | 语音浏览器初始化等待秒数 |
 
+首次进入语音频道时才启动语音浏览器。退房后保留约 5 分钟，期间再次进频道可直接复用。空闲释放后，下次进频道需要重新加载语音 SDK。
+
 `login_phone`、`login_password` 是主要登录配置。程序启动时如果这两项有值，会先用账号密码直接登录并刷新 `person_uid`、`device_id`、`jwt_token` 和 `config/private_key.pem`。
 
 管理后台的“OOPZ 账号密码登录”使用同一套入口：页面里填了账号密码就用页面输入；页面留空时会改用 `config/settings.yaml` 里的账号密码。后台通过 SDK 调用 Oopz 登录接口，失败时显示实际原因。需要人工完成网页验证时，运行 `tools/credential_tool.py` 获取并保存凭据；工具使用 SDK 判断 JWT 是否过期。

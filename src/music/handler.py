@@ -153,6 +153,7 @@ class MusicHandler:
         self._voice_channel_id: str | None = None
         self._voice_channel_area: str | None = None
         self._voice_enter_time: float = 0
+        self._voice_idle_since: float = 0
         self._playlist_idle_since: float = 0
         self._web_link_released_due_to_idle: bool = False
         self._released_web_token: str = ""
@@ -356,60 +357,39 @@ class MusicHandler:
             self._released_web_token = ""
         return link
 
-    async def _release_web_link_if_needed(self, queue: QueueManager | None = None) -> None:
-        """播放列表长时间空闲后，释放随机 Web 访问链接。"""
+    async def _release_web_link_if_needed(self, queue: QueueManager, *, idle: bool) -> None:
+        """沿用播放监控在锁内取得的队列状态，空闲超时后释放 Web 访问链接。"""
         timeout = int(WEB_PLAYER_CONFIG.get("link_idle_release_seconds", 1800) or 0)
-        if timeout <= 0:
+        if not idle or timeout <= 0:
             self._playlist_idle_since = 0
             self._web_link_released_due_to_idle = False
             self._released_web_token = ""
             return
 
-        q = queue
-        if q is None:
-            area = self._resolve_background_area()
-            if not area:
-                return
-            q = self._get_queue(area)
+        if self._playlist_idle_since <= 0:
+            self._playlist_idle_since = time.time()
+            return
+        if time.time() - self._playlist_idle_since < timeout:
+            return
         try:
-            current = await q.get_current()
-            queue_length = await q.get_queue_length()
-        except Exception as e:
-            logger.debug(f"读取播放队列状态失败，跳过链接释放检查: {e}")
-            return
-
-        if current is None and queue_length == 0 and not await self.playback.is_playing(queue=q):
-            if self._playlist_idle_since <= 0:
-                self._playlist_idle_since = time.time()
+            client = await queue.client()
+            token = await get_token(redis_client=client)
+            if not token:
+                self._web_link_released_due_to_idle = True
                 return
-            idle_for = time.time() - self._playlist_idle_since
-            if idle_for >= timeout:
-                try:
-                    client = await q.client()
-                    token = await get_token(redis_client=client)
-                    if not token:
-                        self._web_link_released_due_to_idle = True
-                        return
-                    released_token = getattr(self, "_released_web_token", "")
-                    if self._web_link_released_due_to_idle and token == released_token:
-                        return
-                    self._web_link_released_due_to_idle = False
-                    since_access = await seconds_since_access(redis_client=client)
-                    if since_access < timeout:
-                        logger.debug(
-                            "播放列表空闲但播放器 %.0fs 前仍在使用，暂不释放链接", since_access
-                        )
-                        return
-                    await clear_token(redis_client=client)
-                    self._released_web_token = token
-                    self._web_link_released_due_to_idle = True
-                    logger.info("播放列表空闲超时且播放器无人使用，已释放 Web 访问链接令牌")
-                except Exception as e:
-                    logger.debug(f"释放 Web 播放器链接令牌失败: {e}")
-        else:
-            self._playlist_idle_since = 0
+            if self._web_link_released_due_to_idle and token == self._released_web_token:
+                return
             self._web_link_released_due_to_idle = False
-            self._released_web_token = ""
+            since_access = await seconds_since_access(redis_client=client)
+            if since_access < timeout:
+                logger.debug("播放列表空闲但播放器 %.0fs 前仍在使用，暂不释放链接", since_access)
+                return
+            await clear_token(redis_client=client)
+            self._released_web_token = token
+            self._web_link_released_due_to_idle = True
+            logger.info("播放列表空闲超时且播放器无人使用，已释放 Web 访问链接令牌")
+        except Exception as e:
+            logger.debug(f"释放 Web 播放器链接令牌失败: {e}")
 
     # ------------------------------------------------------------------
     # 公共命令
@@ -453,10 +433,13 @@ class MusicHandler:
                     await self.playback.clear_current_playback(from_area, self._get_queue(from_area))
                     self.playback.notify_playing_state_stopped()
                     self.notify_state_changed(from_area)
-            if not self._voice_channel_id:
-                await self._cleanup_stale_voice_membership(area)
             try:
-                await self.voice.wait_for_warmup()
+                if not self._voice_channel_id:
+                    self._voice_idle_since = time.monotonic()
+                    await asyncio.gather(
+                        self.voice.wait_for_warmup(),
+                        self._cleanup_stale_voice_membership(area),
+                    )
                 sign = await self.voice.service.join(
                     area=area,
                     channel=voice_channel_id,
@@ -466,6 +449,7 @@ class MusicHandler:
             except Exception as exc:
                 logger.warning("Bot 进入语音频道失败: %s", exc)
                 return {"error": str(exc)}
+            self._voice_idle_since = 0
             self._voice_channel_id = voice_channel_id
             self._voice_channel_area = area
             self._playback_generation += 1
@@ -676,6 +660,18 @@ class MusicHandler:
             # 即使远端退房失败或超时，也清除本地播放会话，阻止自动播放监控继续续播。
             self._voice_channel_id = None
             self._voice_channel_area = None
+            self._voice_idle_since = time.monotonic()
+
+    async def _release_idle_voice_browser(self) -> None:
+        """退房后短暂保留浏览器，方便连续点歌或换频道。"""
+        if self.voice is None or not self._voice_idle_since or time.monotonic() - self._voice_idle_since < 300:
+            return
+        async with self._voice_lock:
+            if self._voice_channel_id or not self._voice_idle_since:
+                return
+            self._voice_idle_since = 0
+            await self.voice.close_browser()
+            logger.info("退房空闲 5 分钟，已释放语音浏览器")
 
     async def invalidate_voice_session(self) -> None:
         """语音服务销毁前使当前播放会话失效，避免旧推流任务继续写入旧频道。"""
@@ -694,6 +690,7 @@ class MusicHandler:
                 self._voice_channel_id = None
                 self._voice_channel_area = None
                 self._voice_enter_time = 0
+                self._voice_idle_since = 0
             if area:
                 await self.playback.clear_current_playback(area, self._get_queue(area))
             self.playback.notify_playing_state_stopped()
@@ -1900,26 +1897,20 @@ class MusicHandler:
             q = self._get_queue(area)
             await self._mark_web_active_area(area, queue=q)
             is_playing = await self.playback.is_playing(queue=q)
-            current_song = await q.get_current()
-            queue_length = await q.get_queue_length()
-
-            if not is_playing and current_song is not None:
+            if not is_playing and await q.get_current() is not None:
                 logger.info("检测到残留状态: 歌曲已播完但 current 存在, 自动清理")
                 await self.playback.clear_current_playback(area, q)
-                current_song = None
                 session = self._advance_playback_generation_locked()
 
-            if not is_playing and current_song is None and queue_length == 0:
-                song_data = dict(song_data)
+            if not is_playing and await q.get_queue_length() == 0:
                 session = self._advance_playback_generation_locked()
                 await self.playback.set_current_song(song_data, area, q)
-
                 self.playback.start_stream_task(song_data, session)
-                await self.playback.preload_next_song_if_any(queue=q)
                 direct_play = True
             else:
                 queue_position = await q.add_to_queue(song_data)
-                await self.playback.preload_next_song_if_any(queue=q)
+                if queue_position == 0:
+                    await self.playback.preload_next_song_if_any(queue=q)
                 self.notify_state_changed(area)
 
         prefetched = await self._consume_cover_prefetch(song_data)
@@ -1947,7 +1938,7 @@ class MusicHandler:
         else:
             if queue_position is None:
                 raise RuntimeError("歌曲未直接播放且未写入队列")
-            actual = queue_position + 1 + (1 if current_song or is_playing else 0)
+            actual = queue_position + 1 + (1 if is_playing else 0)
             text = await self._build_song_request_text(song_data, prefix=prefix) + f"\n已加入队列 (位置: {actual})"
 
         return {"code": "success", "message": text, "attachments": attachments}

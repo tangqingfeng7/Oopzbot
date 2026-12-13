@@ -76,7 +76,9 @@ class PlaybackHost(Protocol):
 
     async def _leave_current_voice_channel(self) -> None: ...
 
-    async def _release_web_link_if_needed(self, queue: QueueManager | None = None) -> None: ...
+    async def _release_idle_voice_browser(self) -> None: ...
+
+    async def _release_web_link_if_needed(self, queue: QueueManager, *, idle: bool) -> None: ...
 
     def _playback_snapshot_locked(self) -> PlaybackSessionSnapshot: ...
 
@@ -265,6 +267,8 @@ class PlaybackEngine:
                 ended.clear()
             try:
                 connected_area = str(getattr(h, "_voice_channel_area", "") or "").strip()
+                if not connected_area:
+                    await h._release_idle_voice_browser()
                 area = connected_area or h._resolve_background_area()
                 if not area:
                     try:
@@ -280,6 +284,7 @@ class PlaybackEngine:
                 notify_source = ""
                 queue = None
                 is_playing = False
+                idle = False
                 pending_autoplay: tuple[PlaybackSessionSnapshot, dict | None, str, QueueManager] | None = None
 
                 async with h._playback_lock:
@@ -320,6 +325,7 @@ class PlaybackEngine:
                                 session = h._advance_playback_generation_locked()
 
                         queue_length = await queue.get_queue_length()
+                        idle = queue_length == 0 and current is None
                         if (queue_length > 0 or finished_song is not None) and current is None:
                             if session.area is None or session.channel is None:
                                 wait_seconds = 2
@@ -376,14 +382,14 @@ class PlaybackEngine:
                                         wait_seconds = _PLAY_FADE_DELAY
                                         logger.info("自动播放: %s", next_song.get("name"))
 
-                        elif queue_length == 0 and current is None and session.channel:
+                        elif idle and session.channel:
                             grace = time.time() - h._voice_enter_time < 30
                             if not grace:
                                 logger.info("队列已空，Bot 自动退出语音频道")
                                 await h._leave_current_voice_channel()
 
                     if queue is not None and pending_autoplay is None:
-                        await h._release_web_link_if_needed(queue=queue)
+                        await h._release_web_link_if_needed(queue, idle=idle and stream_song is None)
 
                 if pending_autoplay is not None:
                     ap_session, ap_finished, ap_area, ap_queue = pending_autoplay
@@ -392,16 +398,18 @@ class PlaybackEngine:
                         from core.settings import MUSIC_CONFIG
 
                         ap_mode = await h.get_play_mode(ap_queue)
-                        ap_queue_empty = await ap_queue.get_queue_length() == 0
+                        idle = (
+                            h._playback_snapshot_is_current_locked(ap_session)
+                            and await ap_queue.get_queue_length() == 0
+                            and not await self.is_playing(queue=ap_queue)
+                            and await ap_queue.get_current() is None
+                        )
                         ap_enabled = bool(MUSIC_CONFIG.get("auto_play_enabled", True))
                         if (
                             autoplay_song is not None
                             and ap_enabled
                             and ap_mode != _PLAY_MODE_STOP
-                            and ap_queue_empty
-                            and h._playback_snapshot_is_current_locked(ap_session)
-                            and not await self.is_playing(queue=ap_queue)
-                            and await ap_queue.get_current() is None
+                            and idle
                         ):
                             commit_session = (
                                 h._advance_playback_generation_locked()
@@ -421,7 +429,7 @@ class PlaybackEngine:
                                 notify_source = "autoplay"
                                 wait_seconds = _PLAY_FADE_DELAY
                                 logger.info("自动播放: %s", autoplay_song.get("name"))
-                        await h._release_web_link_if_needed(queue=ap_queue)
+                        await h._release_web_link_if_needed(ap_queue, idle=idle and stream_song is None)
 
                 if stream_song is not None and stream_session is not None:
                     self.start_stream_task(stream_song, stream_session)

@@ -24,11 +24,6 @@ class BackgroundServiceRunner:
         music = context.handler.infrastructure.music
         await music.start_auto_play_monitor()
         logger.info("自动播放监控已启动。")
-        # 语音浏览器放到后台预热：冷启动时首次进频道的身份绑定会赶不上，
-        # 服务端因此不把 bot 显示为频道成员。预热不能阻塞启动，失败也不致命。
-        warmup = getattr(context.voice, "warmup", None)
-        if warmup is not None and context.supervisor is not None:
-            context.supervisor.create(warmup(), name="voice-browser-warmup")
 
     async def _start_web_player(self, context: AppContext) -> None:
         from web.runtime import default_runtime

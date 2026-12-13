@@ -386,7 +386,9 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
             dispatch.assert_not_awaited()
             await session._handle_sdk_message(live, None)
             await session._poll_voice_chat("voice", history)
-            await session._poll_voice_chat("voice", history)
+            with patch.object(Message, "model_copy") as copy:
+                await session._poll_voice_chat("voice", history)
+                copy.assert_not_called()
             await session._handle_sdk_message(polled, None)
 
         messages = [call.args[0] for call in dispatch.await_args_list]

@@ -11,6 +11,7 @@ from core.constants import compact_json
 from core.paths import PROJECT_ROOT
 from music import PlaybackAreaUnavailable
 from storage.redis_client import is_degraded
+from storage.redis_keys import QUEUE, area_key
 from storage.redis_protocol import RedisAdminClient
 from web.admin.shared import (
     DB_PATH,
@@ -190,12 +191,11 @@ async def admin_queue(
     area = area_context.get("area", "")
     if not area:
         return _area_unavailable_response()
-    full_queue = await _queue_snapshot(r, area=area)
-    total = len(full_queue)
-    pages = max(1, (total + page_size - 1) // page_size) if total else 1
+    total = await r.llen(area_key(QUEUE, area))
+    pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
     start = (page - 1) * page_size
-    queue = full_queue[start:start + page_size]
+    queue = await _queue_snapshot(r, area=area, start=start, end=start + page_size - 1) if total else []
     current = await _current_song_snapshot(r, area=area)
     return JSONResponse({
         "ok": True,

@@ -113,20 +113,17 @@ function getDecodeAudioContext() {
 }
 
 async function decodeBase64ToAudioBuffer(base64Data) {
-  const binary = atob(base64Data);
-  const bytes = new Uint8Array(binary.length);
-
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+  let bytes;
+  if (Uint8Array.fromBase64) {
+    bytes = Uint8Array.fromBase64(base64Data);
+  } else {
+    const binary = atob(base64Data);
+    bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
   }
-
-  const arrayBuffer = bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength
-  );
-
-  const audioContext = getDecodeAudioContext();
-  return await audioContext.decodeAudioData(arrayBuffer);
+  return getDecodeAudioContext().decodeAudioData(bytes.buffer);
 }
 
 /* -------------------- Global runtime state -------------------- */

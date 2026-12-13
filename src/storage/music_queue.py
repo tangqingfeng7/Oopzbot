@@ -171,14 +171,15 @@ return 0
 _QUEUE_ENSURE_IDS_LUA = """
 local key = KEYS[1]
 local prefix = ARGV[1]
-local items = redis.call('lrange', key, 0, -1)
+local start = tonumber(ARGV[2])
+local items = redis.call('lrange', key, start, ARGV[3])
 for i, raw in ipairs(items) do
     if not string.find(raw, '"queue_item_id"', 1, true) then
         local ok, obj = pcall(cjson.decode, raw)
         if ok and type(obj) == 'table' and (obj['queue_item_id'] == nil or obj['queue_item_id'] == '') then
             obj['queue_item_id'] = prefix .. '-' .. tostring(i)
             local updated = cjson.encode(obj)
-            redis.call('lset', key, i - 1, updated)
+            redis.call('lset', key, start + i - 1, updated)
             items[i] = updated
         end
     end
@@ -205,24 +206,19 @@ return item
 QueueMutationStatus = Literal["ok", "invalid_index", "mismatch", "ambiguous"]
 
 
-def _raw_has_queue_item_id(raw: object) -> bool:
-    try:
-        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
-        if '"queue_item_id"' not in text:
-            return False
-        parsed = json.loads(text)
-        return isinstance(parsed, dict) and bool(str(parsed.get("queue_item_id") or "").strip())
-    except Exception:
-        return False
-
-
-async def ensure_queue_item_ids(redis_client: object, key: str) -> list[object]:
-    """读取队列列表，若存在升级前缺少独立 queue_item_id 的旧条目则原子补齐。"""
-    items = list(await cast(RedisDataStore, redis_client).lrange(key, 0, -1))
-    if not items or all(_raw_has_queue_item_id(item) for item in items):
+async def ensure_queue_item_ids(
+    redis_client: RedisDataStore, key: str, start: int = 0, end: int = -1,
+) -> list[object]:
+    """仅读取指定区间，旧条目缺少独立 queue_item_id 时原子补齐。"""
+    items = await redis_client.lrange(key, start, end)
+    # 和 Lua 一样只在这里查找字段，生成操作令牌时复用展示所需的解析结果。
+    if all(
+        b'"queue_item_id"' in item if isinstance(item, bytes) else '"queue_item_id"' in str(item)
+        for item in items
+    ):
         return items
     if isinstance(redis_client, _InMemoryRedis):
-        return await redis_client.queue_ensure_item_ids(key)
+        return await redis_client.queue_ensure_item_ids(key, start, end)
     eval_fn = getattr(redis_client, "eval", None)
     if callable(eval_fn):
         try:
@@ -231,6 +227,8 @@ async def ensure_queue_item_ids(redis_client: object, key: str) -> list[object]:
                 1,
                 key,
                 uuid.uuid4().hex,
+                start,
+                end,
             )
             if isinstance(updated, list):
                 return updated
@@ -250,9 +248,9 @@ def queue_item_fingerprint(raw: object) -> str:
     return hashlib.sha1(data).hexdigest()
 
 
-def queue_item_token(raw: object) -> str:
+def queue_item_token(raw: object, song: dict) -> str:
     """仅对包含独立 queue_item_id 的条目发放可操作 token，缺 ID 的旧条目返回空串。"""
-    if not _raw_has_queue_item_id(raw):
+    if not str(song.get("queue_item_id") or "").strip():
         return ""
     return queue_item_fingerprint(raw)
 

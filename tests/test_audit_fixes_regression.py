@@ -150,6 +150,30 @@ class MustFix1ModerationDurationTest(unittest.IsolatedAsyncioTestCase):
 
 
 class MustFix2QueueGuardAndAreaBindingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_admin_queue_reads_only_requested_page_and_keeps_absolute_indices(self) -> None:
+        redis = _InMemoryRedis()
+        await set_active_area("AREA_A", redis_client=redis)
+        key = area_key(QUEUE, "AREA_A")
+        raw = json.dumps({"song_id": "1", "name": "Same Song"}).encode()
+        await redis.rpush(key, *([raw] * 12))
+        client, _ = _make_admin_client(redis)
+        await _seed_admin_cookie(redis, client)
+        with (
+            patch.dict(cfg.WEB_PLAYER_CONFIG, {"admin_enabled": True, "admin_password": "pw"}),
+            patch.object(redis, "lrange", wraps=redis.lrange) as read,
+        ):
+            page = client.get("/admin/api/queue?page=9&page_size=10").json()
+            read.assert_awaited_once_with(key, 10, 19)
+        self.assertEqual((page["total"], page["page"], page["pages"]), (12, 2, 2))
+        self.assertEqual([song["index"] for song in page["queue"]], [10, 11])
+        stored = await redis.lrange(key, 0, -1)
+        self.assertEqual(stored[:10], [raw] * 10)
+        self.assertNotEqual(stored[10], stored[11])
+        self.assertEqual(
+            [song["item_token"] for song in page["queue"]],
+            [queue_item_fingerprint(entry) for entry in stored[10:]],
+        )
+
     async def test_stale_queue_index_rejected_for_both_admin_and_public_player(self) -> None:
         redis = _InMemoryRedis()
         await set_active_area("AREA_A", redis_client=redis)
@@ -327,6 +351,9 @@ class MustFix2QueueGuardAndAreaBindingTest(unittest.IsolatedAsyncioTestCase):
 
         # 用带超时 eval 的 Redis 包装器模拟：lrange 成功，但补 ID 的 EVAL 超时且未写入
         class _TimeoutEvalRedis:
+            async def llen(self, key: str):
+                return await redis.llen(key)
+
             async def lrange(self, key: str, start: int, end: int):
                 return await redis.lrange(key, start, end)
 
@@ -695,6 +722,23 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
             handler._dequeue_next_song.assert_not_awaited()
             self.assertIsNone(await queue.get_current())
             self.assertNotIn("AREA1", handler.playback._pending_clear_retry_areas)
+
+    async def test_link_idle_timer_reuses_monitor_queue_reads(self) -> None:
+        redis = _InMemoryRedis()
+        handler = self._make_handler(redis)
+        self.addCleanup(handler.playback.close_sync_hook)
+        queue = handler._get_queue("AREA1")
+        queue.get_current = AsyncMock(return_value=None)
+        queue.get_queue_length = AsyncMock(return_value=0)
+        handler.playback.wait_next_check = AsyncMock(return_value=True)
+        handler.playback.is_playing = AsyncMock(side_effect=[False, True])
+        with patch("music.handler.WEB_PLAYER_CONFIG", {"link_idle_release_seconds": 300}):
+            await handler.playback.auto_play_monitor()
+            self.assertGreater(handler._playlist_idle_since, 0)
+            await handler.playback.auto_play_monitor()
+            self.assertEqual(handler._playlist_idle_since, 0)
+        queue.get_current.assert_awaited_once()
+        queue.get_queue_length.assert_awaited_once()
 
     async def test_worth_3_degraded_mode_does_not_spin_clear_or_emit_sse_in_monitor(self) -> None:
         redis = _InMemoryRedis()

@@ -213,12 +213,14 @@ async def _top_song_leader_plays() -> int:
     return int(row["c"] if row else 0)
 
 
-async def _queue_snapshot(redis_client: RedisDataStore, area: str = "") -> list[dict]:
+async def _queue_snapshot(
+    redis_client: RedisDataStore, area: str = "", *, start: int = 0, end: int = -1,
+) -> list[dict]:
     if not str(area or "").strip():
         return []
-    items = await ensure_queue_item_ids(redis_client, _area_key(KEY_QUEUE, area))
+    items = await ensure_queue_item_ids(redis_client, _area_key(KEY_QUEUE, area), start, end)
     queue: list[dict] = []
-    for i, item in enumerate(items):
+    for i, item in enumerate(items, start):
         try:
             song = redis_json_object(item, field="队列歌曲")
         except Exception as e:
@@ -231,7 +233,7 @@ async def _queue_snapshot(redis_client: RedisDataStore, area: str = "") -> list[
             "artists": song.get("artists", ""),
             "album": song.get("album", ""),
             "durationText": song.get("durationText") or song.get("duration", ""),
-            "item_token": queue_item_token(item),
+            "item_token": queue_item_token(item, song),
         })
     return queue
 

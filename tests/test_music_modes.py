@@ -532,7 +532,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         h._consume_cover_prefetch = AsyncMock(return_value=([], None, False))
         h._build_song_request_text = AsyncMock(return_value="已点歌")
         h.playback.is_playing = AsyncMock(return_value=True)
-        h.playback.preload_next_song_if_any = AsyncMock()
+        preload = AsyncMock()
+        h.playback.preload_next_song_if_any = preload
         self.queue.add_to_queue.return_value = 0
 
         async def prepare(*args, **kwargs):
@@ -542,6 +543,14 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         h._prepare_song_request = AsyncMock(side_effect=prepare)
         await h.play_song("新歌", "netease", "text-1", "area-1", "user-1")
         self.queue.add_to_queue.assert_awaited_once()
+        self.queue.get_current.assert_not_awaited()
+        self.queue.get_queue_length.assert_not_awaited()
+        self.assertIn("位置: 2", h.sender.send_message.await_args.kwargs["text"])
+
+        self.queue.add_to_queue.return_value = 1
+        await h.play_song("再点一首", "netease", "text-1", "area-1", "user-1")
+        preload.assert_awaited_once()
+        self.assertIn("位置: 3", h.sender.send_message.await_args.kwargs["text"])
 
     async def test_liked_batch_stops_when_voice_channel_changes(self) -> None:
         h = self.handler

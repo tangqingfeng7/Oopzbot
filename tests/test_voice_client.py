@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -95,17 +96,17 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_closed_controller_can_bind_a_new_session(self) -> None:
         self.controller._playing = True
-        self.controller._warmup_started = True
-        self.controller._warmup_done.set()
+        self.voice.start = AsyncMock()
+        await self.controller.wait_for_warmup()
         await self.controller.destroy()
-        replacement = Mock(join=AsyncMock(), leave=AsyncMock(), close=AsyncMock())
+        replacement = Mock(start=AsyncMock(), join=AsyncMock(), leave=AsyncMock(), close=AsyncMock())
 
         self.controller.bind_service(replacement, proxy_value=False)
 
         self.assertTrue(self.controller.available)
         self.assertFalse(self.controller.is_playing)
-        self.assertFalse(self.controller._warmup_started)
-        self.assertFalse(self.controller._warmup_done.is_set())
+        await self.controller.wait_for_warmup()
+        replacement.start.assert_awaited_once()
         self.assertIs(self.controller.service, replacement)
         self.voice.join.assert_not_awaited()
 
@@ -119,6 +120,14 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
         self.controller._fetcher.fetch.assert_called_once()
         self.voice.play_bytes.assert_awaited_once_with(b"audio", mime_type="audio/mpeg")
         self.assertTrue(self.controller.is_playing)
+
+    async def test_preload_keeps_current_and_next_audio(self) -> None:
+        self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/mpeg"))
+        for url in ("old", "current", "next"):
+            self.controller.preload_audio(url)
+            await asyncio.gather(*self.controller._preload_tasks.values())
+        self.controller.cancel_preloads(keep_url="current")
+        self.assertEqual(list(self.controller._preloaded), ["current", "next"])
 
     async def test_stream_headers_are_used_for_preload_and_direct_download(self) -> None:
         headers = {
@@ -362,11 +371,7 @@ class PlaybackEndDetectionTest(unittest.IsolatedAsyncioTestCase):
 
 
 class WarmupBeforeJoinTest(unittest.IsolatedAsyncioTestCase):
-    """首次进频道要等浏览器预热完成。
-
-    回归背景：预热是后台跑的，启动后很快点歌就会在浏览器没起来时进频道，
-    身份绑定赶不上，服务端不把 bot 显示为频道成员——听得到声音看不到人。
-    """
+    """进频道前完成浏览器预热，保证身份绑定及时生效。"""
 
     def setUp(self) -> None:
         self.voice = Mock()
@@ -383,59 +388,71 @@ class WarmupBeforeJoinTest(unittest.IsolatedAsyncioTestCase):
         self.voice.start = AsyncMock(side_effect=_start)
         self.controller = AudioPlayback(self.voice, proxy_value=False)
 
-    async def _join(self):
-        handler = MusicHandler.__new__(MusicHandler)
+        handler = self.handler = MusicHandler.__new__(MusicHandler)
         handler.voice = self.controller
         handler._voice_lock = asyncio.Lock()
         handler._voice_channel_id = None
         handler._voice_channel_area = None
         handler._playback_generation = 0
-        handler._cleanup_stale_voice_membership = AsyncMock()
+        self.cleanup_membership = AsyncMock()
+        handler._cleanup_stale_voice_membership = self.cleanup_membership
         handler._restore_volume_from_redis = AsyncMock()
+        handler._mark_web_active_area = AsyncMock()
         handler.names = Mock()
-        return await handler._do_enter_voice("c1", "a1")
+
+    async def _join(self):
+        return await self.handler._do_enter_voice("c1", "a1")
 
     async def test_join_waits_for_inflight_warmup(self) -> None:
-        warm = asyncio.get_running_loop().create_task(self.controller.warmup())
-        await self.started.wait()
-
-        join = asyncio.get_running_loop().create_task(self._join())
-        await asyncio.sleep(0.05)
+        join = asyncio.create_task(self._join())
+        await asyncio.wait_for(self.started.wait(), timeout=1)
+        self.cleanup_membership.assert_awaited_once()
         self.voice.join.assert_not_awaited()
 
         self.release.set()
         await asyncio.wait_for(join, timeout=2)
-        await warm
         self.voice.join.assert_awaited_once()
 
-    async def test_join_does_not_wait_when_no_warmup_scheduled(self) -> None:
-        await asyncio.wait_for(self._join(), timeout=1)
-        self.voice.join.assert_awaited_once()
+    async def test_music_startup_does_not_launch_browser(self) -> None:
+        from app.background_services import BackgroundServiceRunner
+        from app.task_supervisor import TaskSupervisor
 
-    async def test_join_proceeds_after_warmup_finished(self) -> None:
+        context = Mock(voice=self.controller, supervisor=TaskSupervisor())
+        context.handler.infrastructure.music.start_auto_play_monitor = AsyncMock()
+        await BackgroundServiceRunner()._start_music_services(context)
+        self.assertFalse(context.supervisor.tasks)
+        self.voice.start.assert_not_awaited()
+
+    async def test_quick_rejoin_reuses_browser_and_idle_release_allows_restart(self) -> None:
         self.release.set()
-        await self.controller.warmup()
-
-        await asyncio.wait_for(self._join(), timeout=1)
-        self.voice.join.assert_awaited_once()
+        await self._join()
+        await self.handler._leave_current_voice_channel()
+        await self.handler._release_idle_voice_browser()
+        await self._join()
+        self.voice.close.assert_not_awaited()
+        self.voice.start.assert_awaited_once()
+        await self.handler._leave_current_voice_channel()
+        self.handler._voice_idle_since = time.monotonic() - 301
+        await self.handler._release_idle_voice_browser()
+        self.voice.close.assert_awaited_once()
+        await self._join()
+        self.assertEqual(self.voice.start.await_count, 2)
+        self.assertEqual(self.voice.join.await_count, 3)
 
     async def test_failed_warmup_does_not_block_join(self) -> None:
         self.voice.start = AsyncMock(side_effect=RuntimeError("浏览器起不来"))
-        await self.controller.warmup()
 
         await asyncio.wait_for(self._join(), timeout=1)
         self.voice.join.assert_awaited_once()
 
     async def test_join_gives_up_waiting_after_timeout(self) -> None:
         with patch("music.audio_playback._WARMUP_WAIT_TIMEOUT", 0.05):
-            warm = asyncio.get_running_loop().create_task(self.controller.warmup())
-            await self.started.wait()
-
             await asyncio.wait_for(self._join(), timeout=2)
 
         self.voice.join.assert_awaited_once()
         self.release.set()
-        await warm
+        await self.controller.wait_for_warmup()
+        self.voice.start.assert_awaited_once()
 
 
 class SeleniumFallbackTest(unittest.IsolatedAsyncioTestCase):

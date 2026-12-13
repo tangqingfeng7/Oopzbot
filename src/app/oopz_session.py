@@ -449,13 +449,15 @@ class OopzSession:
 
     async def _poll_voice_chat(self, channel: str, history: _VoiceChatHistory) -> None:
         messages = await self.bot.messages.get_channel_messages(history.area, channel)
-        messages.sort(key=_message_position)
-        for message in messages:
+        pending = [msg for msg in messages if _message_position(msg) > history.cursor]
+        if not pending:
+            return
+        pending.sort(key=_message_position)
+        for message in pending:
             if message.sender_id != self.bot.config.person_uid:
                 # 语音频道历史消息的 area 为空，命令路由需要所属域。
                 await self._handle_sdk_message(message.model_copy(update={"area": history.area}), None)
-        if messages:
-            history.advance(_message_position(messages[-1]))
+        history.advance(_message_position(pending[-1]))
 
     async def _run_voice_chat_history(self) -> None:
         await self._load_voice_channels()

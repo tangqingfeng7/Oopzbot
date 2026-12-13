@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from threading import Lock
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, TypeAlias, cast
 
 from fastapi import Depends, Request
 
@@ -615,7 +615,7 @@ def get_web_runtime(request: Request) -> WebRuntimeState:
     return default_runtime
 
 
-WebRuntimeDep = Annotated[WebRuntimeState, Depends(get_web_runtime)]
+WebRuntimeDep: TypeAlias = Annotated[WebRuntimeState, Depends(get_web_runtime)]
 
 
 async def is_admin_authorized(

@@ -65,8 +65,7 @@ class AudioPlayback:
         self._playing = False
         self._playback_watch: asyncio.Task[None] | None = None
         self.playback_ended = asyncio.Event()
-        self._warmup_started = False
-        self._warmup_done = asyncio.Event()
+        self._warmup_task: asyncio.Task[None] | None = None
         self._closed = False
         self._publish_seq = 0
 
@@ -80,21 +79,11 @@ class AudioPlayback:
         self._fetcher = SafeRemoteFetcher(proxy_value=proxy_value)
         self._playing = False
         self._closed = False
-        self._warmup_started = False
-        self._warmup_done.clear()
+        self._warmup_task = None
         self._publish_seq += 1
         self.playback_ended.set()
 
-    async def warmup(self) -> None:
-        if self._closed:
-            return
-        from app.runtime import env_flag
-
-        raw_app_id = getattr(getattr(self.service, "_config", None), "agora_app_id", None)
-        if env_flag("BOT_DISABLE_VOICE") or (isinstance(raw_app_id, str) and not raw_app_id.strip()):
-            self._warmup_done.set()
-            return
-        self._warmup_started = True
+    async def _warmup(self) -> None:
         started = time.monotonic()
         try:
             await self.service.start()
@@ -102,16 +91,24 @@ class AudioPlayback:
             logger.warning("语音浏览器预热失败，首次进入语音频道可能变慢: %s", exc)
         else:
             logger.info("语音浏览器预热完成，耗时 %.1fs", time.monotonic() - started)
-        finally:
-            self._warmup_done.set()
 
     async def wait_for_warmup(self) -> None:
-        if not self._warmup_started or self._warmup_done.is_set():
+        """在 SDK 申请进房前启动浏览器，避免首次身份绑定赶不上。"""
+        if self._closed:
             return
+        if self._warmup_task is None:
+            self._warmup_task = asyncio.create_task(self._warmup(), name="voice-browser-warmup")
         try:
-            await asyncio.wait_for(self._warmup_done.wait(), timeout=_WARMUP_WAIT_TIMEOUT)
+            await asyncio.wait_for(asyncio.shield(self._warmup_task), timeout=_WARMUP_WAIT_TIMEOUT)
         except asyncio.TimeoutError:
             logger.warning("等待语音浏览器预热超时，仍继续进入语音频道")
+
+    async def close_browser(self) -> None:
+        task, self._warmup_task = self._warmup_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await self.service.close()
 
     @property
     def is_playing(self) -> bool:
@@ -236,7 +233,8 @@ class AudioPlayback:
             return
         self._preloaded[url] = payload
         self._preloaded.move_to_end(url)
-        while len(self._preloaded) > 3:
+        # 切歌时当前曲目可能尚未取走缓存，给它和待播的下一首各留一份。
+        while len(self._preloaded) > 2:
             self._preloaded.popitem(last=False)
 
     def _ensure_can_publish(self, should_play: Callable[[], bool] | None) -> None:
@@ -425,7 +423,7 @@ class AudioPlayback:
             await asyncio.wait_for(self.service.leave(), timeout=max(0.1, timeout))
         except Exception as exc:
             logger.warning("关停时退出语音频道失败，服务端可能残留成员状态: %s", exc)
-        await asyncio.wait_for(self.service.close(), timeout=max(0.1, timeout))
+        await asyncio.wait_for(self.close_browser(), timeout=max(0.1, timeout))
 
 
 _resolved_web_url: str | None = None

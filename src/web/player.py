@@ -279,7 +279,7 @@ async def _build_queue_payload(r: RedisDataStore, area: str) -> list[dict[str, A
             "artists": song.get("artists", ""),
             "cover": song.get("cover", ""),
             "durationText": dur_text,
-            "item_token": queue_item_token(item),
+            "item_token": queue_item_token(item, song),
         })
     return queue
 
@@ -375,10 +375,7 @@ def create_player_router() -> APIRouter:
             queue_payload = await _build_queue_payload(redis_conn, target_area)
             has_unidentified_items = any(not item.get("item_token") for item in queue_payload)
             queue_sig = compact_json(queue_payload)
-            body = compact_json({
-                "status": status_payload,
-                "queue": queue_payload,
-            })
+            body = f'{{"status":{compact_json(status_payload)},"queue":{queue_sig}}}'
             return (status_sig, queue_sig), body, has_unidentified_items
 
         async def _event_stream():

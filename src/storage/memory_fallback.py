@@ -72,7 +72,7 @@ class _InMemoryRedis:
             lst = self._lists.get(key, [])
             if end == -1:
                 end = len(lst) - 1
-            return list(lst[start : end + 1]) if lst else []
+            return lst[start : end + 1]
 
     async def llen(self, key: str) -> int:
         async with self._condition:
@@ -149,27 +149,27 @@ class _InMemoryRedis:
         except Exception:
             return False
 
-    async def queue_ensure_item_ids(self, key: str) -> list[object]:
+    async def queue_ensure_item_ids(self, key: str, start: int = 0, end: int = -1) -> list[object]:
         """在一个临界区内为缺少独立 queue_item_id 的旧队列条目补齐唯一 ID。"""
         async with self._condition:
             items = self._lists.get(key)
             if not items:
                 return []
-            for idx, raw in enumerate(items):
-                if self._has_queue_item_id(raw):
-                    continue
+            stop = len(items) if end == -1 else min(end + 1, len(items))
+            for idx in range(start, stop):
+                raw = items[idx]
                 try:
                     is_bytes = isinstance(raw, bytes)
                     text = raw.decode("utf-8") if is_bytes else str(raw)
                     parsed = json.loads(text)
                 except Exception:
                     continue
-                if not isinstance(parsed, dict):
+                if not isinstance(parsed, dict) or str(parsed.get("queue_item_id") or "").strip():
                     continue
                 parsed["queue_item_id"] = uuid.uuid4().hex
                 encoded = json.dumps(parsed, ensure_ascii=False)
                 items[idx] = encoded.encode("utf-8") if is_bytes else encoded
-            return list(items)
+            return items[start:stop]
 
     async def queue_remove_at_checked(
         self,
