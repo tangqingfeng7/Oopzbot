@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { EdButton, EditorialSelect } from "../components/EditorialPrimitives";
 import { apiReq } from "../lib/api";
 import { useApp } from "../lib/context";
@@ -22,7 +22,7 @@ export function MusicPage() {
   const [kw, setKw] = useState("");
   const [activeKw, setActiveKw] = useState("");
   const [platform, setPlatform] = useState("netease");
-  const [activePlatform, setActivePlatform] = useState("netease");
+  const searchRequest = useRef(0);
   const [searchResults, setSearchResults] = useState<SongItem[]>([]);
   const [searchPage, setSearchPage] = useState(1);
   const [searchPages, setSearchPages] = useState(1);
@@ -107,16 +107,24 @@ export function MusicPage() {
 
   const searchSongs = async (keyword: string, page: number, targetPlatform = platform) => {
     const clean = keyword.trim();
+    const request = ++searchRequest.current;
+    if (targetPlatform !== platform || clean !== activeKw) {
+      setActiveKw("");
+      setSearchResults([]);
+      setSearchPage(1);
+      setSearchPages(1);
+      setSearchTotal(0);
+    }
     if (!clean) {
-      toast("请输入关键词", "warning");
+      if (targetPlatform === platform) toast("请输入关键词", "warning");
       return;
     }
     try {
       const data = await apiReq<MusicSearchResponse>(
         `/admin/api/search?keyword=${encodeURIComponent(clean)}&page=${page}&page_size=10&platform=${encodeURIComponent(targetPlatform)}`
       );
+      if (request !== searchRequest.current) return;
       setActiveKw(clean);
-      setActivePlatform(targetPlatform);
       setSearchResults(
         (data.results || []).map((item) => ({ ...item, platform: item.platform || targetPlatform }))
       );
@@ -124,7 +132,7 @@ export function MusicPage() {
       setSearchPages(data.pages || 1);
       setSearchTotal(data.total || 0);
     } catch (e: unknown) {
-      toast(errorMessage(e, "搜索失败"), "error");
+      if (request === searchRequest.current) toast(errorMessage(e, "搜索失败"), "error");
     }
   };
 
@@ -188,7 +196,7 @@ export function MusicPage() {
                   options={PLATFORM_OPTIONS}
                   onChange={(next) => {
                     setPlatform(next);
-                    if (kw.trim()) void searchSongs(kw, 1, next);
+                    void searchSongs(kw, 1, next);
                   }}
                 />
               </div>
@@ -247,7 +255,7 @@ export function MusicPage() {
                 size="sm"
                 variant="ghost"
                 disabled={searchPage <= 1 || !activeKw}
-                onClick={() => searchSongs(activeKw, searchPage - 1, activePlatform)}
+                onClick={() => searchSongs(activeKw, searchPage - 1)}
               >
                 上一页
               </EdButton>
@@ -255,7 +263,7 @@ export function MusicPage() {
                 size="sm"
                 variant="ghost"
                 disabled={searchPage >= searchPages || !activeKw}
-                onClick={() => searchSongs(activeKw, searchPage + 1, activePlatform)}
+                onClick={() => searchSongs(activeKw, searchPage + 1)}
               >
                 下一页
               </EdButton>

@@ -526,6 +526,63 @@ class _FakeRemoteRedis:
 class RedisRecoveryQueueMergeTest(RedisStateMachineTestCase):
     """Redis 断线恢复时，应按域合并未消费的离线点歌并同步离线清空，再对外暴露新客户端。"""
 
+    async def test_area_left_during_outage_is_not_restored_on_recovery(self) -> None:
+        from web.admin.shared._area import _forget_area
+        from web.link_token import get_active_area, set_active_area
+        from web.runtime import WebRuntimeState, bind_request_runtime
+
+        remote = _FakeRemoteRedis()
+        self._reset_state(remote)
+        await set_active_area("A", remote)
+        remote.ping_ok = False
+        with bind_request_runtime(WebRuntimeState()):
+            await _forget_area("B")
+            self.assertEqual(await get_active_area(await qm.get_redis_client()), "A")
+            await _forget_area("A")
+        remote.ping_ok = True
+        qm._last_redis_retry = 0
+        with patch.object(qm, "_try_connect_redis", AsyncMock(return_value=remote)):
+            self.assertIs(await qm.get_redis_client(), remote)
+        self.assertEqual(await get_active_area(remote), "")
+
+    async def test_recovery_keeps_offline_settings_and_refreshes_player(self) -> None:
+        from music.control_service import PlaybackControlService
+        from music.handler import MusicHandler
+        from storage.redis_keys import PLAY_MODE, VOLUME, area_key
+        from web.runtime import WebRuntimeState
+
+        remote = _FakeRemoteRedis()
+        await remote.set(area_key(PLAY_MODE, "A"), "stop")
+        await remote.set(area_key(PLAY_MODE, "B"), "single")
+        await remote.set(VOLUME, "85")
+        self._reset_state(remote)
+        remote.ping_ok = False
+        runtime = WebRuntimeState()
+        offline = await runtime.get_redis()
+        controls = PlaybackControlService(offline)
+        a, b = QueueManager("A"), QueueManager("B")
+        handler = MusicHandler.__new__(MusicHandler)
+        self.assertEqual(await handler.get_play_mode(b), "list")
+        await controls.control(action="mode", area="A", payload={"value": "list"})
+        await controls.control(action="volume", payload={"value": 20})
+        await a.add_to_queue({"name": "待播"})
+
+        remote.ping_ok = True
+        qm._last_redis_retry = 0
+        with runtime.subscribe_playback("A") as changed, patch.object(
+            qm, "_try_connect_redis", AsyncMock(return_value=remote)
+        ):
+            self.assertIs(await runtime.get_redis(), remote)
+            self.assertTrue(changed.is_set())
+            changed.clear()
+            await runtime.get_redis()
+            self.assertFalse(changed.is_set())
+        self.assertEqual(await remote.get(VOLUME), "20")
+        self.assertEqual(await b.get_play_mode(), "single")
+        song, source = await handler._dequeue_next_song(True, {"name": "当前"}, queue=a)
+        self.assertEqual(source, "queue")
+        self.assertEqual((song or {}).get("name"), "待播")
+
     async def test_config_reload_only_reconnects_for_changed_redis_options(self) -> None:
         from copy import deepcopy
 

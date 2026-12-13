@@ -399,6 +399,14 @@ class OopzSession:
         self._voice_chat_active.discard(event.channel)
         self._voice_chat_history.pop(event.channel, None)
 
+    def forget_voice_channels(self, area: str) -> None:
+        """退域后停止拉取该域的语音频道消息。"""
+        self._voice_chat_areas_pending.discard(area)
+        for channel, history in list(self._voice_chat_history.items()):
+            if history.area == area:
+                self._voice_chat_active.discard(channel)
+                del self._voice_chat_history[channel]
+
     async def _load_voice_channels(self, area_ids: list[str] | None = None) -> None:
         """启动时取一次各语音频道成员，按域容错并在后续轮询中重试失败域。"""
         if area_ids is None:
@@ -603,6 +611,7 @@ class OopzSession:
             if old_bot.config.person_uid != config.person_uid:
                 self._voice_chat_history.clear()
                 self._voice_chat_active.clear()
+                self._voice_chat_areas_pending.clear()
                 self._voice_chat_since = (time.time_ns() // 1000, "")
             if task is not None:
                 self._run_task = task

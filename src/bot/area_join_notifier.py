@@ -400,21 +400,26 @@ class _RecentMemberEventDeduper:
     def __init__(self, ttl_seconds: float = 60.0, max_entries: int = 512) -> None:
         self._ttl = ttl_seconds
         self._max_entries = max_entries
-        self._seen: dict[tuple[str, str, str], float] = {}
+        self._seen: dict[tuple[str, str, str], tuple[float, set[str]]] = {}
 
-    def claim(self, action: str, area_id: str, uid: str) -> bool:
+    def claim(self, action: str, area_id: str, uid: str, source: str = "poll") -> bool:
         now = time.monotonic()
         key = (action, area_id, uid)
         if len(self._seen) >= self._max_entries:
-            expired = [k for k, ts in self._seen.items() if now - ts > self._ttl]
+            expired = [k for k, (ts, _) in self._seen.items() if now - ts > self._ttl]
             for k in expired:
                 self._seen.pop(k, None)
             while len(self._seen) >= self._max_entries:
                 self._seen.pop(next(iter(self._seen)))
         last = self._seen.get(key)
-        if last is not None and now - last <= self._ttl:
-            return False
-        self._seen[key] = now
+        if last is not None and now - last[0] <= self._ttl:
+            # 同一来源在一次退出后可以再次报加入，另一来源迟到的同一批事件只记一次。
+            opposite = "leave" if action == "join" else "join"
+            other = self._seen.get((opposite, area_id, uid))
+            if not other or other[0] <= last[0] or source not in last[1]:
+                last[1].add(source)
+                return False
+        self._seen[key] = (now, {source})
         return True
 
 
@@ -906,8 +911,9 @@ async def _handle_member_event(
     on_member_change: Callable[..., Awaitable[None] | None] | None = None,
     accepts_channel_arg: bool = False,
     deduper: _RecentMemberEventDeduper | None = None,
+    source: str = "poll",
 ) -> None:
-    if deduper is not None and not deduper.claim(action, area_id, uid):
+    if deduper is not None and not deduper.claim(action, area_id, uid, source):
         return
 
     async def notify() -> None:
@@ -1021,6 +1027,7 @@ def make_ws_handler(
             on_member_change=on_member_change,
             accepts_channel_arg=accepts_channel_arg,
             deduper=deduper,
+            source="ws",
         )
 
     return on_other_event

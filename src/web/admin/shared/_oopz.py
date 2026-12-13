@@ -8,9 +8,13 @@ from oopz_sdk.auth import OopzLoginCredentials
 
 import web.config as cfg
 from core.logger import get_logger
+from oopz.connection import channels_response_cache
 from oopz.credentials import credentials_payload
+from storage.cache import blocks_response_cache, members_response_cache
+from web.link_token import get_active_area
 
-from ._runtime import _get_sender
+from ._area import _forget_area, _resolved_area_cache
+from ._runtime import _get_redis, _get_sender
 
 logger = get_logger("WebPlayerAdmin")
 
@@ -54,14 +58,21 @@ def _apply_oopz_config_updates(
         return False
 
 
-def _invalidate_area_caches_on_account_switch() -> None:
-    try:
-        from web.admin.members import _area_meta_cache, _areas_cache
+async def _invalidate_area_caches_on_account_switch(gateway) -> None:
+    from web.admin.members import _area_meta_cache, _areas_cache, _joined_areas
 
-        _areas_cache.invalidate()
-        _area_meta_cache.invalidate()
+    _areas_cache.invalidate()
+    _area_meta_cache.invalidate()
+    channels_response_cache.invalidate()
+    members_response_cache.invalidate()
+    blocks_response_cache.invalidate()
+    _resolved_area_cache.update(value="", ts=0.0)
+    try:
+        active = await get_active_area(await _get_redis())
+        if active and all(item["id"] != active for item in await _joined_areas(gateway)):
+            await _forget_area(active)
     except Exception:
-        logger.debug("换号后清理域缓存失败", exc_info=True)
+        logger.warning("换号后检查活跃域失败", exc_info=True)
 
 
 async def _refresh_oopz_runtime(
@@ -94,7 +105,7 @@ async def _refresh_oopz_runtime(
         or ""
     ).strip()
     if new_uid and new_uid != old_uid:
-        _invalidate_area_caches_on_account_switch()
+        await _invalidate_area_caches_on_account_switch(gateway)
 
     try:
         from oopz.name_resolver import NameResolver

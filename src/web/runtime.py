@@ -167,14 +167,18 @@ class WebRuntimeState:
         if self.redis_override is not None:
             return self.redis_override
         client = await get_redis_client()
-        if client is not self.redis:
-            self.redis = client
+        if self.redis is not None and client is not self.redis:
+            self.notify_playback_changed()
+        self.redis = client
         return client
 
     async def reset_redis(self, force: bool = False) -> None:
         if self.redis_override is not None:
             return
-        self.redis = await get_redis_client(force_reset=True, preserve_same_database=True) if force else None
+        client = await get_redis_client(force_reset=True, preserve_same_database=True) if force else None
+        if client is not self.redis:
+            self.redis = client
+            self.notify_playback_changed()
 
     # ------------------------------------------------------------------
     # 音乐平台共享注册表

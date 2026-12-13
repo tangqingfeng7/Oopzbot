@@ -314,6 +314,62 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session._voice_chat_active, set())
         self.assertNotIn("voice", session._voice_chat_history)
 
+    async def test_leaving_active_area_preserves_queue_and_other_voice_channels(self):
+        from types import SimpleNamespace
+
+        from music.handler import MusicHandler
+        from storage.memory_fallback import _InMemoryRedis
+        from web.admin import area_membership, members
+        from web.admin.shared import _area
+        from web.link_token import get_active_area, set_active_area
+        from web.runtime import WebRuntimeState, bind_request_runtime
+
+        session, _ = await self._voice_chat_session()
+        session._track_voice_channel("other", "voice-2", ["member"])
+        session._voice_chat_areas_pending.update({"area", "other"})
+        store = _InMemoryRedis()
+        await set_active_area("area", store)
+        await store.rpush("music:area:queue", "待播")
+        music = MusicHandler.__new__(MusicHandler)
+        music._active_area_cache = "area"
+        music._background_area_cache = ("area", 123.0)
+        music._playback_lock = asyncio.Lock()
+        music._voice_channel_area = "area"
+        music._voice_channel_id = "voice"
+        music._playback_generation = 1
+        music._voice_lock = asyncio.Lock()
+        music._queue_cache = {}
+        music.playback = Mock(clear_current_playback=AsyncMock())
+        music.voice = None
+        music.names = Mock()
+        runtime = WebRuntimeState(
+            sender=session.sender, oopz_client=session, music=music, redis_override=store
+        )
+        old = SimpleNamespace(area_id="area", name="旧域")
+        other = SimpleNamespace(area_id="other", name="新域", code="2", avatar="")
+        request = Mock(json=AsyncMock(return_value={"area": "area"}))
+        self.addCleanup(members._areas_cache.invalidate)
+        with (
+            bind_request_runtime(runtime),
+            patch.dict(_area._resolved_area_cache, value="area"),
+            patch.dict(_area.cfg.OOPZ_CONFIG, default_area="area"),
+            patch.object(session.bot.areas, "get_joined_areas", AsyncMock(side_effect=[[old, other], [other]])),
+            patch.object(session.bot.areas, "leave_area", AsyncMock(return_value=Mock(ok=True))),
+        ):
+            response = await area_membership.admin_leave_area(request)
+            assert isinstance(response, dict)
+            self.assertTrue(response["ok"])
+            self.assertEqual(_area._resolved_area_cache["value"], "")
+            self.assertEqual(await get_active_area(store), "")
+            self.assertEqual((await _area._music_area_context())["area"], "other")
+        self.assertEqual(music._active_area_cache, "")
+        self.assertEqual(music._background_area_cache[0], "")
+        self.assertIsNone(music._voice_channel_id)
+        self.assertEqual(await store.lrange("music:area:queue", 0, -1), ["待播"])
+        self.assertEqual(session._voice_chat_active, {"voice-2"})
+        self.assertEqual(set(session._voice_chat_history), {"voice-2"})
+        self.assertEqual(session._voice_chat_areas_pending, {"other"})
+
     async def test_voice_chat_dispatches_messages_after_start_once(self):
         session, dispatch = await self._voice_chat_session()
         history = session._voice_chat_history["voice"]
@@ -681,8 +737,12 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
     async def test_refresh_oopz_runtime_invalidates_joined_areas_cache_on_account_switch(self):
         from types import SimpleNamespace
 
+        from storage.memory_fallback import _InMemoryRedis
         from web.admin import members as members_mod
+        from web.admin.shared import _area
         from web.admin.shared import _oopz as admin_oopz
+        from web.link_token import get_active_area, set_active_area
+        from web.runtime import WebRuntimeState, bind_request_runtime
 
         members_mod._areas_cache.invalidate()
         members_mod._area_meta_cache.invalidate()
@@ -732,7 +792,12 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
 
         # 切换到不同账号 B 时，缓存必须失效并立即查出新账号的域
         gateway.rebuild_credentials = _rebuild_switch
+        store = _InMemoryRedis()
+        await set_active_area("area-a", store)
+        members_mod._members_resp_cache.set("__all__:pool", {"members": ["uid-a"]})
         with (
+            bind_request_runtime(WebRuntimeState(sender=gateway, redis_override=store)),
+            patch.dict(_area._resolved_area_cache, value="area-a"),
             patch.object(admin_oopz, "_get_sender", return_value=gateway),
             patch.object(admin_oopz, "_apply_oopz_config_updates", return_value=True),
         ):
@@ -740,7 +805,9 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
                 cast(Any, {"person_uid": "uid-b", "jwt_token": "tok-b"}),
                 login_account=("13800000002", "pw-b"),
             )
-        self.assertIsNone(members_mod._areas_cache.get("all"))
+            self.assertEqual(_area._resolved_area_cache["value"], "")
+            self.assertEqual(await get_active_area(store), "")
+        self.assertIsNone(members_mod._members_resp_cache.get("__all__:pool"))
         self.assertIsNone(members_mod._area_meta_cache.get("area-a"))
 
         areas_after = await members_mod._joined_areas(gateway)

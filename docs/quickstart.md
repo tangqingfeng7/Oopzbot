@@ -48,7 +48,7 @@ npm install
 
 账号密码登录是主要登录方式。推荐先从 `config/settings.example.yaml` 复制生成 `config/settings.yaml`，在 `oopz` 段里填写 `login_phone` 和 `login_password`，Bot 启动时会自动刷新 Oopz 凭据，并写入 `config/settings.yaml` 与 `config/private_key.pem`（如果之前使用旧版 `config.py` / `private_key.py`，首次启动会自动完成无损迁移）。
 
-也可以先启动 Bot，再进管理后台的配置页，在“OOPZ 与网易云”里填写 Oopz 账号和密码并点击“登录并获取”。后台会优先调用 Oopz 登录接口直接获取凭据，失败时再回退到浏览器登录方式，并自动写入 `config/settings.yaml` 和 `config/private_key.pem`。
+Bot 运行后，需要换号或更新凭据时，进入管理后台的配置页，在“音乐与平台 → OOPZ 与代理”里填写 Oopz 账号和密码并点击“登录并获取”。后台会优先调用 Oopz 登录接口，失败时再改用浏览器登录。
 
 如果后台登录不可用，也可以使用命令行凭据工具从网页端抓取，详见 [凭据获取工具](credential-tool.md)。
 
@@ -133,7 +133,7 @@ Docker 部署直接将宿主机 `./config` 挂载到容器内 `/app/config`，�
 
 镜像已在共享的 `PLAYWRIGHT_BROWSERS_PATH` 中安装 Chromium 和 Chromium
 Headless Shell，容器内的非 root Bot 可直接使用语音频道推流，无需再手工
-执行 `playwright install`。打镜像时会先用 Node 阶段自动检查并编好管理后台、Web 播放器和屏幕共享的前端文件，最后只把编好的结果拷进 Python 运行镜像，运行容器里不带 Node.js。
+执行 `playwright install`。镜像构建时，Node 阶段会检查并编译管理后台和 Web 播放器，再把前端产物复制到 Python 运行镜像。运行容器里不带 Node.js。屏幕共享网页随插件市场中的 `screen_share` 插件安装和更新。
 
 | 服务 | 端口 | 说明 |
 |------|------|------|

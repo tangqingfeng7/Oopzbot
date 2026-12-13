@@ -13,6 +13,7 @@ import redis.asyncio as aioredis
 from core.logger import get_logger
 from core.settings import REDIS_CONFIG
 from storage.memory_fallback import _InMemoryRedis
+from storage.redis_keys import PLAY_MODE, VOLUME, area_key
 from storage.redis_protocol import RedisDataStore
 
 logger = get_logger("RedisClient")
@@ -143,6 +144,12 @@ async def _reconcile_fallback_before_switch(
     from web.link_token import sync_fallback_web_state
 
     await merge_fallback_queues(fallback, target)
+    # 内存中只有用户实际设置过的模式和音量，未改动的域沿用 Redis 原值。
+    mode_keys = await fallback.keys(area_key(PLAY_MODE, "*"))
+    for key in [VOLUME, *mode_keys]:
+        value = await fallback.get(key)
+        if value is not None:
+            await target.set(key, value)
     await sync_fallback_web_state(fallback, target)
     await _run_state_sync_hooks(target, is_recovery=True)
 
@@ -315,7 +322,13 @@ async def get_redis_client(force_reset: bool = False, *, preserve_same_database:
         except BaseException as exc:
             fatal_probe_error = exc
         if fatal_probe_error is None and not healthy:
+            from web.link_token import get_active_area, set_active_area
+
             degraded_sync_client = _InMemoryRedis()
+            # 断线时沿用已知活跃域，离线退域也能清掉这条记录。
+            active_area = await get_active_area()
+            if active_area:
+                await set_active_area(active_area, degraded_sync_client)
             try:
                 await _run_state_sync_hooks(degraded_sync_client, is_recovery=False)
             except Exception:

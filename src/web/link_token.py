@@ -248,7 +248,7 @@ async def sync_fallback_web_state(fallback, target) -> None:
         if isinstance(raw_area, bytes)
         else (raw_area if isinstance(raw_area, str) else "")
     )
-    if area_text:
+    if raw_area is not None:
         await set_active_area(area_text, redis_client=target)
 
     try:

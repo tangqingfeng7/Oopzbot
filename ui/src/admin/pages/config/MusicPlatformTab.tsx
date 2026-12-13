@@ -252,7 +252,7 @@ export function MusicPlatformTab({
             />
           </div>
           <div className="ed-field">
-            <label className="ed-field__label">Agora App ID{lockTag("oopz.agora_app_id")}</label>
+            <label className="ed-field__label">Agora App ID（重启后生效）{lockTag("oopz.agora_app_id")}</label>
             <input
               className="ed-input"
               disabled={Boolean(envLocked["oopz.agora_app_id"])}
@@ -261,7 +261,7 @@ export function MusicPlatformTab({
             />
           </div>
           <div className="ed-field">
-            <label className="ed-field__label">浏览器启动超时（秒）</label>
+            <label className="ed-field__label">浏览器启动超时（秒，重启后生效）</label>
             <input
               className="ed-input"
               type="number"

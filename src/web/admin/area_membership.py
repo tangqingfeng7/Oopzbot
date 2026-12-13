@@ -14,6 +14,7 @@ from web.admin.shared import (
     read_json_body,
     require_sender,
 )
+from web.admin.shared._area import _forget_area
 
 router = APIRouter()
 
@@ -155,6 +156,7 @@ async def admin_leave_area(request: Request):
 
     area_name = joined.name or area
     _invalidate_area_caches(area)
+    await _forget_area(area)
     return {
         "ok": True,
         "area": area,

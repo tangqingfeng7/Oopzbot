@@ -16,6 +16,7 @@ from oopz_sdk.exceptions import OopzRateLimitError  # noqa: E402
 from oopz_sdk.models import AreaMembersPage, AreaOperateLogEntry  # noqa: E402
 
 from bot.area_join_notifier import (  # noqa: E402
+    _RecentMemberEventDeduper,
     _resolve_display_name,
     _run_join_poll_loop,
     make_ws_handler,
@@ -164,6 +165,20 @@ class LeaveNotificationTest(unittest.IsolatedAsyncioTestCase):
         handler = make_ws_handler(self.sender, "欢迎 {name}", "")
         await handler(99, {"body": {"area": "area-1", "person": "u1", "action": "leave"}})
         self.sender.send_message.assert_not_awaited()
+
+    async def test_quick_rejoin_assigns_role_again_without_replaying_polled_events(self):
+        deduper = _RecentMemberEventDeduper()
+        self.sender.edit_user_role = AsyncMock(return_value=SimpleNamespace(ok=True, message=""))
+        handler = make_ws_handler(
+            self.sender, "欢迎", "再见", auto_role_id="9",
+            on_member_change=self.changed, deduper=deduper,
+        )
+        for action in ("join", "join", "leave", "join"):
+            await handler(99, {"body": {"area": "area-1", "person": "u1", "action": action}})
+        self.assertEqual([call.args[0] for call in self.changed.await_args_list], ["join", "leave", "join"])
+        self.assertEqual(self.sender.edit_user_role.await_count, 2)
+        for action in ("join", "leave", "join"):
+            self.assertFalse(deduper.claim(action, "area-1", "u1"))
 
     async def test_ws_join_and_leave_assign_role_forward_callback_and_tolerate_braces(self):
         self.sender.edit_user_role = AsyncMock(return_value=SimpleNamespace(ok=True, message=""))

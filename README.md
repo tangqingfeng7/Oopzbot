@@ -137,13 +137,13 @@ cp config/settings.example.yaml config/settings.yaml
 
 ### 获取 Oopz 凭据
 
-账号密码登录是主要登录方式。
+**首次启动**
 
-**主要方式：管理后台账号密码登录**
+使用一键部署脚本时，按提示填写 Oopz 账号和密码。手动部署时，先在 `config/settings.yaml` 的 `oopz` 段填写 `login_phone` 和 `login_password`。Bot 启动时会刷新凭据并连接 Oopz。
 
-可以直接在 `config/settings.yaml` 的 `oopz` 段里填写 `login_phone` 和 `login_password`。Bot 启动时会先用这两项刷新 Oopz 凭据，再继续连接 Oopz。
+**在管理后台更新凭据**
 
-也可以先把 Bot 跑起来，再在后台里补齐 Oopz 凭据。打开管理后台的配置页，在“音乐与平台 → OOPZ 与代理”里填写 Oopz 账号和密码，点击“登录并获取”。后台会先调用 Oopz 登录接口直接获取凭据；如果接口登录遇到网络或响应异常，会自动回退到浏览器登录方式。成功后会自动保存：
+Bot 运行后，打开管理后台的配置页，在“音乐与平台 → OOPZ 与代理”里填写 Oopz 账号和密码，点击“登录并获取”。后台会先调用 Oopz 登录接口，遇到网络或响应异常时会自动改用浏览器登录。成功后会更新这两个文件。
 
 - `config/settings.yaml`：写入 `oopz.app_version`、`device_id`、`person_uid`、`jwt_token`
 - `config/private_key.pem`：写入 RSA 私钥（PEM 格式）

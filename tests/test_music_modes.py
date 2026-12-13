@@ -76,7 +76,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         mode = await self.handler.get_play_mode()
 
         self.assertEqual(mode, PLAY_MODE_LIST)
-        self.queue.set_play_mode.assert_called_once_with(PLAY_MODE_LIST)
+        self.queue.set_play_mode.assert_not_awaited()
 
     async def test_set_play_mode_rejects_invalid_value(self) -> None:
         with self.assertRaises(ValueError):
@@ -452,7 +452,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler.sender = AsyncMock()
         self.handler.names = Mock(ensure_users=AsyncMock(return_value={"user-1": "Nami"}))
         self.handler.names.user.return_value = "user-1"
-        self.handler._check_and_enter_voice_channel = AsyncMock(return_value=True)
+        self.handler._check_and_enter_voice_channel = AsyncMock(return_value="voice-1")
         self.handler._commit_song_request = AsyncMock(return_value={"message": "ok", "attachments": []})
 
         await self.handler.play_song_choice(
@@ -484,6 +484,84 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(committed_song["duration"], "3:42")
         self.assertEqual(committed_song["duration_ms"], 222000)
 
+    async def test_incremental_liked_search_discards_old_account_batches(self) -> None:
+        self.handler._liked_search_index = []
+        self.netease.get_liked_ids.return_value = list(range(1, 52))
+
+        async def fetch_batch(ids):
+            if ids[0] == 51:
+                self.handler.netease = AsyncMock()
+                return []
+            return [{"id": i, "name": f"旧歌{i}"} for i in ids]
+
+        self.netease.get_song_details_batch.side_effect = fetch_batch
+        hit = await self.handler._lookup_in_new_liked("旧歌1", set())
+        self.assertIsNone(hit)
+        self.assertEqual(self.handler._liked_search_index, [])
+
+    async def test_song_request_rejects_voice_switch_within_same_area(self) -> None:
+        h = self.handler
+        h.sender = AsyncMock()
+        h.voice = Mock(available=True)
+        h.sender.bot.channels.get_voice_channel_for_user.return_value = "voice-1"
+        h._mark_web_active_area = AsyncMock()
+        joined = asyncio.Event()
+
+        async def registered(*args):
+            joined.set()
+            return True
+
+        async def prepare(*args, **kwargs):
+            await asyncio.wait_for(joined.wait(), timeout=1)
+            h._voice_channel_id = "voice-2"
+            h._playback_generation += 1
+            return {"code": "success", "song_data": {"name": "旧请求", "area": "area-1"}}
+
+        h._still_registered_in_voice = AsyncMock(side_effect=registered)
+        h._prepare_song_request = AsyncMock(side_effect=prepare)
+        await h.play_song("旧请求", "netease", "text-1", "area-1", "user-1")
+        h._mark_web_active_area.assert_not_awaited()
+        self.queue.add_to_queue.assert_not_awaited()
+        self.assertIn("语音频道已切换", h.sender.send_message.await_args.kwargs["text"])
+
+    async def test_song_request_can_queue_after_track_change_in_same_channel(self) -> None:
+        h = self.handler
+        h.sender = AsyncMock()
+        h._check_and_enter_voice_channel = AsyncMock(return_value="voice-1")
+        h._mark_web_active_area = AsyncMock()
+        h._consume_cover_prefetch = AsyncMock(return_value=([], None, False))
+        h._build_song_request_text = AsyncMock(return_value="已点歌")
+        h.playback.is_playing = AsyncMock(return_value=True)
+        h.playback.preload_next_song_if_any = AsyncMock()
+        self.queue.add_to_queue.return_value = 0
+
+        async def prepare(*args, **kwargs):
+            h._advance_playback_generation_locked()
+            return {"code": "success", "song_data": {"name": "新歌", "area": "area-1"}}
+
+        h._prepare_song_request = AsyncMock(side_effect=prepare)
+        await h.play_song("新歌", "netease", "text-1", "area-1", "user-1")
+        self.queue.add_to_queue.assert_awaited_once()
+
+    async def test_liked_batch_stops_when_voice_channel_changes(self) -> None:
+        h = self.handler
+        h.sender = AsyncMock()
+        h._check_and_enter_voice_channel = AsyncMock(return_value="voice-1")
+        h._requester_name = AsyncMock(return_value="小明")
+        h._kickoff_cover_prefetch = Mock()
+        self.netease.get_liked_ids.return_value = [1, 2, 3]
+        h._fetch_netease_song_data = AsyncMock(return_value={"area": "area-1"})
+
+        async def first_song(song, voice_channel, prefix):
+            self.assertEqual(voice_channel, "voice-1")
+            h._voice_channel_id = "voice-2"
+            return {"code": "success", "message": "第一首"}
+
+        h._commit_song_request = AsyncMock(side_effect=first_song)
+        await h.play_liked("text-1", "area-1", "user-1", count=3)
+        self.queue.add_to_queue.assert_not_awaited()
+        self.assertIn("剩余歌曲已停止入队", h.sender.send_message.await_args.kwargs["text"])
+
     async def test_check_and_enter_skips_rejoin_when_already_in_same_channel(self) -> None:
         """已在同一语音频道时不能再调用 _do_enter_voice/agora 重连，否则会断流。"""
         self.handler.voice = Mock()
@@ -501,7 +579,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
                 user="user-1", channel="text-1", area="area-1",
             )
 
-        self.assertTrue(result)
+        self.assertEqual(result, "voice-1")
         self.handler._do_enter_voice.assert_not_called()
         self.handler.sender.send_message.assert_not_called()
 

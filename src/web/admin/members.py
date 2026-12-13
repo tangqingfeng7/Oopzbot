@@ -297,6 +297,8 @@ async def _members_across_all_areas(*, offset: int, limit: int, keyword: str, re
     cache_key = f"{ALL_AREAS}:pool"
     pool = None if refresh else _members_resp_cache.get(cache_key)
     if pool is None:
+        request_bot = sender.bot
+
         async def _build_pool() -> dict:
             names = await _area_name_map()
             if not names:
@@ -304,7 +306,7 @@ async def _members_across_all_areas(*, offset: int, limit: int, keyword: str, re
 
             async def one(area_id: str) -> tuple[str, list[AreaMemberInfo] | None]:
                 try:
-                    return area_id, await sender.bot.areas.get_all_area_members(
+                    return area_id, await request_bot.areas.get_all_area_members(
                         area_id,
                         page_size=_CROSS_AREA_FETCH_LIMIT,
                         force=refresh,
@@ -369,12 +371,12 @@ async def _members_across_all_areas(*, offset: int, limit: int, keyword: str, re
                 entry["areaName"] = entry["areas"][0]["areaName"]
             merged.sort(key=_member_sort_key)
             built = {"members": merged, "failed": failed}
-            if not failed:
+            if not failed and sender.bot is request_bot:
                 _members_resp_cache.set(cache_key, built)
             return built
 
         try:
-            pool = await _coalesce(f"members_pool:{'1' if refresh else '0'}", _build_pool)
+            pool = await _coalesce(f"members_pool:{id(request_bot)}:{refresh}", _build_pool)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
