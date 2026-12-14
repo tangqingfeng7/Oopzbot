@@ -1,8 +1,5 @@
-"""跨平台登录相关的通用工具：Cookie 整理、敏感信息遮罩与调试摘要。"""
-
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
@@ -44,47 +41,6 @@ class _HttpResponseSnapshot:
             headers=headers,
             set_cookie_headers=set_cookies,
         )
-
-# Set-Cookie 属性段关键字（小写）：提取 name=value 时需要丢弃这些非 Cookie 字段。
-_COOKIE_ATTR_NAMES = {
-    "expires",
-    "max-age",
-    "domain",
-    "path",
-    "secure",
-    "httponly",
-    "samesite",
-    "comment",
-    "version",
-    "priority",
-    "partitioned",
-}
-
-
-def _cookie_pairs_from_header(header: str, allowed_names: tuple[str, ...] = ()) -> str:
-    """从原始 Set-Cookie 头提取 name=value 对，丢弃 Expires/Max-Age/Path 等属性段。
-
-    兼容多 Cookie 折叠（逗号分隔）与 Expires 日期自带逗号的情况：按 ``;`` 和 ``,`` 拆分后，
-    只保留形如 name=value 且 name 不是属性关键字的片段；传入 allowed_names 时仅保留白名单内的 Cookie。
-    """
-    allowed = set(allowed_names)
-    pairs: list[str] = []
-    for segment in re.split(r"[;,]", header or ""):
-        segment = segment.strip()
-        if "=" not in segment:
-            continue
-        name, _, value = segment.partition("=")
-        name = name.strip()
-        value = value.strip()
-        if not name or not value:
-            continue
-        if allowed:
-            if name not in allowed:
-                continue
-        elif name.lower() in _COOKIE_ATTR_NAMES:
-            continue
-        pairs.append(f"{name}={value}")
-    return "; ".join(pairs)
 
 
 def _cookie_pairs_from_response(response, allowed_names: tuple[str, ...] = ()) -> str:
@@ -173,7 +129,6 @@ def _debug_profile_text(profile: dict | None) -> str:
 __all__ = [
     "_HttpResponseSnapshot",
     "_cookie_debug_summary",
-    "_cookie_pairs_from_header",
     "_cookie_pairs_from_response",
     "_debug_profile_text",
     "_mask_debug_token",

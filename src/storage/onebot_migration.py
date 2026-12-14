@@ -1,5 +1,3 @@
-"""OneBot v11 旧数据库迁移。"""
-
 from __future__ import annotations
 
 import asyncio

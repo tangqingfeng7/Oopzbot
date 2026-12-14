@@ -27,43 +27,83 @@ from music.playback_engine import PlaybackEngine  # noqa: E402
 
 
 class NeteaseSongUrlTest(unittest.IsolatedAsyncioTestCase):
+    async def test_song_detail_retries_server_error_once(self) -> None:
+        from aiohttp import ClientResponseError
+
+        from music.netease import NeteaseCloud, NeteaseRequestError
+
+        client = NeteaseCloud(base_url="http://127.0.0.1:3000", cookie="MUSIC_U=test")
+        error = ClientResponseError(Mock(real_url=client.base_url), (), status=500)
+        result = {"code": 200, "songs": [{"id": 42}, {"id": 43}]}
+        with patch.object(client._http, "request_json", side_effect=[error, result, error, error]) as request:
+            details = await client.get_song_details_batch([42, 43], raise_on_error=True)
+            self.assertEqual([song["id"] for song in details], [42, 43])
+            self.assertEqual(request.await_count, 2)
+            first, second = request.await_args_list
+            self.assertEqual(first, second)
+            self.assertEqual(first.kwargs["params"], {"ids": "42,43"})
+            self.assertEqual(first.kwargs["headers"]["Cookie"], "MUSIC_U=test")
+            with self.assertRaises(NeteaseRequestError):
+                await client.get_song_details_batch([44], raise_on_error=True)
+            self.assertEqual(request.await_count, 4)
+
+    async def test_rejected_level_falls_back_to_bitrate_without_repeating_v1(self) -> None:
+        from aiohttp import ClientResponseError
+
+        from music.netease import NeteaseCloud
+
+        client = NeteaseCloud(base_url="http://127.0.0.1:3000", cookie="MUSIC_U=test")
+        error = ClientResponseError(Mock(real_url=client.base_url), (), status=400)
+        full = {"code": 200, "data": [{"id": 42, "url": "full"}]}
+        with (
+            patch("music.netease.NETEASE_CLOUD", {"audio_quality": "lossless"}),
+            patch.object(client._http, "request_json", side_effect=[error, full]) as request,
+        ):
+            self.assertEqual(await client.get_song_url(42), "full")
+            self.assertEqual([call.args for call in request.await_args_list], [
+                ("POST", client.base_url + "/song/url/v1"),
+                ("POST", client.base_url + "/song/url"),
+            ])
+            for call in request.await_args_list:
+                self.assertIsNone(call.kwargs["params"])
+                self.assertEqual(call.kwargs["data"]["cookie"], "MUSIC_U=test")
+
     async def test_common_quality_uses_one_bitrate_request_with_login(self) -> None:
         from music.netease import NeteaseCloud
 
-        client = NeteaseCloud()
-        client.cookie = "test-cookie"
-        client._post_with_cookie = AsyncMock(return_value={"code": 200, "data": [{"id": 42, "url": "full"}]})
-        client._get = AsyncMock()
+        client = NeteaseCloud(cookie="test-cookie")
+        client._request = AsyncMock(return_value={"code": 200, "data": [{"id": 42, "url": "full"}]})
         for quality, rate in (("standard", 128000), ("higher", 192000), ("exhigh", 320000)):
             with self.subTest(quality=quality), patch("music.netease.NETEASE_CLOUD", {"audio_quality": quality}):
-                client._post_with_cookie.reset_mock()
+                client._request.reset_mock()
                 self.assertEqual(await client.get_song_url(42), "full")
-                client._post_with_cookie.assert_awaited_once()
-                call = client._post_with_cookie.await_args
+                client._request.assert_awaited_once()
+                call = client._request.await_args
                 assert call is not None
-                self.assertEqual(call.args[0], "/song/url")
+                self.assertEqual(call.args, ("POST", "/song/url"))
                 self.assertEqual(call.kwargs["params"]["br"], rate)
-                client._get.assert_not_awaited()
 
     async def test_lossless_prefers_level_and_standard_rejects_wrong_song_or_trial(self) -> None:
         from music.netease import NeteaseCloud
 
-        client = NeteaseCloud()
-        client.cookie = ""
+        client = NeteaseCloud(cookie="")
         full = {"code": 200, "data": [{"id": 42, "url": "full"}]}
-        client._get = AsyncMock(return_value=full)
+        client._request = AsyncMock(return_value=full)
         with patch("music.netease.NETEASE_CLOUD", {"audio_quality": "lossless"}):
             self.assertEqual(await client.get_song_url(42), "full")
-            call = client._get.await_args
+            call = client._request.await_args
             assert call is not None
-            self.assertEqual(call.args[0], "/song/url/v1")
+            self.assertEqual(call.args, ("GET", "/song/url/v1"))
             self.assertEqual(call.kwargs["params"]["level"], "lossless")
 
         for bad in ({"id": 41, "url": "wrong"}, {"id": 42, "url": "trial", "freeTrialInfo": {"end": 30}}):
-            client._get = AsyncMock(side_effect=[{"code": 200, "data": [bad]}, full])
+            client._request = AsyncMock(side_effect=[{"code": 200, "data": [bad]}, full])
             with patch("music.netease.NETEASE_CLOUD", {"audio_quality": "standard"}):
                 self.assertEqual(await client.get_song_url(42), "full")
-                self.assertEqual([c.args[0] for c in client._get.await_args_list], ["/song/url", "/song/url/v1"])
+                self.assertEqual(
+                    [call.args for call in client._request.await_args_list],
+                    [("GET", "/song/url"), ("GET", "/song/url/v1")],
+                )
                 self.assertEqual(client.last_song_url_error, "")
 
 

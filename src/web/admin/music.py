@@ -285,23 +285,8 @@ async def admin_search(
         offset = (page - 1) * page_size
 
         if platform == "netease":
-            nc = runtime.get_netease()
-            data = await nc._get("/cloudsearch", params={
-                "keywords": keyword,
-                "limit": page_size,
-                "offset": offset,
-                "type": 1,
-            })
-            if not data or data.get("code") != 200:
-                return JSONResponse({"ok": False, "error": "搜索失败", "results": []})
-            songs = data.get("result", {}).get("songs", [])
-            total = int(data.get("result", {}).get("songCount", 0) or 0)
-            pages = max(1, (total + page_size - 1) // page_size) if total else 1
-            results = []
-            for song in songs:
-                parsed = nc._parse_song(song)
-                if parsed:
-                    results.append(parsed)
+            results, total = await runtime.get_netease().search_page(keyword, page_size, offset)
+            pages = max(1, (total + page_size - 1) // page_size)
         else:
             p = runtime.resolve_platform(platform)
             results = await p.search_many(keyword, limit=page_size, offset=offset)

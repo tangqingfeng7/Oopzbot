@@ -1,5 +1,3 @@
-"""Oopz 网络连接的代理、权限响应和超时处理。"""
-
 from __future__ import annotations
 
 import asyncio

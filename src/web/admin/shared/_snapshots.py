@@ -1,5 +1,3 @@
-"""后台总览与播放快照辅助：概览载荷、日志尾部、热门歌曲与队列快照。"""
-
 from __future__ import annotations
 
 import asyncio

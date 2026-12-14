@@ -39,7 +39,7 @@ PlatformRegistry  MusicQueue / Redis
  (网易云/QQ/B站)  (连不上时退回内存队列)
   │
   ▼
-NeteaseCloud API (:3000)
+ncm-server (:3000)
 
          ┌─────────────────────────────────┐
          │      SenderGateway              │
@@ -89,7 +89,7 @@ NeteaseCloud API (:3000)
 | 数据库 | `aiosqlite` 持久连接（WAL 模式 + `user_version` 版本升级），核心和插件各自管自己的表 |
 | HTTP 客户端 | aiohttp（`storage/http_client.py` 统一管连接池、代理和超时） |
 | 加密签名 | cryptography（RSA PKCS1v15 + SHA256），由 SDK 完成 |
-| 音乐 API | NeteaseCloudMusicApi（Node.js） |
+| 音乐 API | [ncm-api-rs](https://github.com/SPlayer-Dev/ncm-api-rs) 的 ncm-server（Rust） |
 | 语音推流 | Oopz SDK 原生后端（aiortc、PyAV、UDP） |
 
 ## 项目结构

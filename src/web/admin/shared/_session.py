@@ -1,5 +1,3 @@
-"""管理后台会话令牌的写入与清除。"""
-
 from __future__ import annotations
 
 from typing import Any

@@ -1,5 +1,3 @@
-"""从 Bot 私信中捕获 Oopz 域邀请并写入待审批收件箱。"""
-
 from __future__ import annotations
 
 import json

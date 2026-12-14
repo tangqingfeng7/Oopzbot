@@ -1,7 +1,3 @@
-"""
-命令注册表 —— 命令定义的单一来源。
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass

@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-"""一键部署并启动 Oopz Bot，Linux / macOS / Windows 通用。
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -19,14 +16,15 @@ import venv
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from urllib.request import urlopen
+
+from tools import install_ncm
 
 ROOT = Path(__file__).resolve().parent
 VENV_DIR = ROOT / ".venv"
 IS_WINDOWS = os.name == "nt"
 MIN_PYTHON = (3, 10)
-NETEASE_REPO = "https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git"
-NETEASE_DOCKER_IMAGE = "moefurina/ncm-api:latest"
-NETEASE_DEFAULT_DIR = "NeteaseCloudMusicApi"
+NETEASE_DEFAULT_DIR = "bin"
 REDIS_HOST, REDIS_PORT = "127.0.0.1", 6379
 REDIS_CONTAINER_NAME = "oopzbot-redis"
 REDIS_VOLUME_NAME = "oopzbot-redis-data"
@@ -540,28 +538,6 @@ def _write_settings_yaml(data: dict[str, Any]) -> None:
     path.write_text(_dump_yaml_text(data), encoding="utf-8")
 
 
-def config_value(key: str, default: str = "") -> str:
-    """从 config/settings.yaml 中查找指定字符串字段，读不到就用默认值。"""
-    data = _read_settings_yaml()
-    for section in data.values():
-        if isinstance(section, dict) and key in section and section[key] is not None:
-            return str(section[key])
-    return default
-
-
-def netease_dir() -> Path:
-    """网易云 API 的目录以 config/settings.yaml 里的 netease.auto_start_path 为准。
-
-    模板默认叫 NeteaseCloudMusicApi，但用户可能改成别的名字，
-    写死目录名会把「已经装好」误报成「没装」。
-    """
-    configured = config_value("auto_start_path", NETEASE_DEFAULT_DIR).strip()
-    if not configured:
-        return ROOT / NETEASE_DEFAULT_DIR
-    path = Path(configured)
-    return path if path.is_absolute() else ROOT / path
-
-
 def browser_ready(python: Path) -> bool:
     """问 Playwright 要 Chromium 的真实路径，比标记文件靠谱。
 
@@ -985,117 +961,52 @@ def setup_redis(install: bool) -> None:
 # --------------------------------------------------------------------------
 
 
-def netease_source_ready(target: Path | None = None) -> bool:
-    """判断网易云 API 源码是否已下载完整。"""
-    root = target or netease_dir()
-    return (root / "app.js").is_file() and (root / "package.json").is_file()
+def netease_base_url() -> str:
+    return os.environ.get("BOT_NETEASE_BASE_URL") or config_section_string(
+        "netease", "base_url", "http://127.0.0.1:3000"
+    )
 
 
-def netease_deps_ready(target: Path | None = None) -> bool:
-    """判断网易云 API 声明的运行时 npm 依赖是否已安装完整。"""
-    root = target or netease_dir()
-    pkg_file = root / "package.json"
-    if not pkg_file.is_file():
-        return False
+def netease_dir() -> Path | None:
+    if env_flag("BOT_DISABLE_AUTO_START_NETEASE"):
+        return None
+    endpoint = urlparse(netease_base_url())
+    if endpoint.scheme != "http" or endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    path = config_section_string("netease", "auto_start_path", NETEASE_DEFAULT_DIR).strip()
+    return ROOT / path if path else None
+
+
+def netease_ready() -> bool:
+    directory = netease_dir()
+    if directory is not None:
+        binary = directory / install_ncm.EXECUTABLE
+        return binary.is_file() and os.access(binary, os.X_OK)
     try:
-        data = json.loads(pkg_file.read_text(encoding="utf-8"))
+        with urlopen(netease_base_url().rstrip("/") + "/", timeout=2) as response:
+            return response.status == 200
     except (OSError, ValueError):
         return False
-    if not isinstance(data, dict):
-        return False
-    deps = data.get("dependencies")
-    if not isinstance(deps, dict):
-        return False
-    if not deps:
-        return True
-    node_modules = root / "node_modules"
-    if not node_modules.is_dir():
-        return False
-    for name in deps:
-        pkg_name = str(name or "").strip()
-        if not pkg_name:
-            continue
-        if not (node_modules.joinpath(*pkg_name.split("/")) / "package.json").is_file():
-            return False
-    return True
-
-
-def netease_ready(target: Path | None = None) -> bool:
-    """源码与运行时依赖均就绪时才认为本地网易云 API 可启动。"""
-    root = target or netease_dir()
-    return netease_source_ready(root) and netease_deps_ready(root)
 
 
 def setup_netease(install: bool) -> None:
-    target = netease_dir()
-    if netease_ready(target):
-        say(f"网易云 API 已就绪：{target.name}/")
+    directory = netease_dir()
+    if directory is None:
+        say("网易云 API 由外部服务提供")
+        return
+    if netease_ready():
+        say(f"网易云 API 已就绪，使用 {directory / install_ncm.EXECUTABLE}")
         return
     if not install:
-        if netease_source_ready(target):
-            warn("网易云 API 源码已存在但依赖未安装完整，点歌功能不可用")
-        else:
-            warn("没有网易云 API，点歌功能不可用")
+        warn("缺少 ncm-server，点歌功能不可用")
         return
-    has_npm = bool(shutil.which("npm") or shutil.which("npm.cmd"))
-    has_git = bool(shutil.which("git"))
-    if has_npm and (netease_source_ready(target) or has_git):
-        if install_netease_from_source(target):
-            say("网易云 API 就绪，Bot 启动时会自动拉起")
-            return
-        warn("网易云 API 安装失败")
-    else:
-        warn("缺少 git 或 Node.js / npm")
-
-    if start_netease_container():
-        say("已用 Docker 启动网易云 API 容器")
+    say(f"正在下载 ncm-server {install_ncm.VERSION}")
+    try:
+        binary = install_ncm.install(directory)
+    except Exception as exc:
+        warn(f"安装 ncm-server 失败，点歌功能暂不可用。{exc}")
         return
-    warn("网易云 API 的源码安装和 Docker 兜底都失败，点歌功能暂不可用")
-    warn("请根据上方 Git、npm 或 Docker 的错误处理后重跑本脚本")
-
-
-def install_netease_from_source(target: Path) -> bool:
-    """拉取维护中的 fork 并装依赖。源码和依赖都完整时 Bot 才会自动拉起它。"""
-    if netease_source_ready(target):
-        say(f"检测到已有网易云 API 源码（{target.name}/），补装依赖")
-    else:
-        say(f"拉取网易云 API 源码到 {target.name}/")
-        if target.exists() and any(target.iterdir()):
-            warn(f"{target.name}/ 已存在但缺少 app.js 或 package.json，先手动清理再重跑")
-            return False
-        if not run_ok(["git", "clone", "--depth", "1", NETEASE_REPO, str(target)]):
-            return False
-        if not netease_source_ready(target):
-            warn("拉下来的源码里缺少 app.js 或 package.json，可能上游结构变了")
-            return False
-    say("安装网易云 API 依赖")
-    npm = "npm.cmd" if IS_WINDOWS else "npm"
-    # 上游的 prepare 脚本会调用只放在 devDependencies 里的 husky。
-    # 生产安装省略 devDependencies 后再执行 prepare，必然报 husky: not found。
-    # API 的运行只需要 dependencies，因此生产部署不执行这些开发期生命周期脚本。
-    if not run_ok([npm, "install", "--omit=dev", "--ignore-scripts"], cwd=target):
-        return False
-    if not netease_deps_ready(target):
-        warn("npm install 执行结束但运行时依赖仍不完整")
-        return False
-    return True
-
-
-def start_netease_container() -> bool:
-    if not shutil.which("docker"):
-        return False
-    say("尝试用 Docker 启动网易云 API")
-    quiet_ok(["docker", "rm", "-f", "oopzbot-netease"])
-    if not run_ok([
-        "docker", "run", "-d", "--name", "oopzbot-netease",
-        "--restart", "unless-stopped", "-p", "127.0.0.1:3000:3000", NETEASE_DOCKER_IMAGE,
-    ]):
-        return False
-    if wait_for_port("127.0.0.1", 3000, 20):
-        return True
-    warn("Docker 容器已创建，但网易云 API 在 20 秒内没有监听 3000 端口")
-    run_ok(["docker", "logs", "--tail", "50", "oopzbot-netease"])
-    return False
+    say(f"已安装 {binary}，Bot 启动时会自动拉起")
 
 
 # --------------------------------------------------------------------------

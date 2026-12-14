@@ -1,5 +1,5 @@
 oopz-sdk==0.18.0
-urllib3>=2.7,<3
+urllib3[socks]>=2.7,<3
 brotli>=1.2,<2
 zstandard>=0.23,<1
 cryptography>=42,<48

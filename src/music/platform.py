@@ -1,5 +1,3 @@
-"""音乐平台统一协议与注册表。"""
-
 from __future__ import annotations
 
 from typing import Protocol, runtime_checkable

@@ -1,5 +1,3 @@
-"""管理后台运行时访问器：从当前请求绑定的 ``WebRuntimeState`` 读取依赖。"""
-
 from __future__ import annotations
 
 import functools

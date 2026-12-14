@@ -1,5 +1,3 @@
-"""云端插件市场：多源索引、兼容校验、安全下载安装、热升级回滚与本地插件管理。"""
-
 from __future__ import annotations
 
 import asyncio

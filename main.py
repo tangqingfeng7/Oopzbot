@@ -1,5 +1,3 @@
-"""程序入口。"""
-
 import asyncio
 import os
 import sys

@@ -1,5 +1,3 @@
-"""退域通知的模板继承、成员快照和昵称降级回归测试。"""
-
 import asyncio
 import sys
 import unittest

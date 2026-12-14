@@ -1,14 +1,9 @@
-"""B 站 Web 扫码登录辅助：二维码渲染、Cookie 提取与账号状态查询。"""
-
 from __future__ import annotations
 
-import base64
-import io
-from typing import Any, Protocol, cast
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import aiohttp
-import qrcode  # type: ignore[reportMissingModuleSource]
 
 from core.constants import HTTP_TIMEOUT_DEFAULT, USER_AGENT
 from core.logger import get_logger
@@ -34,22 +29,6 @@ _BILIBILI_COOKIE_NAMES = (
     "DedeUserID__ckMd5",
     "sid",
 )
-
-
-class _PngImage(Protocol):
-    """qrcode Pillow 后端实际提供、但第三方类型声明未完整描述的保存契约。"""
-
-    def save(self, stream: io.BytesIO, format: str = "PNG", **kwargs: object) -> None:
-        ...
-
-
-def _make_qr_data_uri(content: str) -> str:
-    """把登录 URL 渲染为前端可直接展示的二维码 PNG。"""
-    image = cast(_PngImage, qrcode.make(content))
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-    return f"data:image/png;base64,{encoded}"
 
 
 async def _bilibili_api_get(
@@ -223,5 +202,4 @@ __all__ = [
     "_bilibili_qr_code",
     "_bilibili_response_data",
     "_extract_bilibili_profile",
-    "_make_qr_data_uri",
 ]

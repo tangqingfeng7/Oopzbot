@@ -21,7 +21,7 @@ from web.admin.shared import (
     _bilibili_qr_code,
     _bilibili_response_data,
     _cookie_debug_summary,
-    _cookie_from_response,
+    _cookie_pairs_from_response,
     _debug_profile_text,
     _get_sender,
     _make_qr_data_uri,
@@ -29,10 +29,6 @@ from web.admin.shared import (
     _music_area_context,
     _netease_account_status,
     _netease_api_get,
-    _netease_login_message,
-    _netease_qr_code,
-    _netease_response_data,
-    _netease_timestamp_params,
     _normalize_netease_base_url,
     _oopz_login_lock,
     _refresh_oopz_runtime,
@@ -379,57 +375,19 @@ async def admin_netease_login_qr(request: Request):
     try:
         base_url = _normalize_netease_base_url(body.get("base_url"))
         logger.debug("网易云扫码登录二维码刷新请求开始: base_url=%s", base_url)
-        key_payload, _ = await _netease_api_get(
-            base_url,
-            "/login/qr/key",
-            params=_netease_timestamp_params(),
-        )
-        key_data = _netease_response_data(key_payload)
-        unikey = str(key_data.get("unikey") or key_payload.get("unikey") or "").strip()
+        key_payload, _ = await _netease_api_get(base_url, "/login/qr/key")
+        unikey = str(key_payload.get("unikey") or "").strip()
         if not unikey:
-            message = _netease_login_message(key_payload, "二维码 key 获取失败")
-            logger.debug(
-                "网易云扫码登录二维码 key 获取失败: code=%s message=%s",
-                key_payload.get("code"),
-                message,
-            )
-            return JSONResponse({"ok": False, "error": message}, status_code=502)
-
-        qr_payload, _ = await _netease_api_get(
-            base_url,
-            "/login/qr/create",
-            params=_netease_timestamp_params({
-                "key": unikey,
-                "qrimg": "true",
-            }),
-        )
-        qr_data = _netease_response_data(qr_payload)
-        qrimg = str(qr_data.get("qrimg") or qr_payload.get("qrimg") or "").strip()
-        qrurl = str(qr_data.get("qrurl") or qr_payload.get("qrurl") or "").strip()
-        if qrimg and not qrimg.startswith("data:"):
-            qrimg = f"data:image/png;base64,{qrimg}"
-        if not qrimg and not qrurl:
-            message = _netease_login_message(qr_payload, "二维码生成失败")
-            logger.debug(
-                "网易云扫码登录二维码响应缺少字段: key=%s qrimg_present=%s qrurl_present=%s message=%s",
-                _mask_debug_token(unikey),
-                bool(qrimg),
-                bool(qrurl),
-                message,
-            )
-            return JSONResponse({"ok": False, "error": message}, status_code=502)
-
-        logger.debug(
-            "网易云扫码登录二维码刷新成功: key=%s qrimg_len=%s qrurl_len=%s",
-            _mask_debug_token(unikey),
-            len(qrimg),
-            len(qrurl),
-        )
+            return JSONResponse({"ok": False, "error": "二维码 key 获取失败"}, status_code=502)
+        qr_payload, _ = await _netease_api_get(base_url, "/login/qr/create", params={"key": unikey})
+        qrurl = str((qr_payload.get("data") or {}).get("qrurl") or "").strip()
+        if not qrurl:
+            return JSONResponse({"ok": False, "error": "二维码生成失败"}, status_code=502)
         return JSONResponse({
             "ok": True,
             "base_url": base_url,
             "key": unikey,
-            "qrimg": qrimg,
+            "qrimg": await asyncio.to_thread(_make_qr_data_uri, qrurl),
             "qrurl": qrurl,
             "message": "二维码已刷新",
         })
@@ -458,10 +416,10 @@ async def admin_netease_login_qr_check(request: Request):
         payload, response = await _netease_api_get(
             base_url,
             "/login/qr/check",
-            params=_netease_timestamp_params({"key": key}),
+            params={"key": key},
         )
-        code = _netease_qr_code(payload)
-        message = _netease_login_message(payload)
+        code = int(payload.get("code") or 0)
+        message = str(payload.get("message") or payload.get("msg") or "")
         status_map = {
             800: "expired",
             801: "waiting",
@@ -484,7 +442,7 @@ async def admin_netease_login_qr_check(request: Request):
             "message": message,
         }
         if code == 803:
-            cookie = _cookie_from_response(payload, response)
+            cookie = _cookie_pairs_from_response(response)
             if not cookie:
                 return JSONResponse(
                     {"ok": False, "error": "扫码成功但网易云 API 未返回 Cookie"},

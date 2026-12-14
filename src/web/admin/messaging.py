@@ -1,5 +1,3 @@
-"""向频道发送普通消息 / 公告样式消息。"""
-
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 

@@ -1,5 +1,3 @@
-"""配置文件的同进程串行化与原子替换辅助。"""
-
 from __future__ import annotations
 
 import logging

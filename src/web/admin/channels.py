@@ -1,6 +1,3 @@
-"""频道管理：列表、增删改、设置、可访问成员、在线成员与语音频道监控。"""
-
-
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 

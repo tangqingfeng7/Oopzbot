@@ -59,9 +59,9 @@ web_player:
 
 # 网易云音乐（默认点歌源）
 netease:
-  base_url: "http://localhost:3000"
+  base_url: "http://127.0.0.1:3000"
   cookie: ""                    # 含 MUSIC_U，听 VIP 歌和喜欢歌单用；也可在后台扫码填
-  auto_start_path: "NeteaseCloudMusicApi" # 自动拉起的本地 API 目录；Docker 或手动启动时留空
+  auto_start_path: "bin"        # ncm-server 所在目录，使用外部服务时留空
   audio_quality: "standard"     # standard / higher / exhigh / lossless / hires
   audio_download_timeout: 120
   audio_download_retries: 2

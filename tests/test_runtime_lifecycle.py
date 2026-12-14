@@ -1,15 +1,8 @@
-"""运行时关停编排。
-
-关停链路已整体改为 asyncio：`ShutdownCoordinator.stop` 是协程，各后台服务用
-`asyncio.Task` 而非线程（`_task`，不再有 `_thread` / `_auto_play_thread`），
-`_MessageStatsBatcher` 也换成任务 + `asyncio.Event`。以下用例按新模型重写，
-守住的顺序与隔离语义与线程版一致。
-"""
-
 from __future__ import annotations
 
 import asyncio
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -401,6 +394,51 @@ class BackgroundServiceRunnerIsolationTest(unittest.IsolatedAsyncioTestCase):
 
         await runner.stop_plugins(timeout=1)
         plugins.stop.assert_awaited_once()
+
+
+class NeteaseApiRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_local_service_uses_configured_port_and_stops_once(self) -> None:
+        from app import netease_api_runtime as api
+
+        process = mock.Mock(returncode=None, wait=AsyncMock(return_value=0))
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / ("ncm-server.exe" if api.os.name == "nt" else "ncm-server")
+            binary.touch()
+            config = {"auto_start_path": tmp, "base_url": "http://localhost:31234/"}
+            runtime = api.NeteaseApiRuntime()
+            with (
+                mock.patch.object(api, "NETEASE_CLOUD", config),
+                mock.patch.object(runtime, "_api_is_ready", side_effect=[False, True]),
+                mock.patch.object(asyncio, "create_subprocess_exec", return_value=process) as spawn,
+            ):
+                await runtime.start()
+                spawn.assert_awaited_once()
+                call = spawn.await_args
+                assert call is not None
+                self.assertEqual(call.args, (str(binary),))
+                self.assertEqual(call.kwargs["env"]["NCM_HOST"], "127.0.0.1")
+                self.assertEqual(call.kwargs["env"]["NCM_PORT"], "31234")
+                await runtime.stop()
+                await runtime.stop()
+                process.terminate.assert_called_once()
+                process.wait.assert_awaited_once()
+
+    async def test_existing_or_external_service_is_left_running(self) -> None:
+        from app import netease_api_runtime as api
+
+        for url, probes in (("http://127.0.0.1:3000", 1), ("http://netease-api:3000", 0)):
+            runtime = api.NeteaseApiRuntime()
+            with (
+                self.subTest(url=url),
+                mock.patch.object(api, "NETEASE_CLOUD", {"base_url": url, "auto_start_path": "bin"}),
+                mock.patch.object(Path, "is_file", return_value=True),
+                mock.patch.object(runtime, "_api_is_ready", return_value=True) as ready,
+                mock.patch.object(asyncio, "create_subprocess_exec") as spawn,
+            ):
+                await runtime.start()
+                await runtime.stop()
+                self.assertEqual(ready.await_count, probes)
+                spawn.assert_not_awaited()
 
 
 class MusicListenerLifecycleTest(unittest.IsolatedAsyncioTestCase):

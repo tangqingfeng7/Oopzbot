@@ -1,5 +1,3 @@
-"""Bot 域成员关系管理端点。"""
-
 from __future__ import annotations
 
 import re

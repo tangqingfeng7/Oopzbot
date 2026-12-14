@@ -1,5 +1,3 @@
-"""后台 Shell 模板渲染：页面标题、路径前缀与插件导航注入。"""
-
 from __future__ import annotations
 
 import json

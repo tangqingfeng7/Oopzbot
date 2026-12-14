@@ -126,18 +126,12 @@ services:
         ipv4_address: "${BOT_BACKEND_IP:-172.30.254.3}"
 
   netease-api:
-    image: moefurina/ncm-api:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: netease-api
     restart: unless-stopped
     logging: *default-logging
-    environment:
-      TZ: Asia/Shanghai
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - node -e "require('http').get('http://127.0.0.1:3000/',res=>process.exit(res.statusCode<500?0:1)).on('error',()=>process.exit(1))"
-      interval: 5s
-      timeout: 3s
-      retries: 20
     expose:
       - "3000"
     networks:

@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""
-Convert common subscriptions into a Clash/Mihomo YAML config.
-Supports native Clash YAML passthrough and base64 text subscriptions
-containing vmess://, vless://, trojan://, and ss:// links.
-"""
-
 from __future__ import annotations
 
 import argparse

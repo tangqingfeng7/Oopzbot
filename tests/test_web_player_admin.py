@@ -1,3 +1,4 @@
+import base64
 import copy
 import json
 import sys
@@ -69,6 +70,7 @@ class _FakeNeteaseResponse:
         self._payload = payload
         self.headers = headers or {}
         self.cookies = cookies or []
+        self.set_cookie_headers: tuple[str, ...] = ()
 
     def raise_for_status(self):
         return None
@@ -472,6 +474,31 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(empty.status_code, 200)
         self.assertEqual(empty.json()["results"], [])
 
+    def test_admin_netease_search_keeps_total_and_page_offset(self) -> None:
+        from music.netease import NeteaseCloud
+
+        client = NeteaseCloud(base_url="http://127.0.0.1:3000", cookie="")
+        page = {
+            "code": 200,
+            "result": {"songCount": 11, "songs": [{"id": 42, "name": "歌名", "ar": [{"name": "歌手"}]}]},
+        }
+        with (
+            patch.object(self.module.cfg, "admin_enabled", return_value=True),
+            patch.object(self.module, "is_admin_authorized", return_value=True),
+            patch.object(self.runtime, "get_netease", return_value=client),
+            patch.object(client._http, "request_json", return_value=page) as request,
+        ):
+            response = self.client.get("/admin/api/search", params={"keyword": "歌名", "page": 2, "page_size": 10})
+        data = response.json()
+        self.assertTrue(data["ok"], data)
+        self.assertEqual((data["total"], data["pages"], data["page"]), (11, 2, 2))
+        self.assertEqual(data["results"][0]["artists"], "歌手")
+        request.assert_awaited_once()
+        call = request.await_args
+        assert call is not None
+        self.assertEqual(call.args, ("GET", client.base_url + "/cloudsearch"))
+        self.assertEqual(call.kwargs["params"], {"keywords": "歌名", "limit": 10, "offset": 10, "type": 1})
+
     def test_admin_statistics_keeps_global_leader_plays_on_second_page(self) -> None:
         from web.admin import music as admin_music_mod
 
@@ -733,21 +760,20 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(password, "plain-password")
         self.assertEqual(timeout, 90.0)
 
-    def test_netease_qr_login_returns_qr_image_when_logged_in(self) -> None:
+    def test_netease_qr_login_renders_image_from_ncm_server_url(self) -> None:
         calls = []
 
         async def fake_get(base_url, path, params=None, **_kwargs):
             calls.append((base_url, path, params or {}))
             if path == "/login/qr/key":
-                payload = {"code": 200, "data": {"unikey": "qr-key"}}
+                payload = {"code": 200, "unikey": "qr-key"}
                 return payload, _FakeNeteaseResponse(payload)
             if path == "/login/qr/create":
                 self.assertEqual((params or {}).get("key"), "qr-key")
-                self.assertEqual((params or {}).get("qrimg"), "true")
                 payload = {
                     "code": 200,
                     "data": {
-                        "qrimg": "data:image/png;base64,abc",
+                        "qrimg": "",
                         "qrurl": "orpheus://qr",
                     },
                 }
@@ -768,7 +794,10 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
         data = response.json()
         self.assertTrue(data["ok"])
         self.assertEqual(data["key"], "qr-key")
-        self.assertEqual(data["qrimg"], "data:image/png;base64,abc")
+        self.assertEqual(data["qrurl"], "orpheus://qr")
+        content_type, encoded = data["qrimg"].split(",", 1)
+        self.assertEqual(content_type, "data:image/png;base64")
+        self.assertTrue(base64.b64decode(encoded).startswith(b"\x89PNG"))
         self.assertEqual(calls[0][:2], ("http://localhost:3000", "/login/qr/key"))
         self.assertEqual(calls[1][:2], ("http://localhost:3000", "/login/qr/create"))
 
@@ -777,15 +806,10 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(base_url, "http://localhost:3000")
             self.assertEqual(path, "/login/qr/check")
             self.assertEqual((params or {}).get("key"), "qr-key")
-            payload = {
-                "code": 200,
-                "data": {
-                    "code": 803,
-                    "message": "授权登录成功",
-                    "cookie": "MUSIC_U=abc; __csrf=def",
-                },
-            }
-            return payload, _FakeNeteaseResponse(payload)
+            payload = {"code": 803, "message": "授权登录成功"}
+            response = _FakeNeteaseResponse(payload)
+            response.set_cookie_headers = ("MUSIC_U=abc; Path=/; HttpOnly", "__csrf=def; Path=/")
+            return payload, response
 
         with (
             patch.object(self.module.cfg, "admin_enabled", return_value=True),
@@ -815,10 +839,9 @@ class WebPlayerAdminTest(unittest.IsolatedAsyncioTestCase):
             patch.object(self.module.cfg, "admin_enabled", return_value=True),
             patch.object(self.module, "is_admin_authorized", return_value=True),
             patch("web.admin.config.cfg.NETEASE_CLOUD", {"base_url": "http://localhost:3000", "cookie": "MUSIC_U=abc"}),
-            patch("web.admin.config._netease_account_status", return_value={
-                "ok": True,
-                "logged_in": True,
-                "profile": {"user_id": "67890", "nickname": "已保存账号"},
+            patch("music.netease.NeteaseCloud._request", return_value={
+                "code": 200,
+                "profile": {"userId": 67890, "nickname": "已保存账号"},
             }),
         ):
             response = self.client.get("/admin/api/netease/account")

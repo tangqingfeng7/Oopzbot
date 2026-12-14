@@ -95,9 +95,9 @@ chmod +x deploy.sh
 ```
 
 脚本会依次建好虚拟环境、装 Python 依赖和浏览器、生成配置文件、校验前端与屏幕共享网页产物、检查并安装 Redis
-与网易云音乐 API，然后问一次 Oopz 账号密码。首次运行会过一遍可选配置（后台密码、声网屏幕共享、
+与网易云音乐服务 `ncm-server`，然后问一次 Oopz 账号密码。首次运行会过一遍可选配置（后台密码、声网屏幕共享、
 网易云 Cookie、代理、管理员 UID），每项都能直接回车跳过。Oopz 密码、后台管理密码、网易云 Cookie 与
-App Certificate 均使用不回显输入，不会打印到部署日志；Docker 兜底启动的 Redis 与网易云 API 容器默认仅绑定 `127.0.0.1`。
+App Certificate 均使用不回显输入，不会打印到部署日志。部署脚本启动的 Redis 容器与本机网易云服务默认仅绑定 `127.0.0.1`。
 
 缺少 Redis 时使用内存队列，重启后队列会清空，屏幕共享也会停用。网易云点歌需要网易云 API。
 语音推流需要允许出站 UDP。Chromium 供插件截图和网页凭据工具使用。
@@ -115,7 +115,7 @@ App Certificate 均使用不回显输入，不会打印到部署日志；Docker 
 
 - Python 3.10+
 - Redis（可选：连不上会自动退到内存队列，但屏幕共享会停用）
-- Node.js 18+（直接本机跑时需要，用来编 `ui/` 前端页面和跑网易云音乐 API；用 Docker 的话打镜像时会自动编好，跑起来的容器里不会装 Node.js）
+- Node.js 18+（仅本机构建 `ui/` 前端时需要，Docker 会在构建镜像时编译前端）
 - 语音频道播放需要出站 UDP，截图插件和网页凭据工具需要 Playwright Chromium
 
 ### 复制配置文件
@@ -180,15 +180,7 @@ python -m playwright install chromium
 npm --prefix ui ci
 npm --prefix ui run build
 
-git clone https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git NeteaseCloudMusicApi
-Set-Location NeteaseCloudMusicApi
-npm install
-node app.js
-```
-
-另开一个 PowerShell，回到项目根目录启动 Bot：
-
-```powershell
+python tools/install_ncm.py
 python main.py
 ```
 
@@ -207,13 +199,7 @@ python -m playwright install --with-deps chromium
 npm --prefix ui ci
 npm --prefix ui run build
 
-git clone https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git NeteaseCloudMusicApi
-(cd NeteaseCloudMusicApi && npm install && node app.js &)
-```
-
-回到项目根目录启动 Bot：
-
-```bash
+python tools/install_ncm.py
 python main.py
 ```
 
@@ -230,14 +216,15 @@ CLASH_SUBSCRIPTION_URL="https://example.com/clash.yaml" CLASH_AUTO_START=1 ./dep
 
 ### 网易云音乐 API
 
-非 Docker 部署需要准备网易云音乐 API。默认地址是 `http://localhost:3000`，首次使用需要登录网易云音乐，并把 Cookie 填到 `config/settings.yaml` 的 `netease.cookie`（或在管理后台直接扫码登录）。
-
-如果想让 Bot 启动时自动启动网易云音乐 API，在 `config/settings.yaml` 里配置：
+点歌使用 [ncm-api-rs](https://github.com/SPlayer-Dev/ncm-api-rs) 的 HTTP 服务。部署脚本将 `ncm-server` 安装到 `bin/`。Bot 自动启动本机服务，退出时只关闭自己启动的进程。已有网易云 Cookie 可以继续使用，也可以在管理后台的「音乐与平台」扫码登录。
 
 ```yaml
 netease:
-  auto_start_path: "NeteaseCloudMusicApi"
+  base_url: "http://127.0.0.1:3000"
+  auto_start_path: "bin"
 ```
+
+如果单独运行 `ncm-server`，把 `auto_start_path` 留空，并将 `base_url` 指向服务地址。Docker Compose 自带独立的 `netease-api` 服务。
 
 启动后可用这个地址检查 Bot 是否正常：
 

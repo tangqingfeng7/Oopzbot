@@ -74,9 +74,8 @@ logs/
 *~
 
 # === 外部依赖 ===
-NeteaseAPI_tmp/
-NeteaseAPI_tmp.zip
-NeteaseCloudMusicApi/
+ncm-server
+ncm-server.exe
 Webintosh/
 
 # === 系统文件 ===

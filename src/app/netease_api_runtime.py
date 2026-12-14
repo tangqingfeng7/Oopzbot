@@ -3,15 +3,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import shutil
 import subprocess
-import sys
-from pathlib import Path
+from urllib.parse import urlparse
 
 import aiohttp
 
-from core.constants import HTTP_TIMEOUT_HEALTH
 from core.logger import setup_logger
+from core.paths import PROJECT_ROOT_PATH
 from core.settings import NETEASE_CLOUD
 
 logger = setup_logger("NeteaseApiRuntime")
@@ -22,80 +20,62 @@ class NeteaseApiRuntime:
         self._process: asyncio.subprocess.Process | None = None
         self._stop_event = asyncio.Event()
 
-    @staticmethod
-    def _project_root() -> Path:
-        from core.paths import PROJECT_ROOT_PATH
-
-        return PROJECT_ROOT_PATH
-
-    @classmethod
-    def _resolve_api_dir(cls, raw_path: str) -> Path:
-        return cls._project_root() / raw_path.strip()
-
     async def start(self) -> None:
         self._stop_event.clear()
-        path = str(NETEASE_CLOUD.get("auto_start_path", "") or "")
-        if not path.strip():
+        directory = str(NETEASE_CLOUD.get("auto_start_path") or "").strip()
+        if not directory:
+            return
+        base_url = str(NETEASE_CLOUD.get("base_url") or "http://127.0.0.1:3000").rstrip("/")
+        endpoint = urlparse(base_url)
+        if endpoint.scheme != "http" or endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return
+        binary = PROJECT_ROOT_PATH / directory / ("ncm-server.exe" if os.name == "nt" else "ncm-server")
+        if not binary.is_file():
+            logger.warning("找不到网易云 API 程序 %s，请运行部署脚本安装", binary)
             return
 
-        if await self._api_is_ready():
-            logger.info("网易云 API 已在运行，跳过重复启动。")
-            return
+        # 本机根路径不请求上游，未监听的端口也只需短暂探测。
+        timeout = aiohttp.ClientTimeout(total=0.25)
+        async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
+            if await self._api_is_ready(session, base_url):
+                logger.info("网易云 API 已在运行，跳过重复启动。")
+                return
+            env = os.environ.copy()
+            env["NCM_HOST"] = "[::1]" if endpoint.hostname == "::1" else "127.0.0.1"
+            env["NCM_PORT"] = str(endpoint.port or 80)
+            logger.info("正在启动网易云 API %s", binary)
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    str(binary),
+                    cwd=str(binary.parent),
+                    env=env,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                )
+            except OSError as exc:
+                logger.warning("启动网易云 API 失败: %s", exc)
+                return
 
-        api_dir = self._resolve_api_dir(path)
-        if not (api_dir / "app.js").is_file():
-            logger.info("网易云 API 目录不存在，跳过启动: %s", api_dir)
-            return
-
-        env = os.environ.copy()
-        for key in (
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ):
-            env.pop(key, None)
-        local_bin = os.path.expanduser("~/.local/bin")
-        if local_bin and local_bin not in env.get("PATH", ""):
-            env["PATH"] = local_bin + os.pathsep + env.get("PATH", "")
-
-        logger.info("正在启动网易云 API: %s", api_dir)
-        try:
-            self._process = await asyncio.create_subprocess_exec(
-                self._find_node_binary(),
-                "app.js",
-                cwd=str(api_dir),
-                env=env,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-                creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP
-                    if sys.platform == "win32"
-                    else 0
-                ),
-            )
-        except Exception as exc:
-            logger.warning("启动网易云 API 失败: %s", exc)
-            self._process = None
-            return
-
-        await self._wait_until_ready()
+            self._process = process
+            for _ in range(30):
+                if self._stop_event.is_set():
+                    return
+                if process.returncode is not None:
+                    logger.warning("网易云 API 已退出 (code=%s)", process.returncode)
+                    return
+                if await self._api_is_ready(session, base_url):
+                    logger.info("网易云 API 已就绪。")
+                    return
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=0.1)
+            logger.warning("网易云 API 启动超时，音乐功能可能不可用。")
 
     @staticmethod
-    async def _api_is_ready() -> bool:
-        """容器或外部 API 已就绪时，不再启动本地源码进程争抢端口。"""
-        base_url = str(
-            NETEASE_CLOUD.get("base_url", "http://localhost:3000")
-        ).rstrip("/")
-        timeout = aiohttp.ClientTimeout(total=HTTP_TIMEOUT_HEALTH)
+    async def _api_is_ready(session: aiohttp.ClientSession, base_url: str) -> bool:
         try:
-            async with (
-                aiohttp.ClientSession(timeout=timeout, trust_env=False) as session,
-                session.get(f"{base_url}/") as response,
-            ):
-                return response.status < 500
+            async with session.get(f"{base_url}/") as response:
+                return response.status == 200
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return False
 
@@ -117,40 +97,3 @@ class NeteaseApiRuntime:
             logger.warning("停止网易云 API 时出现异常: %s", exc)
         finally:
             logger.info("网易云 API 已停止。")
-
-    @staticmethod
-    def _find_node_binary() -> str:
-        node_cmd = shutil.which("node")
-        if node_cmd:
-            return node_cmd
-        for candidate in (os.path.expanduser("~/.local/bin/node"), "/usr/bin/node"):
-            if candidate and os.path.isfile(candidate):
-                return candidate
-        return "node"
-
-    async def _wait_until_ready(self) -> None:
-        base_url = str(
-            NETEASE_CLOUD.get("base_url", "http://localhost:3000")
-        ).rstrip("/")
-        timeout = aiohttp.ClientTimeout(total=HTTP_TIMEOUT_HEALTH)
-        async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
-            for _ in range(30):
-                if self._stop_event.is_set():
-                    return
-                process = self._process
-                if process is not None and process.returncode is not None:
-                    logger.warning(
-                        "网易云 API 子进程已退出 (code=%s)，放弃等待。",
-                        process.returncode,
-                    )
-                    return
-                try:
-                    async with session.get(f"{base_url}/") as response:
-                        if response.status < 500:
-                            logger.info("网易云 API 已就绪。")
-                            return
-                except (aiohttp.ClientError, asyncio.TimeoutError):
-                    pass
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=0.5)
-        logger.warning("网易云 API 启动超时，音乐功能可能不可用。")

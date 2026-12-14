@@ -9,9 +9,9 @@ chmod +x deploy.sh
 ./deploy.sh
 ```
 
-脚本会建虚拟环境、装依赖和浏览器、生成配置、检查前端与屏幕共享网页产物，并检查安装 Redis 与网易云音乐 API，
-再问一次 Oopz 账号密码就启动。首次部署可选填写后台管理密码、网易云 Cookie、声网 App ID、App Certificate 和对外 HTTPS 地址（密码、Cookie 与 App Certificate 均使用不回显输入，Docker 兜底容器仅绑定 `127.0.0.1`）；留空则不启用对应功能。装不上的组件会降级而不是中断（详见
-[README 的一键部署说明](../README.md#一键部署推荐)）。
+脚本会准备 Python 环境和浏览器、生成配置、检查前端资源，并安装 Redis 和网易云音乐服务 `ncm-server`。首次运行需要填写 Oopz 账号和密码。后台管理密码、网易云 Cookie、声网 App ID、App Certificate 和对外 HTTPS 地址可以按需填写。密码、Cookie 和 App Certificate 输入时不会回显。
+
+本机网易云服务和脚本启动的 Redis 容器默认只监听 `127.0.0.1`。缺少可选组件时的影响见 [README 的一键部署说明](../README.md#一键部署推荐)。
 
 想自己控制每一步，或者只想装其中一部分，就按下面的手动流程来。
 
@@ -19,7 +19,7 @@ chmod +x deploy.sh
 
 - Python 3.10+
 - Redis 服务器（可选：连不上会自动退到内存队列，但屏幕共享会因权限状态不可靠而停用）
-- Node.js 18+（直接本机跑时需要，用来编 `ui/` 前端页面和跑网易云音乐 API；用 Docker 的话打镜像时会自动编好，跑起来的容器里不带 Node.js）
+- Node.js 18+（仅本机构建 `ui/` 前端时需要，Docker 会在构建镜像时编译前端）
 - 语音频道使用 SDK 原生推流，部署环境需允许出站 UDP。详见 [Agora 语音频道](configuration.md#agora-语音频道-agora_app_id)。
 
 ## 1. 安装依赖并构建前端
@@ -34,12 +34,12 @@ npm --prefix ui ci && npm --prefix ui run build
 ## 2. 部署网易云音乐 API
 
 ```shell
-git clone https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git NeteaseCloudMusicApi
-cd NeteaseCloudMusicApi
-npm install
+python tools/install_ncm.py
 ```
 
-默认运行在 `http://localhost:3000`。首次使用需访问该地址扫码登录，将 Cookie 填入 `config/settings.yaml` 的 `netease.cookie`。
+在项目根目录运行，安装器会从 [ncm-api-rs 发布页](https://github.com/SPlayer-Dev/ncm-api-rs/releases/tag/v0.1.0) 下载适合当前系统的 `ncm-server`，保存到 `bin/`。升级已有部署时，保留 `netease.cookie`，将 `netease.auto_start_path` 指向 `bin`，再重启 Bot。
+
+预编译包支持 Windows x64、Linux x64 / ARM64（glibc 2.34+）和 macOS x64 / ARM64。
 
 ## 3. 配置
 
@@ -51,7 +51,7 @@ Bot 运行后，需要换号或更新凭据时，进入管理后台的配置页�
 
 也可以手动配置，详见 [配置说明](configuration.md)。
 
-若需主程序启动时自动启动网易云 API，在 `config/settings.yaml` 的 `netease` 段中设置 `auto_start_path`（如 `"NeteaseCloudMusicApi"`）。
+本机默认使用 `netease.auto_start_path: "bin"`，服务监听 `http://127.0.0.1:3000`。如需使用其他本机端口，修改 `netease.base_url` 的端口即可。自行管理服务时将 `auto_start_path` 设为 `""`。
 
 可选业务功能（如 LOL 战绩/封号、三角洲、Steam 查价、屏幕共享、定时任务等）均托管在云端插件仓库中。启动 Bot 后可在管理后台「插件 → 插件市场」按需一键安装，或在频道发送 `/installplugin <插件名>`，并在后台或 `config/plugins/<插件名>/config.json` 中填写配置。
 
@@ -61,10 +61,7 @@ Bot 运行后，需要换号或更新凭据时，进入管理后台的配置页�
 python main.py
 ```
 
-- 若已配置 `auto_start_path` 且目录存在，主程序会自动启动网易云 API 并等待就绪
-- 否则需先手动启动：`cd NeteaseCloudMusicApi && node app.js`，再运行 `python main.py`
-
-启动后 Bot 自动通过 WebSocket 连接 Oopz 平台。
+Bot 启动时会检查网易云服务并连接 Oopz。可在管理后台「音乐与平台」扫码登录网易云，或在配置中填写 `netease.cookie`。退出时 Bot 只停止自己启动的服务。
 
 如果需要给 NoneBot、AstrBot、Hoshino 等外部程序提供 OneBot v11 接口，可在 `config/settings.yaml` 中启用 `onebot_v11.enabled: true`，默认地址为 `http://127.0.0.1:6700`。详见 [SDK 内置 OneBot v11 适配](onebot-v11.md)。
 
@@ -134,7 +131,7 @@ Docker 部署直接将宿主机 `./config` 挂载到容器内 `/app/config`，�
 |------|------|------|
 | nginx | 80 / 443 | 反向代理，HTTP 301 重定向到 HTTPS |
 | bot | 8080（内部） | 主程序 + Web 播放器 |
-| netease-api | 3000（内部） | 网易云音乐 API |
+| netease-api | 3000（内部） | Rust 版 `ncm-server` |
 | redis | -- | 内部通信，不暴露 |
 
 容器环境默认设置 `BOT_REDIS_HOST=redis` 和

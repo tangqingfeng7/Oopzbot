@@ -1,5 +1,3 @@
-"""Web 播放器配置管理 — 配置分组、校验、运行时辅助与 YAML 持久化。"""
-
 from __future__ import annotations
 
 import copy
@@ -90,7 +88,7 @@ CONFIG_FIELD_SCHEMA: dict[str, dict[str, dict]] = {
         "agora_app_id": {"type": "str", "max_len": 128, "default": "358eebceadb94c2a9fd91ecd7b341602"},
     },
     "netease": {
-        "base_url": {"type": "str", "max_len": 300, "default": "http://localhost:3000"},
+        "base_url": {"type": "str", "max_len": 300, "default": "http://127.0.0.1:3000"},
         "cookie": {"type": "str", "max_len": 6000, "sensitive": True, "expose_in_admin": True, "default": ""},
         "audio_download_timeout": {"type": "int", "min": 5, "max": 600, "default": 120},
         "audio_download_retries": {"type": "int", "min": 0, "max": 10, "default": 2},

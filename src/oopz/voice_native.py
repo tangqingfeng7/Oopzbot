@@ -1,5 +1,3 @@
-"""原生语音轨的初始音量。"""
-
 from __future__ import annotations
 
 from collections.abc import Callable

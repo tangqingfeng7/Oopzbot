@@ -1,5 +1,3 @@
-"""私信域邀请的后台待审批端点。"""
-
 from __future__ import annotations
 
 from typing import Any

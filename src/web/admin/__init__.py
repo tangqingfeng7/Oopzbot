@@ -1,5 +1,3 @@
-"""管理后台路由模块。"""
-
 from fastapi import APIRouter
 
 from . import (

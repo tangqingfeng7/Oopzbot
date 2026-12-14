@@ -1,5 +1,3 @@
-"""云端插件市场、安全校验、热升级回滚与动态 UI 宿主全链路测试。"""
-
 from __future__ import annotations
 
 import copy

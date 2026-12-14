@@ -1,5 +1,3 @@
-"""域独立配置（area_configs）的增删查改与持久化。"""
-
 import asyncio
 
 from fastapi import APIRouter, Request

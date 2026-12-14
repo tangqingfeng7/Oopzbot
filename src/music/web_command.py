@@ -1,5 +1,3 @@
-"""Redis Web 播放命令的严格、版本化领域协议。"""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""域上下文解析与后台成员列表缓存。"""
-
 from __future__ import annotations
 
 import time

@@ -9,6 +9,24 @@ COPY ui/tsconfig.json ui/vite.admin.config.ts ui/vite.player.config.ts ./
 COPY ui/src ./src
 RUN npm run typecheck && npm run build
 
+FROM python:3.11-slim AS ncm-download
+
+WORKDIR /build
+COPY tools/install_ncm.py .
+RUN python install_ncm.py
+
+FROM debian:bookworm-slim AS netease-api
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ncm-download /build/bin/ncm-server /usr/local/bin/ncm-server
+ENV NCM_HOST=0.0.0.0 NCM_PORT=3000
+USER nobody
+HEALTHCHECK --interval=5s --timeout=3s --retries=10 \
+    CMD curl -fsS http://127.0.0.1:3000/ || exit 1
+ENTRYPOINT ["/usr/local/bin/ncm-server"]
+
 FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

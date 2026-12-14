@@ -58,9 +58,8 @@ ui/public/admin/bundle/
 ui/public/player/bundle/
 
 # External dependencies
-NeteaseAPI_tmp/
-NeteaseAPI_tmp.zip
-NeteaseCloudMusicApi/
+**/ncm-server
+**/ncm-server.exe
 Webintosh/
 
 # System files

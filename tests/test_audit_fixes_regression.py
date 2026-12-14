@@ -1012,7 +1012,7 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
         redis = _InMemoryRedis()
         nc = NeteaseCloud()
         # 1) 歌词：先失败一次，再成功返回；失败不应被缓存
-        nc._get = AsyncMock(side_effect=[None, {"code": 200, "lrc": {"lyric": "[00:01.00]Hello"}}])
+        nc._request = AsyncMock(side_effect=[None, {"code": 200, "lrc": {"lyric": "[00:01.00]Hello"}}])
         nc.get_cloud_lyric = AsyncMock(return_value=None)
         music = SimpleNamespace(netease=nc, platforms=None, add_state_listener=Mock(), remove_state_listener=Mock())
         client, runtime = _make_admin_client(redis, music=music)
@@ -1031,7 +1031,7 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
         runtime.set_liked_ids_cache(ids)
         batch1_resp = {"code": 200, "songs": [{"id": i, "name": f"Song {i}", "ar": [{"name": "A"}], "al": {}, "dt": 1000} for i in range(1, 51)]}
         batch2_resp = {"code": 200, "songs": [{"id": 51, "name": "Target 51", "ar": [{"name": "A"}], "al": {}, "dt": 1000}]}
-        nc._get = AsyncMock(side_effect=[batch1_resp, None, batch1_resp, batch2_resp])
+        nc._request = AsyncMock(side_effect=[batch1_resp, None, batch1_resp, batch2_resp])
 
         partial_fail = client.get("/api/liked?keyword=Target").json()
         self.assertIn("error", partial_fail)
@@ -1049,11 +1049,13 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
         nc = NeteaseCloud()
         nc.cookie = "MUSIC_U=test"
         nc._user_id = 42
-        nc._get = AsyncMock(return_value={"code": 200, "lrc": {"lyric": "[00:00.00]暂无歌词"}})
+        placeholder = {"code": 200, "lrc": {"lyric": "[00:00.00]暂无歌词"}}
         # 第一次云盘歌词请求超时返回 None，第二次恢复返回真实歌词
-        nc._post_with_cookie = AsyncMock(
+        nc._request = AsyncMock(
             side_effect=[
+                placeholder,
                 None,
+                placeholder,
                 {"code": 200, "lrc": {"lyric": "[00:02.00]云盘真实歌词"}},
             ]
         )
@@ -1071,7 +1073,7 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(runtime.get_cached_lyric("lyric:netease:99999"))
 
         # 云盘接口成功返回 200 无歌词时，仍允许缓存占位歌词
-        nc._post_with_cookie = AsyncMock(return_value={"code": 200, "lrc": {"lyric": ""}})
+        nc._request = AsyncMock(side_effect=[placeholder, {"code": 200, "lrc": {"lyric": ""}}])
         third = client.get("/api/lyric?id=88888&platform=netease").json()
         self.assertNotIn("error", third)
         self.assertEqual(third["lyric"], "[00:00.00]暂无歌词")
@@ -1083,13 +1085,15 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
         nc = NeteaseCloud()
         nc.cookie = "MUSIC_U=test"
         nc._user_id = None
-        nc._get = AsyncMock(return_value={"code": 200, "lrc": {"lyric": "[00:00.00]暂无歌词"}})
+        placeholder = {"code": 200, "lrc": {"lyric": "[00:00.00]暂无歌词"}}
 
-        # 第一次 /login/status 超时返回 None；第二次恢复返回 data.code=200 + profile，随后 /cloud/lyric/get 返回云盘歌词
-        nc._post_with_cookie = AsyncMock(
+        # 账号接口恢复后应重新获取云盘歌词。
+        nc._request = AsyncMock(
             side_effect=[
+                placeholder,
                 None,
-                {"data": {"code": 200, "profile": {"userId": 42, "nickname": "tester"}}},
+                placeholder,
+                {"code": 200, "profile": {"userId": 42, "nickname": "tester"}},
                 {"code": 200, "lrc": {"lyric": "[00:03.00]恢复后的云盘歌词"}},
             ]
         )
@@ -1108,7 +1112,7 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
 
         # 明确未登录（/login/status 返回 code=200 且 profile=None）时，保留原空结果缓存行为
         nc._user_id = None
-        nc._post_with_cookie = AsyncMock(return_value={"data": {"code": 200, "account": None, "profile": None}})
+        nc._request = AsyncMock(side_effect=[placeholder, {"code": 200, "account": None, "profile": None}])
         third = client.get("/api/lyric?id=66666&platform=netease").json()
         self.assertNotIn("error", third)
         self.assertEqual(third["lyric"], "[00:00.00]暂无歌词")
@@ -1608,47 +1612,45 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data_search["total"], 1)
             self.assertEqual(data_search["members"][0]["uid"], "u-101")
 
-    def test_deploy_netease_separates_source_and_deps_readiness_and_reinstalls_on_retry(self) -> None:
+    def test_deploy_installs_ncm_once_in_configured_directory(self) -> None:
         import deploy
 
         with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "NeteaseCloudMusicApi"
-            target.mkdir()
-            (target / "app.js").write_text("console.log('ok');\n", encoding="utf-8")
-            (target / "package.json").write_text(
-                json.dumps({"dependencies": {"express": "^5.0.0", "@scope/pkg": "^1.0.0"}}),
-                encoding="utf-8",
-            )
+            directory = Path(tmp) / "bin"
 
-            # 仅有源码但未装依赖时，不能报已就绪
-            self.assertTrue(deploy.netease_source_ready(target))
-            self.assertFalse(deploy.netease_deps_ready(target))
-            self.assertFalse(deploy.netease_ready(target))
-
-            called_cmds: list[list[str]] = []
-
-            def _fake_run_ok(cmd: list[str], **_kwargs) -> bool:
-                called_cmds.append(cmd)
-                if "install" in cmd:
-                    (target / "node_modules" / "express").mkdir(parents=True, exist_ok=True)
-                    (target / "node_modules" / "express" / "package.json").write_text("{}", encoding="utf-8")
-                    (target / "node_modules" / "@scope" / "pkg").mkdir(parents=True, exist_ok=True)
-                    (target / "node_modules" / "@scope" / "pkg" / "package.json").write_text("{}", encoding="utf-8")
-                    return True
-                return False
+            def install(target: Path) -> Path:
+                target.mkdir()
+                binary = target / deploy.install_ncm.EXECUTABLE
+                binary.write_bytes(b"ncm-server")
+                binary.chmod(0o755)
+                return binary
 
             with (
-                patch.object(deploy, "netease_dir", return_value=target),
-                patch.object(deploy, "run_ok", side_effect=_fake_run_ok),
-                patch.object(deploy.shutil, "which", return_value="/usr/bin/npm"),
+                patch.object(deploy, "ROOT", Path(tmp)),
+                patch.object(deploy, "_read_settings_yaml", return_value={"netease": {"auto_start_path": "bin"}}),
+                patch.dict("os.environ", {"BOT_DISABLE_AUTO_START_NETEASE": "0", "BOT_NETEASE_BASE_URL": ""}),
+                patch.object(deploy.install_ncm, "install", side_effect=install) as download,
+            ):
+                deploy.setup_netease(install=False)
+                download.assert_not_called()
+                self.assertFalse(deploy.netease_ready())
+                deploy.setup_netease(install=True)
+                self.assertTrue(deploy.netease_ready())
+                deploy.setup_netease(install=True)
+                download.assert_called_once_with(directory)
+
+    def test_deploy_skips_download_for_external_ncm_service(self) -> None:
+        import deploy
+
+        for config in ({"auto_start_path": ""}, {"base_url": "http://netease-api:3000"}):
+            with (
+                self.subTest(config=config),
+                patch.dict("os.environ", {"BOT_DISABLE_AUTO_START_NETEASE": "0", "BOT_NETEASE_BASE_URL": ""}),
+                patch.object(deploy, "_read_settings_yaml", return_value={"netease": config}),
+                patch.object(deploy.install_ncm, "install") as download,
             ):
                 deploy.setup_netease(install=True)
-
-            # 直接在现有目录执行 npm install，不会再 git clone
-            self.assertEqual(len(called_cmds), 1)
-            self.assertIn("install", called_cmds[0])
-            self.assertTrue(deploy.netease_deps_ready(target))
-            self.assertTrue(deploy.netease_ready(target))
+                download.assert_not_called()
 
     def test_deploy_start_redis_container_reuses_existing_and_mounts_named_volume(self) -> None:
         import subprocess

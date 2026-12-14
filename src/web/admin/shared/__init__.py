@@ -1,11 +1,3 @@
-"""管理后台共享依赖和辅助函数。
-
-历史上这些工具集中在单个 ``web/admin/shared.py``（1100+ 行）；现按主题拆分为
-子模块（运行时访问器 / OOPZ 热更新 / 域上下文 / 调试工具 / 网易云 / B 站 /
-页面渲染 / 会话令牌 / 概览快照），这里把它们重新聚合到包命名空间，并保留被各
-路由模块依赖的领域聚合符号（如 ``cfg``、``Statistics``、``HttpClientError``
-等）。标准库 / ``typing`` / ``fastapi`` 等通用依赖不再经此转发，由各消费方直接导入。
-"""
 # pyright: reportMissingModuleSource=false
 
 from __future__ import annotations
@@ -61,21 +53,16 @@ from ._bilibili import (
     _bilibili_login_message,
     _bilibili_qr_code,
     _bilibili_response_data,
-    _make_qr_data_uri,
 )
 from ._debug import (
     _cookie_debug_summary,
+    _cookie_pairs_from_response,
     _debug_profile_text,
     _mask_debug_token,
 )
 from ._netease import (
-    _cookie_from_response,
     _netease_account_status,
     _netease_api_get,
-    _netease_login_message,
-    _netease_qr_code,
-    _netease_response_data,
-    _netease_timestamp_params,
     _normalize_netease_base_url,
 )
 from ._oopz import (
@@ -85,6 +72,7 @@ from ._oopz import (
 from ._pages import (
     _render_admin_page,
 )
+from ._qr import _make_qr_data_uri
 from ._requests import read_json_body
 from ._runtime import (
     _add_song_to_queue,
@@ -135,7 +123,7 @@ __all__ = [
     "_bilibili_response_data",
     "_clear_admin_session_token",
     "_cookie_debug_summary",
-    "_cookie_from_response",
+    "_cookie_pairs_from_response",
     "_current_song_snapshot",
     "_debug_profile_text",
     "_execute_control_action",
@@ -152,10 +140,6 @@ __all__ = [
     "_music_area_context",
     "_netease_account_status",
     "_netease_api_get",
-    "_netease_login_message",
-    "_netease_qr_code",
-    "_netease_response_data",
-    "_netease_timestamp_params",
     "_normalize_netease_base_url",
     "_oopz_login_lock",
     "_overview_payload",

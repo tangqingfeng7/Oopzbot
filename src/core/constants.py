@@ -1,7 +1,3 @@
-"""
-跨模块共享的常量
-"""
-
 from __future__ import annotations
 
 import json

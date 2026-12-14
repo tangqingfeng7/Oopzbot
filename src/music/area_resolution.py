@@ -1,5 +1,3 @@
-"""公共播放器与管理后台共用的播放域解析策略。"""
-
 from __future__ import annotations
 
 from collections.abc import Callable

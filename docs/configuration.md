@@ -103,14 +103,14 @@ HTTP 返回 401/428 时仍应检查凭据或在后台重新登录。
 
 | 配置项 | 说明 |
 |--------|------|
-| `base_url` | 网易云 API 服务地址（默认 `http://localhost:3000`） |
+| `base_url` | ncm-server 地址，默认为 `http://127.0.0.1:3000` |
 | `cookie` | 登录后的 MUSIC_U Cookie（可选） |
-| `auto_start_path` | 相对于项目根目录的 API 目录名（如 `"NeteaseCloudMusicApi"`），留空则不自动启动 |
+| `auto_start_path` | `ncm-server` 所在目录，默认是项目根目录下的 `bin/`。本机自动启动时使用 `base_url` 的端口，外部服务请留空 |
 | `audio_download_timeout` | 音频下载读超时（秒），弱网可调大（默认 `120`） |
 | `audio_download_retries` | 下载失败后重试次数（默认 `2`） |
-| `audio_quality` | 音质档位：`"standard"`（体积小/弱网友好）或 `"exhigh"`（音质更好） |
+| `audio_quality` | 可选 `standard`、`higher`、`exhigh`、`lossless`、`hires`，默认 `standard`。指定音质不可用时会尝试另一种取链接方式，实际音质取决于音源和账号权限 |
 
-推流播放时会自动预加载队首下一首，减少切歌间隙与卡顿；弱网下可适当调大 `audio_download_timeout`、`audio_download_retries`，或使用 `audio_quality: "standard"`。
+推流播放时会自动预加载队首下一首，减少切歌间隙与卡顿。弱网下可适当调大 `audio_download_timeout`、`audio_download_retries`，或使用 `audio_quality: "standard"`。
 
 ### QQ 音乐 (`qq_music`)
 

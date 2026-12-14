@@ -1,5 +1,3 @@
-"""多域配置注册表 -- 为每个域提供独立配置，未配置的域回退到全局默认值。"""
-
 from __future__ import annotations
 
 import copy

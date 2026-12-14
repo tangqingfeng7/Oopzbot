@@ -47,6 +47,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Verify ncm-server
+        run: |
+          docker compose up -d --build --wait --wait-timeout 60 netease-api
+          docker compose exec -T netease-api curl -fsS http://127.0.0.1:3000/
+          docker compose down
+
       - name: Build image
         uses: docker/build-push-action@v6
         with:

@@ -1,5 +1,3 @@
-"""应用共享的可关闭异步 HTTP 会话。"""
-
 from __future__ import annotations
 
 from typing import Any

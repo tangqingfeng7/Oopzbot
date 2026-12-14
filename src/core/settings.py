@@ -129,9 +129,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "health_check_interval": 30,
     },
     "netease": {
-        "base_url": "http://localhost:3000",
+        "base_url": "http://127.0.0.1:3000",
         "cookie": "",
-        "auto_start_path": "NeteaseCloudMusicApi",
+        "auto_start_path": "bin",
         "audio_download_timeout": 120,
         "audio_download_retries": 2,
         "audio_quality": "standard",

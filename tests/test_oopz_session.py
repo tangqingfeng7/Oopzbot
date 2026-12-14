@@ -1,5 +1,3 @@
-"""SDK 会话与应用发送器、语音控制器的生命周期契约。"""
-
 import asyncio
 import sys
 import unittest

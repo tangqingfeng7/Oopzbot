@@ -4,6 +4,8 @@ from collections import OrderedDict
 from typing import Generic, TypeVar
 from urllib.parse import urlparse
 
+from aiohttp import ClientResponseError
+
 from core.constants import HTTP_TIMEOUT_DEFAULT
 from core.logger import get_logger
 from core.settings import NETEASE_CLOUD
@@ -12,14 +14,6 @@ from storage.http_client import ManagedHttpClient
 logger = get_logger("Netease")
 
 _CacheValue = TypeVar("_CacheValue")
-
-
-def _safe_params(params: dict | None) -> dict:
-    safe = dict(params or {})
-    for key in ("cookie", "Cookie"):
-        if key in safe:
-            safe[key] = "<redacted>"
-    return safe
 
 
 def _mask_audio_url(url: object) -> str:
@@ -142,11 +136,12 @@ class NeteaseCloud:
     name = "netease"
     display_name = "网易云"
 
-    def __init__(self):
-        self.base_url = NETEASE_CLOUD.get("base_url", "").rstrip("/")
-        self.cookie = NETEASE_CLOUD.get("cookie", "")
+    def __init__(self, *, base_url: str | None = None, cookie: str | None = None):
+        self.base_url = (NETEASE_CLOUD.get("base_url", "") if base_url is None else base_url).rstrip("/")
+        self.cookie = NETEASE_CLOUD.get("cookie", "") if cookie is None else cookie
         self._search_cache: _SearchCache[dict] = _SearchCache()
-        self._http = ManagedHttpClient()
+        local = urlparse(self.base_url).hostname in {"127.0.0.1", "localhost", "::1", "netease-api"}
+        self._http = ManagedHttpClient(proxy_value=False if local else None)
         self._last_song_url_error = ""
         self._user_id: int | None = None
         if not self.base_url:
@@ -161,50 +156,43 @@ class NeteaseCloud:
         method: str,
         path: str,
         params: dict | None = None,
-        include_cookie_param: bool = False,
         raise_on_error: bool = False,
     ) -> dict | None:
-        """发起网易云 API 请求；需要登录态的接口用 POST body 携带 cookie。"""
+        """只读查询。ncm-server 偶尔返回 500，同一请求再试一次。"""
         if not self.base_url:
             if raise_on_error:
                 raise RuntimeError("网易云 API 地址未配置")
             return None
-        try:
-            request_params = dict(params or {})
-            headers = {}
-            if self.cookie:
+        post = method == "POST"
+        data = dict(params or {}) if post else None
+        headers = {}
+        if self.cookie:
+            if data is not None:
+                data["cookie"] = self.cookie
+            else:
                 headers["Cookie"] = self.cookie
-            if include_cookie_param and self.cookie:
-                request_params["cookie"] = self.cookie
-            logger.debug(
-                "网易云 API 请求: method=%s path=%s params=%s cookie_configured=%s cookie_in_body=%s",
-                method.upper(),
-                path,
-                _safe_params(request_params),
-                bool(str(self.cookie or "").strip()),
-                include_cookie_param and bool(str(self.cookie or "").strip()),
-            )
-            return await self._http.request_json(
-                method.upper(),
-                f"{self.base_url}{path}",
-                params=request_params if method.upper() != "POST" else None,
-                data=request_params if method.upper() == "POST" else None,
-                headers=headers,
-                timeout=HTTP_TIMEOUT_DEFAULT,
-            )
-        except Exception as e:
-            logger.error(f"网易云 API 请求失败: {e}")
-            if raise_on_error:
-                raise
-            return None
-
-    async def _get(self, path: str, params: dict | None = None) -> dict | None:
-        """发起 GET 请求（复用连接池）"""
-        return await self._request("GET", path, params=params)
-
-    async def _post_with_cookie(self, path: str, params: dict | None = None) -> dict | None:
-        """发起带 cookie body 的 POST 请求，供需要会员/登录态的接口使用。"""
-        return await self._request("POST", path, params=params, include_cookie_param=True)
+        for attempt in range(2):
+            started = time.monotonic()
+            try:
+                result = await self._http.request_json(
+                    method,
+                    f"{self.base_url}{path}",
+                    params=None if post else params,
+                    data=data,
+                    headers=headers,
+                    timeout=HTTP_TIMEOUT_DEFAULT,
+                )
+                logger.debug("网易云 %s %s 耗时 %.2fs", method, path, time.monotonic() - started)
+                return result
+            except Exception as exc:
+                if attempt == 0 and isinstance(exc, ClientResponseError) and exc.status == 500:
+                    logger.debug("网易云 %s 返回 500，重试一次", path)
+                    continue
+                logger.error("网易云 %s 请求失败: %s", path, exc)
+                if raise_on_error:
+                    raise
+                return None
+        return None
 
     async def search(self, keyword: str, limit: int = 1) -> dict | None:
         """
@@ -225,18 +213,11 @@ class NeteaseCloud:
         if cached is not None:
             return dict(cached)
 
-        data = await self._get("/cloudsearch", params={"keywords": keyword, "limit": limit, "type": 1})
-        if not data or data.get("code") != 200:
-            return None
-
-        songs = data.get("result", {}).get("songs", [])
+        songs = await self.search_many(keyword, limit=limit)
         if not songs:
             return None
-
-        result = self._parse_song(songs[0])
-        if result:
-            self._search_cache.put(cache_key, dict(result))
-        return result
+        self._search_cache.put(cache_key, dict(songs[0]))
+        return songs[0]
 
     async def search_many(
         self,
@@ -246,7 +227,19 @@ class NeteaseCloud:
         *,
         raise_on_error: bool = False,
     ) -> list[dict]:
-        """搜索歌曲，返回多条结果列表"""
+        """按播放器和音乐平台接口返回歌曲列表。"""
+        results, _ = await self.search_page(keyword, limit, offset, raise_on_error=raise_on_error)
+        return results
+
+    async def search_page(
+        self,
+        keyword: str,
+        limit: int,
+        offset: int,
+        *,
+        raise_on_error: bool = True,
+    ) -> tuple[list[dict], int]:
+        """查询一页歌曲和匹配总数。"""
         data = await self._request(
             "GET",
             "/cloudsearch",
@@ -261,16 +254,16 @@ class NeteaseCloud:
         if not data or data.get("code") != 200:
             if raise_on_error:
                 code = data.get("code") if isinstance(data, dict) else None
-                raise RuntimeError(f"网易云搜索服务返回异常 (code={code})")
-            return []
+                raise NeteaseRequestError(f"网易云搜索服务返回异常 (code={code})")
+            return [], 0
 
-        songs = data.get("result", {}).get("songs", [])
+        page = data.get("result") or {}
         results = []
-        for song in songs:
+        for song in page.get("songs") or []:
             parsed = self._parse_song(song)
             if parsed:
                 results.append(parsed)
-        return results
+        return results, int(page.get("songCount") or len(results))
 
     async def get_song_url(self, song_id: int, expected_duration_ms: int = 0, song_name: str = "") -> str | None:
         """按配置音质取播放链接，跳过串歌和试听结果。"""
@@ -283,95 +276,30 @@ class NeteaseCloud:
             expected_duration_ms or 0,
             bool(str(self.cookie or "").strip()),
         )
-        try:
-            song_id_int = int(song_id)
-        except (TypeError, ValueError):
-            song_id_int = None
         # 常规音质可按码率直接取链接。无损和更高音质需要 v1 的 level 参数。
         bitrate = {"standard": 128000, "higher": 192000, "exhigh": 320000}.get(level)
         by_level = ("/song/url/v1", {"id": song_id, "level": level})
         by_rate = ("/song/url", {"id": song_id, "br": bitrate} if bitrate else {"id": song_id})
         requests_to_try = (by_rate, by_level) if bitrate else (by_level, by_rate)
-        methods = ("POST", "GET") if self.cookie else ("GET",)
+        method = "POST" if self.cookie else "GET"
         for path, params in requests_to_try:
-            for method in methods:
-                # timestamp 破 NeteaseCloudMusicApi 的本地缓存，避免拿到上一首的 URL
-                req_params = dict(params)
-                req_params["timestamp"] = int(time.time() * 1000)
-                data = (
-                    await self._post_with_cookie(path, params=req_params)
-                    if method == "POST"
-                    else await self._get(path, params=req_params)
-                )
-                if not data or data.get("code") != 200:
-                    logger.debug(
-                        "网易云播放链接接口未成功: song_id=%s method=%s path=%s code=%s message=%s",
-                        song_id,
-                        method,
-                        path,
-                        data.get("code") if isinstance(data, dict) else None,
-                        data.get("message") if isinstance(data, dict) else None,
-                    )
-                    continue
-                urls = data.get("data", [])
-                if not urls:
-                    logger.debug(
-                        "网易云播放链接接口 data 为空: song_id=%s method=%s path=%s",
-                        song_id,
-                        method,
-                        path,
-                    )
-                    continue
-                first = urls[0]
-                summary = _song_url_debug_summary(first)
-                logger.debug(
-                    "网易云播放链接响应: song_id=%s method=%s path=%s summary=%s",
-                    song_id,
-                    method,
-                    path,
-                    summary,
-                )
-                if isinstance(first, dict) and first.get("url"):
-                    # 防御 NeteaseCloudMusicApi 缓存错乱：响应 id 必须跟请求 id 匹配
-                    resp_id = first.get("id")
-                    try:
-                        resp_id_int = int(resp_id) if resp_id is not None else None
-                    except (TypeError, ValueError):
-                        resp_id_int = None
-                    if (
-                        song_id_int is not None
-                        and resp_id_int is not None
-                        and resp_id_int != song_id_int
-                    ):
-                        logger.warning(
-                            "网易云播放链接 id 不匹配（疑似上游缓存错乱）: "
-                            "请求 song_id=%s 但响应 id=%s, 已丢弃此响应 path=%s method=%s",
-                            song_id,
-                            resp_id,
-                            path,
-                            method,
-                        )
-                        self._last_song_url_error = "上游返回了错乱的 URL"
-                        continue
-                    if _looks_like_trial_audio(first, expected_duration_ms=expected_duration_ms):
-                        self._last_song_url_error = _trial_audio_message(song_name)
-                        logger.warning(
-                            "网易云返回疑似试听音频: song_id=%s method=%s path=%s summary=%s",
-                            song_id,
-                            method,
-                            path,
-                            summary,
-                        )
-                        continue
-                    self._last_song_url_error = ""
-                    return first["url"]
-                logger.debug(
-                    "网易云播放链接为空: song_id=%s method=%s path=%s summary=%s",
-                    song_id,
-                    method,
-                    path,
-                    summary,
-                )
+            data = await self._request(method, path, params=params)
+            if not data or data.get("code") != 200 or not data.get("data"):
+                continue
+            first = data["data"][0]
+            if not isinstance(first, dict) or not first.get("url"):
+                continue
+            if str(first.get("id")) != str(song_id):
+                logger.warning("网易云播放链接与请求歌曲不符，要求 %s，收到 %s", song_id, first.get("id"))
+                self._last_song_url_error = "上游返回了错乱的 URL"
+                continue
+            if _looks_like_trial_audio(first, expected_duration_ms=expected_duration_ms):
+                self._last_song_url_error = _trial_audio_message(song_name)
+                logger.warning("网易云返回试听音频: %s", _song_url_debug_summary(first))
+                continue
+            self._last_song_url_error = ""
+            logger.debug("网易云播放链接响应: path=%s summary=%s", path, _song_url_debug_summary(first))
+            return first["url"]
         if self._last_song_url_error:
             logger.warning(
                 "网易云播放链接被拒绝: song_id=%s level=%s reason=%s",
@@ -392,7 +320,8 @@ class NeteaseCloud:
         if not self.cookie:
             logger.debug("网易云账号身份查询跳过: 未配置 Cookie")
             return None
-        data = await self._post_with_cookie(
+        data = await self._request(
+            "POST",
             "/login/status",
             params={"timestamp": int(time.time() * 1000)},
         )
@@ -401,23 +330,13 @@ class NeteaseCloud:
                 raise NeteaseRequestError("网易云账号查询失败 (无响应)")
             logger.debug("网易云账号接口无响应: path=/login/status")
             return None
-        response_data = data.get("data")
-        status_code = (
-            response_data.get("code")
-            if isinstance(response_data, dict) and response_data.get("code") is not None
-            else data.get("code")
-        )
-        if status_code is not None and status_code != 200:
+        status_code = data.get("code")
+        if status_code != 200:
             if raise_on_error:
                 raise NeteaseRequestError(f"网易云账号查询失败 (code={status_code})")
             logger.debug("网易云账号接口返回异常状态: path=/login/status code=%s", status_code)
             return None
-        if not isinstance(response_data, dict):
-            if raise_on_error:
-                raise NeteaseRequestError("网易云账号查询失败 (响应缺少 data)")
-            logger.debug("网易云账号接口响应缺少 data: path=/login/status")
-            return None
-        raw_profile = response_data.get("profile")
+        raw_profile = data.get("profile")
         if not isinstance(raw_profile, dict) or not raw_profile.get("userId"):
             logger.debug("网易云账号接口未返回可用身份: path=/login/status")
             return None
@@ -432,10 +351,7 @@ class NeteaseCloud:
         """获取当前登录用户的 ID；Cookie 只在构造时读取，成功结果可整个实例复用。"""
         if self._user_id is not None:
             return self._user_id
-        try:
-            profile = await self.get_account_profile(raise_on_error=raise_on_error)
-        except TypeError:
-            profile = await self.get_account_profile()
+        profile = await self.get_account_profile(raise_on_error=raise_on_error)
         if not profile:
             return None
         self._user_id = int(profile["user_id"])
@@ -446,7 +362,8 @@ class NeteaseCloud:
         if not self.cookie:
             logger.debug("网易云喜欢列表查询跳过: 未配置 Cookie")
             return []
-        data = await self._post_with_cookie(
+        data = await self._request(
+            "POST",
             "/likelist",
             params={"uid": uid, "timestamp": int(time.time() * 1000)},
         )
@@ -461,7 +378,7 @@ class NeteaseCloud:
 
     async def get_song_detail(self, song_id: int) -> dict | None:
         """通过歌曲 ID 获取歌曲详细信息"""
-        data = await self._get("/song/detail", params={"ids": str(song_id)})
+        data = await self._request("GET", "/song/detail", params={"ids": str(song_id)})
         if not data or data.get("code") != 200:
             return None
 
@@ -485,7 +402,7 @@ class NeteaseCloud:
         if not song_ids:
             return []
         ids_str = ",".join(str(sid) for sid in song_ids)
-        data = await self._get("/song/detail", params={"ids": ids_str})
+        data = await self._request("GET", "/song/detail", params={"ids": ids_str})
         if not isinstance(data, dict) or data.get("code") != 200:
             if raise_on_error:
                 code = data.get("code") if isinstance(data, dict) else None
@@ -593,7 +510,7 @@ class NeteaseCloud:
 
         ``raise_on_error=True`` 时，上游请求失败或返回非 200 状态会抛出 ``NeteaseRequestError``。
         """
-        data = await self._get("/lyric/new", params={"id": song_id})
+        data = await self._request("GET", "/lyric/new", params={"id": song_id})
         if not isinstance(data, dict) or data.get("code") != 200:
             if raise_on_error:
                 code = data.get("code") if isinstance(data, dict) else None
@@ -607,10 +524,7 @@ class NeteaseCloud:
         if not self._is_placeholder_lyric(lyric):
             return lyric, tlyric
 
-        try:
-            cloud_lyric = await self.get_cloud_lyric(song_id, raise_on_error=raise_on_error)
-        except TypeError:
-            cloud_lyric = await self.get_cloud_lyric(song_id)
+        cloud_lyric = await self.get_cloud_lyric(song_id, raise_on_error=raise_on_error)
         if cloud_lyric:
             return cloud_lyric, tlyric
         return lyric, tlyric
@@ -643,13 +557,11 @@ class NeteaseCloud:
         """
         if not self.cookie:
             return None
-        try:
-            uid = await self.get_user_id(raise_on_error=raise_on_error)
-        except TypeError:
-            uid = await self.get_user_id()
+        uid = await self.get_user_id(raise_on_error=raise_on_error)
         if uid is None:
             return None
-        data = await self._post_with_cookie(
+        data = await self._request(
+            "POST",
             "/cloud/lyric/get",
             params={"uid": uid, "sid": song_id},
         )

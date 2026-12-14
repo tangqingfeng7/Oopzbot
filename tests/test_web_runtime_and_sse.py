@@ -1,5 +1,3 @@
-"""阶段 ④ 验收测试：FastAPI App 工厂、WebRuntimeState 依赖注入、共享平台与缓存、进程内控制直调、/api/stream SSE 与 /admin/api/nav。"""
-
 from __future__ import annotations
 
 import asyncio
