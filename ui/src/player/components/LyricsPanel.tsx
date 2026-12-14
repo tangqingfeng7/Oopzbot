@@ -3,9 +3,11 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Clock, Disc3, Languages } from "lucide-react";
 import type { LyricLine } from "../lib/playerApi";
 
+const EMPTY_LYRICS: LyricLine[] = [];
+
 export function LyricsPanel({
   playing,
-  lyrics,
+  lyrics: content,
   progress,
   offsetSec,
   showTrans,
@@ -15,7 +17,7 @@ export function LyricsPanel({
   onSeekLine,
 }: {
   playing: boolean;
-  lyrics: LyricLine[];
+  lyrics: LyricLine[] | "loading" | "failed";
   progress: number;
   offsetSec: number;
   showTrans: boolean;
@@ -24,6 +26,7 @@ export function LyricsPanel({
   onResetOffset: () => void;
   onSeekLine: (timeSec: number) => void;
 }) {
+  const lyrics = Array.isArray(content) ? content : EMPTY_LYRICS;
   const scrollRef = useRef<HTMLDivElement>(null);
   const syncBoxRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -121,7 +124,12 @@ export function LyricsPanel({
       {!lyrics.length ? (
         <div className="pl-empty">
           <Disc3 size={36} style={{ opacity: 0.28 }} />
-          <span>{playing ? "纯音乐或暂无歌词" : "音乐响起后歌词将在此浮现"}</span>
+          <span>
+            {!playing ? "音乐响起后歌词将在此浮现"
+              : content === "loading" ? "正在加载歌词…"
+              : content === "failed" ? "歌词加载失败，请点击刷新重试"
+              : "纯音乐或暂无歌词"}
+          </span>
         </div>
       ) : (
         <div

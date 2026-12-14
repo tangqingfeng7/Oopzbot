@@ -5,7 +5,7 @@ import copy
 import random
 import time
 from collections.abc import Callable
-from typing import Any, Protocol, cast
+from typing import Any, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from oopz_sdk.exceptions import OopzError
@@ -63,15 +63,6 @@ _VALID_PLAY_MODES = {
     PLAY_MODE_SHUFFLE,
     PLAY_MODE_STOP,
 }
-
-
-class _NeteaseSongUrlProvider(Protocol):
-    async def get_song_url(
-        self,
-        song_id: int,
-        expected_duration_ms: int = 0,
-        song_name: str = "",
-    ) -> str | None: ...
 
 
 _PLATFORM_PREFIX_MAP = {
@@ -410,7 +401,9 @@ class MusicHandler:
             )
         return ""
 
-    async def _do_enter_voice(self, voice_channel_id: str, area: str) -> dict:
+    async def _do_enter_voice(
+        self, voice_channel_id: str, area: str, *, check_stale: bool = True,
+    ) -> dict:
         """由 SDK Voice 完成 Oopz 进入、Agora 连接及失败回滚。"""
         if not self.voice or not self.voice.available:
             return {"error": "voice_unavailable"}
@@ -433,7 +426,7 @@ class MusicHandler:
                     self.playback.notify_playing_state_stopped()
                     self.notify_state_changed(from_area)
             try:
-                if not self._voice_channel_id:
+                if not self._voice_channel_id and check_stale:
                     await self._cleanup_stale_voice_membership(area)
                 sign = await self.voice.service.join(
                     area=area,
@@ -467,7 +460,16 @@ class MusicHandler:
             return None
 
         try:
-            voice_ch_id = await self.sender.bot.channels.get_voice_channel_for_user(area, user)
+            # SDK 的单人查询也会获取全域成员，一次查出点歌人和 Bot 所在的频道。
+            members = await self.sender.bot.channels.get_voice_channel_members(area)
+            bot_uid = self._current_bot_uid()
+            channels = {
+                member.uid: channel_id
+                for channel_id, people in members.channel_members.items()
+                for member in people
+                if member.uid in (user, bot_uid)
+            }
+            voice_ch_id = channels.get(user)
         except Exception as exc:
             logger.warning("查询点歌用户语音频道失败: %s", exc)
             await self.sender.send_message(
@@ -482,7 +484,7 @@ class MusicHandler:
             return None
 
         if self._voice_channel_id == voice_ch_id and self._voice_channel_area == area:
-            if await self._still_registered_in_voice(voice_ch_id, area):
+            if await self._still_registered_in_voice(voice_ch_id, area, actual=channels.get(bot_uid, "")):
                 return voice_ch_id
             logger.info("语音会话已失效，重新进入频道")
             await self._reset_stale_voice_session(
@@ -493,7 +495,7 @@ class MusicHandler:
         if busy_msg:
             await self.sender.send_message(busy_msg, channel=channel, area=area)
             return None
-        data = await self._do_enter_voice(voice_ch_id, area)
+        data = await self._do_enter_voice(voice_ch_id, area, check_stale=bot_uid in channels)
         if "error" in data:
             error_text = (
                 str(data["error"])
@@ -619,12 +621,16 @@ class MusicHandler:
         except Exception as e:
             logger.warning(f"清理残留语音状态失败: {e}")
 
-    async def _still_registered_in_voice(self, channel: str, area: str) -> bool:
+    async def _still_registered_in_voice(
+        self, channel: str, area: str, actual: str | None = None,
+    ) -> bool:
         if self.voice and await self.voice.service.get_state() == "idle":
             return False
         bot_uid = self._current_bot_uid()
         if not bot_uid:
             return True
+        if actual is not None:
+            return actual == channel
         try:
             actual = await self.sender.bot.channels.get_voice_channel_for_user(area, bot_uid)
         except Exception as e:
@@ -747,6 +753,52 @@ class MusicHandler:
             "user": user,
         }
 
+    async def _prepare_netease_choice(
+        self, netease: NeteaseCloud, song: dict, song_id: int, channel: str, area: str, user: str,
+    ) -> tuple[dict, str, str] | None:
+        raw_duration = song.get("duration_ms") or song.get("duration", 0)
+        netease.prefetch_lyrics(song_id)
+
+        async def prepare() -> dict | None:
+            url = await netease.get_song_url(
+                song_id,
+                expected_duration_ms=raw_duration if type(raw_duration) is int else 0,
+                song_name=str(song["name"]),
+            )
+            if not url:
+                return None
+            data = self._build_song_data_from_platform_data(
+                dict(song, url=url), _PLATFORM_NETEASE, song_id, channel, area, user,
+            )
+            self._kickoff_cover_prefetch(data)
+            return data
+
+        # 已有会话时先确认歌曲可播，再考虑切换频道。
+        if self._voice_channel_id:
+            data, name = await asyncio.gather(prepare(), self._requester_name(user))
+            voice_channel = await self._check_and_enter_voice_channel(user, channel, area) if data else None
+        else:
+            generation = self._playback_generation
+            data, voice_channel, name = await asyncio.gather(
+                prepare(), self._check_and_enter_voice_channel(user, channel, area), self._requester_name(user),
+            )
+            if not voice_channel:
+                return None
+            if data is None:
+                # 只退出本次新进且还没有开始播放的频道。
+                async with self._playback_lock:
+                    if (
+                        self._playback_generation == generation + 1
+                        and self._voice_channel_id == voice_channel
+                        and self._voice_channel_area == area
+                    ):
+                        await self._leave_current_voice_channel()
+        if data is None:
+            detail = netease.last_song_url_error or "无法获取播放链接"
+            await self.sender.send_message(f"错误: {detail}", channel=channel, area=area)
+            return None
+        return (data, voice_channel, name) if voice_channel else None
+
     async def play_song_choice(
         self,
         song: dict,
@@ -767,59 +819,42 @@ class MusicHandler:
             await self.sender.send_message("错误: 无法识别歌曲 ID", channel=channel, area=area)
             return False
 
-        data = None
-        if song.get("url"):
-            data = dict(song)
-        elif song.get("name") and song.get("artists"):
-            if platform == _PLATFORM_NETEASE:
-                if isinstance(song_id, bool):
-                    await self.sender.send_message(
-                        "错误: 网易云歌曲 ID 无效",
-                        channel=channel,
-                        area=area,
-                    )
-                    return False
-                try:
-                    netease_song_id = int(str(song_id))
-                except ValueError:
-                    await self.sender.send_message(
-                        "错误: 网易云歌曲 ID 无效",
-                        channel=channel,
-                        area=area,
-                    )
-                    return False
-                raw_duration = song.get("duration_ms") or song.get("duration", 0)
-                duration_ms = (
-                    raw_duration
-                    if isinstance(raw_duration, int) and not isinstance(raw_duration, bool)
-                    else 0
-                )
-                url = await cast(_NeteaseSongUrlProvider, p).get_song_url(
-                    netease_song_id,
-                    expected_duration_ms=duration_ms,
-                    song_name=str(song.get("name") or ""),
-                )
-            else:
-                url = await p.get_song_url(song_id)
-            if not url:
-                detail = getattr(p, "last_song_url_error", "") or "无法获取播放链接"
-                await self.sender.send_message(f"错误: {detail}", channel=channel, area=area)
+        has_metadata = song.get("name") and song.get("artists")
+        if platform == _PLATFORM_NETEASE and has_metadata and not song.get("url"):
+            try:
+                netease_song_id = int(str(song_id))
+            except ValueError:
+                await self.sender.send_message("错误: 网易云歌曲 ID 无效", channel=channel, area=area)
                 return False
-            data = dict(song)
-            data["url"] = url
+            prepared = await self._prepare_netease_choice(
+                cast(NeteaseCloud, p), song, netease_song_id, channel, area, user,
+            )
+            if prepared is None:
+                return False
+            song_data, voice_channel, user_name = prepared
         else:
-            result = await p.summarize_by_id(song_id)
-            if result["code"] != "success":
-                await self.sender.send_message(f"错误: {result['message']}", channel=channel, area=area)
-                return False
-            data = result["data"]
+            if song.get("url"):
+                data = song
+            elif has_metadata:
+                url = await p.get_song_url(song_id)
+                if not url:
+                    detail = getattr(p, "last_song_url_error", "") or "无法获取播放链接"
+                    await self.sender.send_message(f"错误: {detail}", channel=channel, area=area)
+                    return False
+                data = dict(song, url=url)
+            else:
+                result = await p.summarize_by_id(song_id)
+                if result["code"] != "success":
+                    await self.sender.send_message(f"错误: {result['message']}", channel=channel, area=area)
+                    return False
+                data = result["data"]
 
-        song_data = self._build_song_data_from_platform_data(data, platform, song_id, channel, area, user)
-        self._kickoff_cover_prefetch(song_data)
-        voice_channel = await self._check_and_enter_voice_channel(user, channel, area)
-        if not voice_channel:
-            return False
-        user_name = await self._requester_name(user)
+            song_data = self._build_song_data_from_platform_data(data, platform, song_id, channel, area, user)
+            self._kickoff_cover_prefetch(song_data)
+            voice_channel = await self._check_and_enter_voice_channel(user, channel, area)
+            if not voice_channel:
+                return False
+            user_name = await self._requester_name(user)
         result = await self._commit_song_request(
             song_data, voice_channel, prefix=f"{user_name} 从搜歌结果中选择了"
         )
@@ -1221,6 +1256,7 @@ class MusicHandler:
                 return
             self._liked_search_index = details
             self._liked_search_loaded_at = time.time()
+            self._liked_probe_at = self._liked_search_loaded_at
             logger.info(f"喜欢列表索引已加载: {len(details)} 首")
         except Exception as e:
             logger.warning(f"加载喜欢列表索引失败: {e}")

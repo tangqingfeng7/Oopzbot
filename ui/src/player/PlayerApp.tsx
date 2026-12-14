@@ -29,7 +29,7 @@ import { LikedModal, SearchModal } from "./components/TrackModals";
 export function PlayerApp() {
   const [status, setStatus] = useState<PlayerStatus | null>(null);
   const [waitQueue, setWaitQueue] = useState<QueueSong[]>([]);
-  const [lyrics, setLyrics] = useState<LyricLine[]>([]);
+  const [lyrics, setLyrics] = useState<LyricLine[] | "loading" | "failed">([]);
   const [connected, setConnected] = useState(true);
   const [unauthorized, setUnauthorized] = useState(false);
 
@@ -63,7 +63,6 @@ export function PlayerApp() {
   const offsetSecRef = useRef(offsetSec);
   offsetSecRef.current = offsetSec;
   const lastTrackKeyRef = useRef("");
-  const lyricStatusRef = useRef<"idle" | "loading" | "loaded" | "failed">("idle");
   const lastErrTsRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
   const lyricAbortRef = useRef<AbortController | null>(null);
@@ -126,7 +125,6 @@ export function PlayerApp() {
       if (!d.playing) {
         if (lastTrackKeyRef.current !== "") {
           lastTrackKeyRef.current = "";
-          lyricStatusRef.current = "idle";
           lyricAbortRef.current?.abort();
           setLyrics([]);
           setProgress(0);
@@ -137,24 +135,21 @@ export function PlayerApp() {
       const platform = normalizePlatform(d.platform);
       const trackKey = `${platform}:${d.id}`;
       const trackChanged = trackKey !== lastTrackKeyRef.current;
-      const shouldRetryLyric = retryFailedLyric && lyricStatusRef.current === "failed";
-      if (trackChanged || shouldRetryLyric) {
+      if (trackChanged || retryFailedLyric) {
         lastTrackKeyRef.current = trackKey;
-        lyricStatusRef.current = "loading";
+        setLyrics("loading");
         lyricAbortRef.current?.abort();
         const ctrl = new AbortController();
         lyricAbortRef.current = ctrl;
         fetchPlayerLyric(d.id ?? "", platform, ctrl.signal)
           .then(({ lyric, tlyric }) => {
             if (!ctrl.signal.aborted && lastTrackKeyRef.current === trackKey) {
-              lyricStatusRef.current = "loaded";
               setLyrics(mergeLyrics(lyric, tlyric));
             }
           })
           .catch(() => {
             if (!ctrl.signal.aborted && lastTrackKeyRef.current === trackKey) {
-              lyricStatusRef.current = "failed";
-              setLyrics([]);
+              setLyrics("failed");
             }
           });
         if (trackChanged && fetchQueueOnTrackChange) {
@@ -698,7 +693,7 @@ export function PlayerApp() {
               className="pl-pill-btn pl-pill-btn--icon"
               onClick={async () => {
                 const [statusOk, queueOk] = await Promise.all([
-                  syncStatus({ retryFailedLyric: true }),
+                  syncStatus({ retryFailedLyric: lyrics === "failed" }),
                   syncQueue(),
                 ]);
                 if (statusOk && queueOk) {

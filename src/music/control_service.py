@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from core.logger import get_logger
 from music.area_resolution import PlaybackAreaUnavailable
+from music.netease import NeteaseCloud
 from music.web_command import (
     AreaAction,
     AreaId,
@@ -270,13 +271,18 @@ class PlaybackControlService:
                 return {"ok": False, "error": "歌曲时长格式无效"}
             duration_ms = int(parsed_duration)
         duration_text = str(body.get("durationText") or "")[:64]
-        try:
+        if isinstance(platform, NeteaseCloud):
+            try:
+                song_id = int(str(song_id))
+            except ValueError:
+                return {"ok": False, "error": "网易云歌曲 ID 无效"}
+            platform.prefetch_lyrics(song_id)
             url = await platform.get_song_url(
                 song_id,
                 expected_duration_ms=duration_ms or 0,
                 song_name=name,
             )
-        except TypeError:
+        else:
             url = await platform.get_song_url(song_id)
         if not url:
             detail = (

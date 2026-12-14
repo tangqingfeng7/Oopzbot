@@ -1,3 +1,4 @@
+import asyncio
 import threading
 import time
 from collections import OrderedDict
@@ -96,8 +97,8 @@ def _trial_audio_message(song_name: str = "") -> str:
     return f"{label}只返回了 30 秒左右的试听音频，可能需要会员、单曲购买或受版权限制"
 
 
-class _SearchCache(Generic[_CacheValue]):
-    """线程安全的 LRU + TTL 搜索缓存，基于 OrderedDict 实现 O(1) 淘汰。"""
+class _TtlCache(Generic[_CacheValue]):
+    """按最近使用时间淘汰，条目到期后重新查询。"""
 
     def __init__(self, max_size: int = 128, ttl: int = 300):
         self._data: OrderedDict[str, tuple[float, _CacheValue]] = OrderedDict()
@@ -126,6 +127,9 @@ class _SearchCache(Generic[_CacheValue]):
             self._data[key] = (time.time(), val)
 
 
+_Lyrics = tuple[str | None, str | None]
+
+
 class NeteaseRequestError(RuntimeError):
     """网易云音乐上游请求失败（区别于上游成功返回的空结果）。"""
 
@@ -139,7 +143,10 @@ class NeteaseCloud:
     def __init__(self, *, base_url: str | None = None, cookie: str | None = None):
         self.base_url = (NETEASE_CLOUD.get("base_url", "") if base_url is None else base_url).rstrip("/")
         self.cookie = NETEASE_CLOUD.get("cookie", "") if cookie is None else cookie
-        self._search_cache: _SearchCache[dict] = _SearchCache()
+        self._search_cache: _TtlCache[dict] = _TtlCache()
+        self._lyric_cache: _TtlCache[_Lyrics] = _TtlCache(max_size=200, ttl=3600)
+        self._lyric_tasks: dict[int, asyncio.Task[_Lyrics]] = {}
+        self._cloud_song_ids: set[int] = set()
         local = urlparse(self.base_url).hostname in {"127.0.0.1", "localhost", "::1", "netease-api"}
         self._http = ManagedHttpClient(proxy_value=False if local else None)
         self._last_song_url_error = ""
@@ -438,16 +445,20 @@ class NeteaseCloud:
             )
             ids = ids[:max_songs]
 
-        out: list[dict] = []
-        for i in range(0, len(ids), batch_size):
-            chunk = ids[i:i + batch_size]
+        async def fetch_batch(offset: int) -> list[dict]:
             try:
-                details = await self.get_song_details_batch(chunk)
-            except Exception as e:
-                logger.debug(f"喜欢列表详情拉取批次失败 (offset={i}): {e}")
-                continue
-            if details:
-                out.extend(details)
+                return await self.get_song_details_batch(ids[offset:offset + batch_size])
+            except Exception as exc:
+                logger.debug("喜欢列表详情拉取批次失败 (offset=%s): %s", offset, exc)
+                return []
+
+        out: list[dict] = []
+        # 同时最多查三批，按喜欢列表的原始顺序合并。
+        window = 3 * batch_size
+        for start in range(0, len(ids), window):
+            offsets = range(start, min(start + window, len(ids)), batch_size)
+            for batch in await asyncio.gather(*(fetch_batch(i) for i in offsets)):
+                out.extend(batch)
         if len(out) < len(ids):
             logger.debug(
                 "喜欢列表详情接口返回不全: 请求 %d, 实际 %d", len(ids), len(out),
@@ -456,6 +467,7 @@ class NeteaseCloud:
 
     async def summarize_by_id(self, song_id: int) -> dict:
         """通过歌曲 ID 获取完整信息（详情 + URL）"""
+        self.prefetch_lyrics(song_id)
         song_info = await self.get_song_detail(song_id)
         if not song_info:
             return {"code": "error", "message": f"无法获取歌曲信息: {song_id}", "data": None}
@@ -481,6 +493,7 @@ class NeteaseCloud:
         if not song_info:
             return {"code": "error", "message": f"未找到: {keyword}", "data": None}
 
+        self.prefetch_lyrics(song_info["id"])
         url = await self.get_song_url(
             song_info["id"],
             expected_duration_ms=song_info.get("duration", 0) or 0,
@@ -500,33 +513,67 @@ class NeteaseCloud:
         )
         return {"code": "success", "message": msg, "data": song_info}
 
-    async def get_lyrics(
-        self,
-        song_id: int,
-        *,
-        raise_on_error: bool = False,
-    ) -> tuple[str | None, str | None]:
-        """获取歌曲 LRC 歌词和翻译歌词。
+    def _start_lyric_request(self, song_id: int) -> asyncio.Task[_Lyrics]:
+        task = self._lyric_tasks.get(song_id)
+        if task is not None:
+            return task
 
-        ``raise_on_error=True`` 时，上游请求失败或返回非 200 状态会抛出 ``NeteaseRequestError``。
-        """
-        data = await self._request("GET", "/lyric/new", params={"id": song_id})
-        if not isinstance(data, dict) or data.get("code") != 200:
+        def finished(done: asyncio.Task[_Lyrics]) -> None:
+            self._lyric_tasks.pop(song_id, None)
+            if done.cancelled():
+                return
+            error = done.exception()
+            if error is None:
+                self._lyric_cache.put(str(song_id), done.result())
+            else:
+                logger.debug("网易云歌词获取失败 (id=%s): %s", song_id, error)
+
+        task = asyncio.create_task(self._fetch_lyrics(song_id), name=f"netease-lyrics-{song_id}")
+        self._lyric_tasks[song_id] = task
+        task.add_done_callback(finished)
+        return task
+
+    def prefetch_lyrics(self, song_id: int) -> None:
+        if self._lyric_cache.get(str(song_id)) is None:
+            self._start_lyric_request(int(song_id))
+
+    async def get_lyrics(self, song_id: int, *, raise_on_error: bool = False) -> _Lyrics:
+        cached = self._lyric_cache.get(str(song_id))
+        if cached is not None:
+            return cached
+        try:
+            # 切歌、关闭网页只取消当前等待，其他播放器仍能复用这次查询。
+            return await asyncio.shield(self._start_lyric_request(int(song_id)))
+        except NeteaseRequestError:
             if raise_on_error:
-                code = data.get("code") if isinstance(data, dict) else None
-                raise NeteaseRequestError(f"网易云歌词请求失败 (code={code})")
+                raise
             return None, None
+
+    async def _fetch_lyrics(self, song_id: int) -> _Lyrics:
+        # 私人云盘曲目的普通歌词通常只有占位文本。
+        cloud_first = song_id in self._cloud_song_ids
+        cloud_error = None
+        if cloud_first:
+            try:
+                cloud = await self.get_cloud_lyric(song_id, raise_on_error=True)
+                if cloud:
+                    return cloud, None
+            except NeteaseRequestError as exc:
+                cloud_error = exc
+        data = await self._request("GET", "/lyric", params={"id": song_id})
+        if not isinstance(data, dict) or data.get("code") != 200:
+            code = data.get("code") if isinstance(data, dict) else None
+            raise NeteaseRequestError(f"网易云歌词请求失败 (code={code})")
         lrc_text = (data.get("lrc") or {}).get("lyric", "")
         tlrc_text = (data.get("tlyric") or {}).get("lyric", "")
         lyric = lrc_text if lrc_text and "[" in lrc_text else None
         tlyric = tlrc_text if tlrc_text and "[" in tlrc_text else None
 
-        if not self._is_placeholder_lyric(lyric):
-            return lyric, tlyric
-
-        cloud_lyric = await self.get_cloud_lyric(song_id, raise_on_error=raise_on_error)
-        if cloud_lyric:
-            return cloud_lyric, tlyric
+        if self._is_placeholder_lyric(lyric):
+            if cloud_error is not None:
+                raise cloud_error
+            if not cloud_first:
+                lyric = await self.get_cloud_lyric(song_id, raise_on_error=True) or lyric
         return lyric, tlyric
 
     @staticmethod
@@ -588,12 +635,19 @@ class NeteaseCloud:
         return tlyric
 
     async def close(self) -> None:
+        pending = tuple(self._lyric_tasks.values())
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         await self._http.close()
 
     def _parse_song(self, song: dict) -> dict | None:
         """从 API 返回的原始歌曲数据中提取标准化字段，防御所有 None 值"""
         if not song or not song.get("id"):
             return None
+        if song.get("t") == 1 and song.get("pc"):
+            self._cloud_song_ids.add(song["id"])
         ar = song.get("ar") or []
         artists = " / ".join(a.get("name") or "未知" for a in ar) or "未知"
         album = song.get("al") or {}

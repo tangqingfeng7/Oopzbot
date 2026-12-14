@@ -1020,11 +1020,12 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
 
         first = client.get("/api/lyric?id=12345&platform=netease").json()
         self.assertIn("error", first)
-        self.assertIsNone(runtime.get_cached_lyric("lyric:netease:12345"))
+        self.assertEqual(nc._request.await_count, 1)
 
         second = client.get("/api/lyric?id=12345&platform=netease").json()
         self.assertEqual(second["lyric"], "[00:01.00]Hello")
-        self.assertIsNotNone(runtime.get_cached_lyric("lyric:netease:12345"))
+        self.assertEqual(client.get("/api/lyric?id=12345&platform=netease").json(), second)
+        self.assertEqual(nc._request.await_count, 2)
 
         # 2) 喜欢列表搜索（51 首分两批）：第二批失败不应缓存部分结果
         ids = list(range(1, 52))
@@ -1060,24 +1061,26 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
             ]
         )
         music = SimpleNamespace(netease=nc, platforms=None, add_state_listener=Mock(), remove_state_listener=Mock())
-        client, runtime = _make_admin_client(redis, music=music)
+        client, _ = _make_admin_client(redis, music=music)
         await _seed_player_cookie(redis, client)
 
         first = client.get("/api/lyric?id=99999&platform=netease").json()
         self.assertIn("error", first)
-        self.assertIsNone(runtime.get_cached_lyric("lyric:netease:99999"))
+        self.assertEqual(nc._request.await_count, 2)
 
         second = client.get("/api/lyric?id=99999&platform=netease").json()
         self.assertNotIn("error", second)
         self.assertEqual(second["lyric"], "[00:02.00]云盘真实歌词")
-        self.assertIsNotNone(runtime.get_cached_lyric("lyric:netease:99999"))
+        self.assertEqual(client.get("/api/lyric?id=99999&platform=netease").json(), second)
+        self.assertEqual(nc._request.await_count, 4)
 
         # 云盘接口成功返回 200 无歌词时，仍允许缓存占位歌词
         nc._request = AsyncMock(side_effect=[placeholder, {"code": 200, "lrc": {"lyric": ""}}])
         third = client.get("/api/lyric?id=88888&platform=netease").json()
         self.assertNotIn("error", third)
         self.assertEqual(third["lyric"], "[00:00.00]暂无歌词")
-        self.assertIsNotNone(runtime.get_cached_lyric("lyric:netease:88888"))
+        self.assertEqual(client.get("/api/lyric?id=88888&platform=netease").json(), third)
+        self.assertEqual(nc._request.await_count, 2)
         await nc.close()
 
     async def test_worth_9_login_status_timeout_does_not_cache_cloud_placeholder_lyric(self) -> None:
@@ -1098,17 +1101,18 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
             ]
         )
         music = SimpleNamespace(netease=nc, platforms=None, add_state_listener=Mock(), remove_state_listener=Mock())
-        client, runtime = _make_admin_client(redis, music=music)
+        client, _ = _make_admin_client(redis, music=music)
         await _seed_player_cookie(redis, client)
 
         first = client.get("/api/lyric?id=77777&platform=netease").json()
         self.assertIn("error", first)
-        self.assertIsNone(runtime.get_cached_lyric("lyric:netease:77777"))
+        self.assertEqual(nc._request.await_count, 2)
 
         second = client.get("/api/lyric?id=77777&platform=netease").json()
         self.assertNotIn("error", second)
         self.assertEqual(second["lyric"], "[00:03.00]恢复后的云盘歌词")
-        self.assertIsNotNone(runtime.get_cached_lyric("lyric:netease:77777"))
+        self.assertEqual(client.get("/api/lyric?id=77777&platform=netease").json(), second)
+        self.assertEqual(nc._request.await_count, 5)
 
         # 明确未登录（/login/status 返回 code=200 且 profile=None）时，保留原空结果缓存行为
         nc._user_id = None
@@ -1116,7 +1120,8 @@ class Worth5And7And9WebTest(unittest.IsolatedAsyncioTestCase):
         third = client.get("/api/lyric?id=66666&platform=netease").json()
         self.assertNotIn("error", third)
         self.assertEqual(third["lyric"], "[00:00.00]暂无歌词")
-        self.assertIsNotNone(runtime.get_cached_lyric("lyric:netease:66666"))
+        self.assertEqual(client.get("/api/lyric?id=66666&platform=netease").json(), third)
+        self.assertEqual(nc._request.await_count, 2)
         await nc.close()
 
     async def test_worth_5_sse_retries_after_transient_redis_timeout(self) -> None:

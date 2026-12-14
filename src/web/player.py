@@ -475,28 +475,20 @@ def create_player_router() -> APIRouter:
         platform: str = Query("netease"),
     ):
         try:
-            cache_key = f"lyric:{platform}:{id}"
-            cached = runtime.get_cached_lyric(cache_key)
-            if cached is not None:
-                return JSONResponse({"id": id, **cached})
-
             if platform == "netease":
                 try:
                     song_id = int(id)
                 except ValueError as exc:
                     raise ValueError("网易云歌曲 ID 必须是整数") from exc
-                nc = runtime.get_netease()
-                try:
-                    lyric, tlyric = await nc.get_lyrics(song_id, raise_on_error=True)
-                except TypeError:
-                    lyric, tlyric = await nc.get_lyrics(song_id)
-            else:
-                p = runtime.resolve_platform(platform)
-                lyric = await p.get_lyric(id)
-                tlyric = None
+                lyric, tlyric = await runtime.get_netease().get_lyrics(song_id, raise_on_error=True)
+                return JSONResponse({"id": id, "lyric": lyric, "tlyric": tlyric})
 
-            result = {"lyric": lyric, "tlyric": tlyric}
-            runtime.set_cached_lyric(cache_key, result)
+            cache_key = f"lyric:{platform}:{id}"
+            result = runtime.get_cached_lyric(cache_key)
+            if result is None:
+                lyric = await runtime.resolve_platform(platform).get_lyric(id)
+                result = {"lyric": lyric, "tlyric": None}
+                runtime.set_cached_lyric(cache_key, result)
             return JSONResponse({"id": id, **result})
         except Exception as e:
             logger.error(f"/api/lyric 异常: {e}")
