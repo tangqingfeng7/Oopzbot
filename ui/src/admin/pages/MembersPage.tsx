@@ -8,20 +8,32 @@ import {
   SlideSheet,
   type SelectOption,
 } from "../components/EditorialPrimitives";
-import { apiReq, applyAreaOrder, saveAreaOrder, type AreaItem } from "../lib/api";
+import { apiReq, applyAreaOrder, readFirstSavedAreaId, saveAreaOrder, type AreaItem } from "../lib/api";
 import { useApp } from "../lib/context";
+import {
+  errorMessage,
+  type ApiMessageResponse,
+  type AreasListResponse,
+  type BlockedMemberItem,
+  type ChannelsListResponse,
+  type MemberAreaRef,
+  type MemberDetailResponse,
+  type MemberItem,
+  type MembersBlocksResponse,
+  type MembersListResponse,
+} from "../lib/types";
 
 const MUTE_DURATIONS = [
-  { label: "5", unit: "分钟", sec: 300 },
-  { label: "10", unit: "分钟", sec: 600 },
-  { label: "30", unit: "分钟", sec: 1800 },
-  { label: "1", unit: "小时", sec: 3600 },
-  { label: "12", unit: "小时", sec: 43200 },
-  { label: "24", unit: "小时", sec: 86400 },
+  { label: "60", unit: "秒", minutes: 1 },
+  { label: "5", unit: "分钟", minutes: 5 },
+  { label: "1", unit: "小时", minutes: 60 },
+  { label: "1", unit: "天", minutes: 1440 },
+  { label: "3", unit: "天", minutes: 4320 },
+  { label: "7", unit: "天", minutes: 10080 },
 ];
 
 interface MembersSnapshot {
-  members: any[];
+  members: MemberItem[];
   total: number;
   online: number;
   ts: number;
@@ -31,27 +43,12 @@ const CLIENT_CACHE_TTL_MS = 30_000;
 const CLIENT_STALE_MS = 12_000;
 let _cachedAreas: { items: AreaItem[]; ts: number } | null = null;
 const _cachedMembers = new Map<string, MembersSnapshot>();
-const _cachedBlocks = new Map<string, { items: any[]; ts: number }>();
-
-function readHintFirstArea(): string {
-  try {
-    const raw = localStorage.getItem("oopz_admin_area_order_v1");
-    if (raw) {
-      const ids = JSON.parse(raw);
-      if (Array.isArray(ids) && typeof ids[0] === "string" && ids[0].trim()) {
-        return ids[0].trim();
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return "";
-}
+const _cachedBlocks = new Map<string, { items: BlockedMemberItem[]; ts: number }>();
 
 export function MembersPage() {
   const { setStatus, toast, confirm } = useApp();
   const initialAreas = _cachedAreas?.items || [];
-  const initialArea = initialAreas[0]?.id || readHintFirstArea() || "__all__";
+  const initialArea = initialAreas[0]?.id || readFirstSavedAreaId() || "__all__";
   const initialSnap = _cachedMembers.get(`${initialArea}:0:`);
 
   const [areas, setAreas] = useState<AreaItem[]>(initialAreas);
@@ -60,24 +57,35 @@ export function MembersPage() {
   const [offset, setOffset] = useState(0);
   const pageSize = 20;
 
-  const [members, setMembers] = useState<any[]>(initialSnap?.members || []);
+  const [members, setMembers] = useState<MemberItem[]>(initialSnap?.members || []);
+  const [membersArea, setMembersArea] = useState<string>(initialSnap ? initialArea : "");
   const [membersLoading, setMembersLoading] = useState(!initialSnap);
   const [loadError, setLoadError] = useState(false);
   const [total, setTotal] = useState(initialSnap?.total || 0);
   const [online, setOnline] = useState(initialSnap?.online || 0);
-  const [blocks, setBlocks] = useState<any[]>(_cachedBlocks.get(initialArea)?.items || []);
+  const [blocks, setBlocks] = useState<BlockedMemberItem[]>(_cachedBlocks.get(initialArea)?.items || []);
   const [showBlocks, setShowBlocks] = useState(false);
   const loadSeqRef = useRef(0);
+  const blocksSeqRef = useRef(0);
+  const membersAreaRef = useRef<string>(initialSnap ? initialArea : "");
+  const viewRef = useRef({ area: currentArea, keyword, offset });
+  viewRef.current = { area: currentArea, keyword, offset };
 
   // Detail sheet
   const [detailUid, setDetailUid] = useState<string | null>(null);
   const [detailArea, setDetailArea] = useState<string>("");
-  const [detailData, setDetailData] = useState<any | null>(null);
+  const [detailLoaded, setDetailLoaded] = useState<{
+    uid: string;
+    area: string;
+    data: MemberDetailResponse;
+  } | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const detailSeqRef = useRef(0);
+  const detailUidRef = useRef<string | null>(null);
 
   // Duration & cross-area picker sheets
-  const [durPicker, setDurPicker] = useState<{ mode: "text" | "mic"; resolve: (sec: number) => void } | null>(null);
-  const [areaPicker, setAreaPicker] = useState<{ list: { areaId: string; areaName?: string }[]; resolve: (id: string) => void } | null>(null);
+  const [durPicker, setDurPicker] = useState<{ mode: "text" | "mic"; resolve: (minutes: number) => void } | null>(null);
+  const [areaPicker, setAreaPicker] = useState<{ list: MemberAreaRef[]; resolve: (id: string) => void } | null>(null);
 
   // Broadcast composer
   const [sendArea, setSendArea] = useState("");
@@ -88,10 +96,10 @@ export function MembersPage() {
   const loadChannels = useCallback(async (areaId: string) => {
     if (!areaId) { setChannelOpts([]); return; }
     try {
-      const data = await apiReq<any>(`/admin/api/channels?area=${encodeURIComponent(areaId)}`);
+      const data = await apiReq<ChannelsListResponse>(`/admin/api/channels?area=${encodeURIComponent(areaId)}`);
       const opts: SelectOption[] = (data.channels || [])
-        .filter((ch: any) => String(ch.type || "").toUpperCase() !== "ARTICLE")
-        .map((ch: any) => {
+        .filter((ch) => String(ch.type || "").toUpperCase() !== "ARTICLE")
+        .map((ch) => {
           const chType = String(ch.type || "").toUpperCase();
           return {
             value: ch.id,
@@ -116,7 +124,9 @@ export function MembersPage() {
       const seq = ++loadSeqRef.current;
       setLoadError(false);
       if (cached && hasWarm) {
+        membersAreaRef.current = area;
         setMembers(cached.members);
+        setMembersArea(area);
         setTotal(cached.total);
         setOnline(cached.online);
         setMembersLoading(false);
@@ -125,6 +135,13 @@ export function MembersPage() {
           return;
         }
       } else {
+        if (membersAreaRef.current !== area) {
+          membersAreaRef.current = "";
+          setMembers([]);
+          setMembersArea("");
+          setTotal(0);
+          setOnline(0);
+        }
         setMembersLoading(true);
       }
 
@@ -134,7 +151,7 @@ export function MembersPage() {
       if (kw.trim()) url += `&keyword=${encodeURIComponent(kw.trim())}`;
       if (force) url += "&refresh=1";
       try {
-        const data = await apiReq<any>(url);
+        const data = await apiReq<MembersListResponse>(url);
         if (seq !== loadSeqRef.current) return;
         const nextSnap: MembersSnapshot = {
           members: data.members || [],
@@ -143,16 +160,23 @@ export function MembersPage() {
           ts: Date.now(),
         };
         _cachedMembers.set(cacheKey, nextSnap);
+        membersAreaRef.current = area;
         setMembers(nextSnap.members);
+        setMembersArea(area);
         setTotal(nextSnap.total);
         setOnline(nextSnap.online);
         setStatus(`成员 ${nextSnap.members.length} / ${nextSnap.total}`, "success");
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (seq !== loadSeqRef.current) return;
         if (!hasWarm) {
+          membersAreaRef.current = "";
+          setMembers([]);
+          setMembersArea("");
+          setTotal(0);
+          setOnline(0);
           setLoadError(true);
           setStatus("加载失败", "error");
-          toast(e.message, "error");
+          toast(errorMessage(e, "加载成员失败"), "error");
         }
       } finally {
         if (seq === loadSeqRef.current) {
@@ -165,6 +189,7 @@ export function MembersPage() {
 
   const loadBlocks = useCallback(async (area = currentArea, opts?: { force?: boolean }) => {
     const force = !!opts?.force;
+    const seq = ++blocksSeqRef.current;
     const cached = !force ? _cachedBlocks.get(area) : undefined;
     if (cached && Date.now() - cached.ts < CLIENT_CACHE_TTL_MS) {
       setBlocks(cached.items);
@@ -172,17 +197,19 @@ export function MembersPage() {
     }
     try {
       const url = `/admin/api/members/blocks?area=${encodeURIComponent(area)}${force ? "&refresh=1" : ""}`;
-      const data = await apiReq<any>(url);
+      const data = await apiReq<MembersBlocksResponse>(url);
+      if (seq !== blocksSeqRef.current) return;
       const list = data.blocks || [];
       _cachedBlocks.set(area, { items: list, ts: Date.now() });
       setBlocks(list);
     } catch {
+      if (seq !== blocksSeqRef.current) return;
       if (!cached) setBlocks([]);
     }
   }, [currentArea]);
 
   const initLoad = useCallback(async () => {
-    const hintArea = _cachedAreas?.items?.[0]?.id || readHintFirstArea();
+    const hintArea = _cachedAreas?.items?.[0]?.id || readFirstSavedAreaId();
     // 若本地已知首选域，直接并发拉取域列表与该域成员，消除串行等待。
     const speculative = hintArea ? loadMembers(hintArea, "", 0) : null;
     try {
@@ -190,7 +217,7 @@ export function MembersPage() {
       if (_cachedAreas && Date.now() - _cachedAreas.ts < CLIENT_CACHE_TTL_MS) {
         ordered = _cachedAreas.items;
       } else {
-        const data = await apiReq<any>("/admin/api/areas");
+        const data = await apiReq<AreasListResponse>("/admin/api/areas");
         ordered = applyAreaOrder<AreaItem>(data.areas || []);
         _cachedAreas = { items: ordered, ts: Date.now() };
       }
@@ -207,10 +234,10 @@ export function MembersPage() {
         await speculative;
       }
       loadBlocks(first);
-    } catch (e: any) {
+    } catch (e: unknown) {
       setLoadError(true);
       setMembersLoading(false);
-      toast(e.message, "error");
+      toast(errorMessage(e, "初始化成员失败"), "error");
     }
   }, [loadBlocks, loadChannels, loadMembers, toast]);
 
@@ -219,10 +246,22 @@ export function MembersPage() {
   const pickDuration = (mode: "text" | "mic") =>
     new Promise<number>((resolve) => setDurPicker({ mode, resolve }));
 
-  const resolveMemberArea = async (uid: string): Promise<string> => {
+  const visibleMembers = membersArea === currentArea ? members : [];
+
+  const closeDetail = useCallback(() => {
+    detailSeqRef.current += 1;
+    detailUidRef.current = null;
+    setDetailUid(null);
+    setDetailArea("");
+    setDetailLoaded(null);
+    setDetailLoading(false);
+  }, []);
+
+  const resolveMemberArea = async (uid: string, explicitArea?: string): Promise<string> => {
+    if (explicitArea) return explicitArea;
     if (currentArea && currentArea !== "__all__") return currentArea;
-    const m = members.find((x) => x.uid === uid);
-    const list: { areaId: string; areaName?: string }[] = m?.areas || [];
+    const m = visibleMembers.find((x) => x.uid === uid);
+    const list: MemberAreaRef[] = m?.areas || [];
     if (list.length === 1) return list[0].areaId;
     if (list.length > 1) {
       return new Promise<string>((resolve) => setAreaPicker({ list, resolve }));
@@ -231,81 +270,119 @@ export function MembersPage() {
   };
 
   const openDetail = async (uid: string, explicitArea?: string) => {
-    const area = explicitArea || (currentArea !== "__all__" ? currentArea : members.find((m) => m.uid === uid)?.areas?.[0]?.areaId || areas[0]?.id || "");
+    const seq = ++detailSeqRef.current;
+    const area =
+      explicitArea ||
+      (currentArea !== "__all__"
+        ? currentArea
+        : visibleMembers.find((m) => m.uid === uid)?.areas?.[0]?.areaId || areas[0]?.id || "");
+    detailUidRef.current = uid;
     setDetailUid(uid);
     setDetailArea(area);
     setDetailLoading(true);
-    setDetailData(null);
+    setDetailLoaded(null);
     try {
-      const data = await apiReq<any>(`/admin/api/members/${encodeURIComponent(uid)}?area=${encodeURIComponent(area)}`);
-      setDetailData(data);
-    } catch (e: any) {
-      toast(`加载详情失败：${e.message}`, "error");
+      const data = await apiReq<MemberDetailResponse>(`/admin/api/members/${encodeURIComponent(uid)}?area=${encodeURIComponent(area)}`);
+      if (seq !== detailSeqRef.current) return;
+      setDetailLoaded({ uid, area, data });
+    } catch (e: unknown) {
+      if (seq !== detailSeqRef.current) return;
+      toast(`加载详情失败：${errorMessage(e)}`, "error");
     } finally {
-      setDetailLoading(false);
+      if (seq === detailSeqRef.current) {
+        setDetailLoading(false);
+      }
     }
   };
 
-  const moderate = async (uid: string, action: string, label: string, extra?: Record<string, any>, closeAfter?: boolean) => {
-    const area = await resolveMemberArea(uid);
-    if (!area) return;
+  const refreshMembersIfViewing = (affectedArea?: string) => {
+    const { area, keyword: kw, offset: off } = viewRef.current;
+    if (!affectedArea || area === affectedArea || area === "__all__") {
+      loadMembers(area, kw, off, { force: true });
+    }
+  };
+
+  const refreshBlocksIfViewing = (affectedArea: string) => {
+    const { area } = viewRef.current;
+    if (area === affectedArea || area === "__all__") {
+      loadBlocks(area, { force: true });
+    }
+  };
+
+  const moderate = async (
+    uid: string,
+    action: string,
+    label: string,
+    extra?: Record<string, unknown>,
+    closeAfter?: boolean,
+    explicitArea?: string
+  ): Promise<string | null> => {
+    const area = await resolveMemberArea(uid, explicitArea);
+    if (!area) return null;
     try {
-      await apiReq(`/admin/api/members/${encodeURIComponent(uid)}/${action}`, {
+      const res = await apiReq<ApiMessageResponse>(`/admin/api/members/${encodeURIComponent(uid)}/${action}`, {
         method: "POST",
         body: JSON.stringify({ area, ...(extra || {}) }),
       });
-      toast(`已${label}`, "success");
+      toast(res.message || `已${label}`, "success");
       _cachedMembers.clear();
-      if (closeAfter) setDetailUid(null);
-      else if (detailUid === uid) openDetail(uid, area);
-      loadMembers(currentArea, keyword, offset, { force: true });
-    } catch (e: any) {
-      toast(`${label}失败：${e.message}`, "error");
+      if (closeAfter) {
+        if (detailUidRef.current === uid) closeDetail();
+      } else if (detailUidRef.current === uid) {
+        openDetail(uid, area);
+      }
+      refreshMembersIfViewing(area);
+      return area;
+    } catch (e: unknown) {
+      toast(`${label}失败：${errorMessage(e)}`, "error");
+      return null;
     }
   };
 
-  const doMute = async (uid: string) => {
-    const sec = await pickDuration("text");
-    if (sec) await moderate(uid, "mute", "禁言", { duration: sec });
+  const doMute = async (uid: string, explicitArea?: string) => {
+    const minutes = await pickDuration("text");
+    if (minutes) await moderate(uid, "mute", "禁言", { duration: minutes }, false, explicitArea);
   };
 
-  const doMuteMic = async (uid: string) => {
-    const sec = await pickDuration("mic");
-    if (sec) await moderate(uid, "mute-mic", "禁麦", { duration: sec });
+  const doMuteMic = async (uid: string, explicitArea?: string) => {
+    const minutes = await pickDuration("mic");
+    if (minutes) await moderate(uid, "mute-mic", "禁麦", { duration: minutes }, false, explicitArea);
   };
 
-  const doKick = async (uid: string) => {
+  const doKick = async (uid: string, explicitArea?: string) => {
     if (await confirm("踢出用户", "确认将该用户踢出域？此操作不可撤销。", { okText: "确认踢出" })) {
-      await moderate(uid, "kick", "踢出", undefined, true);
+      await moderate(uid, "kick", "踢出", undefined, true, explicitArea);
     }
   };
 
-  const doBlock = async (uid: string) => {
+  const doBlock = async (uid: string, explicitArea?: string) => {
     if (await confirm("封禁用户", "确认封禁该用户？封禁后将无法重新加入。", { okText: "确认封禁" })) {
-      await moderate(uid, "block", "封禁", undefined, true);
-      _cachedBlocks.clear();
-      loadBlocks(currentArea, { force: true });
+      const area = await moderate(uid, "block", "封禁", undefined, true, explicitArea);
+      if (area) {
+        _cachedBlocks.clear();
+        refreshBlocksIfViewing(area);
+      }
     }
   };
 
-  const doRole = async (uid: string, roleId: number, action: "add" | "remove") => {
-    const area = await resolveMemberArea(uid);
+  const doRole = async (uid: string, roleId: number, action: "add" | "remove", explicitArea?: string) => {
+    const area = await resolveMemberArea(uid, explicitArea);
     if (!area) return;
     try {
-      const res = await apiReq<any>(`/admin/api/members/${encodeURIComponent(uid)}/role`, {
+      const res = await apiReq<ApiMessageResponse>(`/admin/api/members/${encodeURIComponent(uid)}/role`, {
         method: "POST",
         body: JSON.stringify({ role_id: roleId, action, area }),
       });
       toast(res.message || "身份组已更新", "success");
       _cachedMembers.clear();
-      openDetail(uid, area);
-      loadMembers(currentArea, keyword, offset, { force: true });
-    } catch (e: any) {
-      toast(e.message, "error");
+      if (detailUidRef.current === uid) openDetail(uid, area);
+      refreshMembersIfViewing(area);
+    } catch (e: unknown) {
+      toast(errorMessage(e, "更新身份组失败"), "error");
     }
   };
 
-  const doAdminToggle = async (uid: string, grant: boolean) => {
+  const doAdminToggle = async (uid: string, grant: boolean, explicitArea?: string) => {
     const ok = await confirm(
       grant ? "设为 Bot 管理员" : "撤销 Bot 管理员",
       grant ? "确认授予该用户 Bot 管理员权限？" : "确认撤销该用户的 Bot 管理员权限？",
@@ -320,10 +397,10 @@ export function MembersPage() {
       }
       toast(grant ? "已设为管理员" : "已撤销管理员", "success");
       _cachedMembers.clear();
-      openDetail(uid, detailArea);
-      loadMembers(currentArea, keyword, offset, { force: true });
-    } catch (e: any) {
-      toast(e.message, "error");
+      if (detailUidRef.current === uid) openDetail(uid, explicitArea || detailArea);
+      refreshMembersIfViewing();
+    } catch (e: unknown) {
+      toast(errorMessage(e, "更新管理员失败"), "error");
     }
   };
 
@@ -337,8 +414,8 @@ export function MembersPage() {
       });
       setSendText("");
       toast(announce ? "公告已发送" : "消息已发送", "success");
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "发送失败"), "error");
     }
   };
 
@@ -433,13 +510,17 @@ export function MembersPage() {
                           onClick={async () => {
                             const area = b.areaId || (currentArea !== "__all__" ? currentArea : "");
                             if (!area) return;
-                            await apiReq(`/admin/api/members/${encodeURIComponent(b.uid)}/unblock`, {
-                              method: "POST",
-                              body: JSON.stringify({ area }),
-                            });
-                            toast("已解封", "success");
-                            _cachedBlocks.clear();
-                            loadBlocks(currentArea, { force: true });
+                            try {
+                              await apiReq(`/admin/api/members/${encodeURIComponent(b.uid)}/unblock`, {
+                                method: "POST",
+                                body: JSON.stringify({ area }),
+                              });
+                              toast("已解封", "success");
+                              _cachedBlocks.clear();
+                              refreshBlocksIfViewing(area);
+                            } catch (e: unknown) {
+                              toast(errorMessage(e, "解封失败"), "error");
+                            }
                           }}
                         >
                           解封
@@ -502,7 +583,7 @@ export function MembersPage() {
                     </td>
                   </motion.tr>
                 ))
-              ) : members.length === 0 ? (
+              ) : visibleMembers.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="ed-empty">
                     {loadError ? (
@@ -513,16 +594,12 @@ export function MembersPage() {
                     ) : keyword.trim() ? (
                       "未找到匹配成员"
                     ) : (
-                      <div className="ed-loading-dots" aria-label="同步成员中">
-                        <span />
-                        <span />
-                        <span />
-                      </div>
+                      "暂无成员"
                     )}
                   </td>
                 </tr>
               ) : (
-                members.map((m, idx) => (
+                visibleMembers.map((m, idx) => (
                   <motion.tr
                     key={m.uid}
                     initial={{ opacity: 0, y: 6 }}
@@ -541,7 +618,7 @@ export function MembersPage() {
                         <div style={{ minWidth: 0 }}>
                           <div style={{ color: "var(--ink)", fontWeight: 500, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                             <span>{m.name}</span>
-                            {(m.areas || []).map((a: any) => (
+                            {(m.areas || []).map((a) => (
                               <span key={a.areaId} className="ed-tag">{a.areaName}</span>
                             ))}
                           </div>
@@ -627,21 +704,25 @@ export function MembersPage() {
       {/* Member Detail SlideSheet */}
       <SlideSheet
         open={!!detailUid}
-        title={detailData?.person?.name || "成员详情"}
-        onClose={() => setDetailUid(null)}
+        title={detailLoaded && detailLoaded.uid === detailUid ? detailLoaded.data.person?.name || "成员详情" : "成员详情"}
+        onClose={closeDetail}
       >
-        {detailLoading || !detailData ? (
+        {detailLoading || !detailLoaded || detailLoaded.uid !== detailUid ? (
           <div className="ed-empty">LOADING...</div>
-        ) : (
+        ) : (() => {
+          const detailData = detailLoaded.data;
+          const activeDetailUid = detailLoaded.uid;
+          const activeDetailArea = detailLoaded.area;
+          return (
           <div style={{ display: "grid", gap: 20 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 16, paddingBottom: 18, borderBottom: "1px solid var(--rule)" }}>
               {detailData.person?.avatar && (
                 <img src={detailData.person.avatar} alt="" style={{ width: 64, height: 64, borderRadius: "50%", objectFit: "cover" }} />
               )}
               <div>
-                <div style={{ fontSize: 18, fontWeight: 600 }}>{detailData.person?.name || detailUid}</div>
+                <div style={{ fontSize: 18, fontWeight: 600 }}>{detailData.person?.name || activeDetailUid}</div>
                 <div style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--ink-faint)", marginTop: 3 }}>
-                  UID: {detailUid}
+                  UID: {activeDetailUid}
                 </div>
                 <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
                   <span className={`ed-tag ${detailData.person?.online ? "ed-tag--ok" : "ed-tag--muted"}`}>
@@ -654,11 +735,15 @@ export function MembersPage() {
               </div>
             </div>
 
-            <div className="ed-grid ed-grid--2">
-              <div style={{ padding: 14, borderRadius: 14, background: "rgba(255,255,255,0.04)", border: "1px solid var(--rule)" }}>
-                <div className="ed-label"><span>近 7 天消息</span></div>
-                <div className="ed-num-md">{detailData.messages_7d || 0}</div>
-              </div>
+            <div
+              className={detailData.messages_7d != null ? "ed-grid ed-grid--2" : "ed-grid"}
+            >
+              {detailData.messages_7d != null && (
+                <div style={{ padding: 14, borderRadius: 14, background: "rgba(255,255,255,0.04)", border: "1px solid var(--rule)" }}>
+                  <div className="ed-label"><span>近 7 天消息</span></div>
+                  <div className="ed-num-md">{detailData.messages_7d}</div>
+                </div>
+              )}
               <div style={{ padding: 14, borderRadius: 14, background: "rgba(255,255,255,0.04)", border: "1px solid var(--rule)" }}>
                 <div className="ed-label"><span>PID</span></div>
                 <div style={{ fontFamily: "var(--font-mono)", marginTop: 10 }}>{detailData.person?.pid || "-"}</div>
@@ -666,21 +751,21 @@ export function MembersPage() {
             </div>
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              <EdButton size="sm" variant={detailData.is_bot_admin ? "danger" : "primary"} onClick={() => doAdminToggle(detailUid!, !detailData.is_bot_admin)}>
+              <EdButton size="sm" variant={detailData.is_bot_admin ? "danger" : "primary"} onClick={() => doAdminToggle(activeDetailUid, !detailData.is_bot_admin, activeDetailArea)}>
                 {detailData.is_bot_admin ? "撤销管理员" : "设为管理员"}
               </EdButton>
               {detailData.muted ? (
-                <EdButton size="sm" variant="ghost" onClick={() => moderate(detailUid!, "unmute", "解除禁言")}>解除禁言</EdButton>
+                <EdButton size="sm" variant="ghost" onClick={() => moderate(activeDetailUid, "unmute", "解除禁言", undefined, false, activeDetailArea)}>解除禁言</EdButton>
               ) : (
-                <EdButton size="sm" variant="ghost" onClick={() => doMute(detailUid!)}>禁言</EdButton>
+                <EdButton size="sm" variant="ghost" onClick={() => doMute(activeDetailUid, activeDetailArea)}>禁言</EdButton>
               )}
               {detailData.mic_muted ? (
-                <EdButton size="sm" variant="ghost" onClick={() => moderate(detailUid!, "unmute-mic", "解除禁麦")}>解除禁麦</EdButton>
+                <EdButton size="sm" variant="ghost" onClick={() => moderate(activeDetailUid, "unmute-mic", "解除禁麦", undefined, false, activeDetailArea)}>解除禁麦</EdButton>
               ) : (
-                <EdButton size="sm" variant="ghost" onClick={() => doMuteMic(detailUid!)}>禁麦</EdButton>
+                <EdButton size="sm" variant="ghost" onClick={() => doMuteMic(activeDetailUid, activeDetailArea)}>禁麦</EdButton>
               )}
-              <EdButton size="sm" variant="danger" onClick={() => doKick(detailUid!)}>踢出</EdButton>
-              <EdButton size="sm" variant="danger" onClick={() => doBlock(detailUid!)}>封禁</EdButton>
+              <EdButton size="sm" variant="danger" onClick={() => doKick(activeDetailUid, activeDetailArea)}>踢出</EdButton>
+              <EdButton size="sm" variant="danger" onClick={() => doBlock(activeDetailUid, activeDetailArea)}>封禁</EdButton>
             </div>
 
             {Array.isArray(detailData.assignable_roles) && detailData.assignable_roles.length > 0 && (
@@ -689,15 +774,15 @@ export function MembersPage() {
                   <span>身份组</span>
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                  {detailData.assignable_roles.map((r: any) => {
+                  {detailData.assignable_roles.map((r) => {
                     const rid = Number(r.roleID || r.id);
-                    const owned = (detailData.roles || []).some((ur: any) => Number(ur.roleID || ur.id) === rid);
+                    const owned = (detailData.roles || []).some((ur) => Number(ur.roleID || ur.id) === rid);
                     return (
                       <EdButton
                         key={rid}
                         size="sm"
                         variant={owned ? "primary" : "ghost"}
-                        onClick={() => doRole(detailUid!, rid, owned ? "remove" : "add")}
+                        onClick={() => doRole(activeDetailUid, rid, owned ? "remove" : "add", activeDetailArea)}
                       >
                         {r.name || rid} {owned ? "×" : "+"}
                       </EdButton>
@@ -707,7 +792,8 @@ export function MembersPage() {
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
       </SlideSheet>
 
       {/* Duration Picker Modal */}
@@ -719,7 +805,7 @@ export function MembersPage() {
         <div className="ed-grid ed-grid--3">
           {MUTE_DURATIONS.map((d) => (
             <button
-              key={d.sec}
+              key={d.minutes}
               type="button"
               style={{
                 padding: "20px 12px",
@@ -732,7 +818,7 @@ export function MembersPage() {
               onClick={() => {
                 const fn = durPicker?.resolve;
                 setDurPicker(null);
-                fn?.(d.sec);
+                fn?.(d.minutes);
               }}
             >
               <div style={{ fontSize: 28, fontWeight: 300 }}>{d.label}</div>

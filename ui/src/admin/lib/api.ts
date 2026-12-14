@@ -4,12 +4,20 @@ export interface NavItem {
   label: string;
   code: string;
   isPlugin?: boolean;
+  ui_module?: string;
+  ui_api_version?: number;
+  plugin_name?: string;
+  plugin_version?: string;
 }
 
 export interface PluginNavSeed {
   key: string;
   href: string;
   label: string;
+  ui_module?: string;
+  ui_api_version?: number;
+  plugin_name?: string;
+  plugin_version?: string;
 }
 
 export function getAdminBase(): string {
@@ -59,6 +67,10 @@ export function buildNavItems(plugins: PluginNavSeed[]): NavItem[] {
     label: p.label,
     code: p.key.toUpperCase().replace(/[^A-Z0-9]+/g, " "),
     isPlugin: true,
+    ui_module: p.ui_module ? adminUrl(p.ui_module) : "",
+    ui_api_version: typeof p.ui_api_version === "number" ? p.ui_api_version : 1,
+    plugin_name: p.plugin_name || "",
+    plugin_version: p.plugin_version || "",
   }));
   return [...core, ...mapped];
 }
@@ -72,36 +84,60 @@ export function pageKeyFromPath(pathname: string, nav: NavItem[]): string {
   return "dashboard";
 }
 
-export async function apiReq<T = Record<string, any>>(url: string, options?: RequestInit): Promise<T> {
+export const ADMIN_UNAUTHORIZED_EVENT = "oopz-admin-unauthorized";
+
+export function notifyAdminUnauthorized(): void {
+  window.dispatchEvent(new CustomEvent(ADMIN_UNAUTHORIZED_EVENT));
+}
+
+export async function apiReq<T = Record<string, unknown>>(
+  url: string,
+  options?: RequestInit,
+  acceptPartial?: (data: T) => boolean,
+): Promise<T> {
+  const { headers: extraHeaders, ...restOptions } = options || {};
+  const mergedHeaders = new Headers({ "Content-Type": "application/json" });
+  if (extraHeaders) {
+    new Headers(extraHeaders).forEach((value, key) => {
+      mergedHeaders.set(key, value);
+    });
+  }
   const response = await fetch(adminUrl(url), {
     credentials: "include",
     cache: "no-store",
-    headers: {
-      "Content-Type": "application/json",
-      ...(options?.headers || {}),
-    },
-    ...(options || {}),
+    ...restOptions,
+    headers: mergedHeaders,
   });
+  if (response.status === 401 && url !== "/admin/api/login") {
+    notifyAdminUnauthorized();
+  }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok || data.ok === false) {
+  const partialAccepted = data.ok === false && Boolean(acceptPartial?.(data));
+  if ((!response.ok && !partialAccepted) || (data.ok === false && !partialAccepted)) {
     const detail = Array.isArray(data.errors) && data.errors.length > 0
       ? data.errors.join(" | ")
       : "";
-    throw new Error(data.error || detail || `HTTP ${response.status}`);
+    throw new Error(data.error || data.message || detail || `HTTP ${response.status}`);
   }
   return data as T;
 }
 
-export async function apiUpload<T = Record<string, any>>(url: string, formData: FormData): Promise<T> {
+export async function apiUpload<T = Record<string, unknown>>(url: string, formData: FormData): Promise<T> {
   const response = await fetch(adminUrl(url), {
     method: "POST",
     credentials: "include",
     cache: "no-store",
     body: formData,
   });
+  if (response.status === 401 && url !== "/admin/api/login") {
+    notifyAdminUnauthorized();
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${response.status}`);
+    const detail = Array.isArray(data.errors) && data.errors.length > 0
+      ? data.errors.join(" | ")
+      : "";
+    throw new Error(data.error || data.message || detail || `HTTP ${response.status}`);
   }
   return data as T;
 }
@@ -158,7 +194,21 @@ export function formatDuration(seconds: number): string {
   return `${pad(hours)}h ${pad(mins)}m ${pad(secs)}s`;
 }
 
-const AREA_ORDER_KEY = "adminAreaOrder";
+export const AREA_ORDER_KEY = "adminAreaOrder";
+
+export function readFirstSavedAreaId(): string {
+  try {
+    const raw = window.localStorage.getItem(AREA_ORDER_KEY);
+    if (!raw) return "";
+    const ids = JSON.parse(raw);
+    if (Array.isArray(ids) && typeof ids[0] === "string" && ids[0].trim()) {
+      return ids[0].trim();
+    }
+  } catch {
+    // ignore
+  }
+  return "";
+}
 
 export interface AreaItem {
   id: string;

@@ -1,20 +1,19 @@
-"""B 站 Web 扫码登录辅助：二维码渲染、Cookie 提取与账号状态查询。"""
-
 from __future__ import annotations
 
-import base64
-import io
-from typing import Any, Protocol, cast
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-import qrcode  # type: ignore[reportMissingModuleSource]
-import requests
+import aiohttp
 
-from core.constants import USER_AGENT
-from core.http_constants import HTTP_TIMEOUT_DEFAULT
-from core.logger_config import get_logger
+from core.constants import HTTP_TIMEOUT_DEFAULT, USER_AGENT
+from core.logger import get_logger
 
-from ._debug import _cookie_debug_summary, _cookie_pairs_from_response, _debug_profile_text
+from ._debug import (
+    _cookie_debug_summary,
+    _cookie_pairs_from_response,
+    _debug_profile_text,
+    _HttpResponseSnapshot,
+)
 
 logger = get_logger("WebPlayerAdmin")
 
@@ -32,25 +31,13 @@ _BILIBILI_COOKIE_NAMES = (
 )
 
 
-class _PngImage(Protocol):
-    """qrcode Pillow 后端实际提供、但第三方类型声明未完整描述的保存契约。"""
-
-    def save(self, stream: io.BytesIO, format: str = "PNG", **kwargs: object) -> None:
-        ...
-
-
-def _make_qr_data_uri(content: str) -> str:
-    """把登录 URL 渲染为前端可直接展示的二维码 PNG。"""
-    image = cast(_PngImage, qrcode.make(content))
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-    return f"data:image/png;base64,{encoded}"
-
-
-def _bilibili_api_get(path: str, params: dict | None = None) -> tuple[dict, Any]:
-    """请求 B 站 Web 扫码登录接口并返回 JSON。"""
-    response = requests.get(
+async def _bilibili_api_get(
+    path: str,
+    params: dict | None = None,
+) -> tuple[dict, _HttpResponseSnapshot]:
+    """异步请求 B 站 Web 扫码登录接口并返回 JSON 与响应快照。"""
+    timeout = aiohttp.ClientTimeout(total=HTTP_TIMEOUT_DEFAULT)
+    async with aiohttp.ClientSession(timeout=timeout) as session, session.get(
         f"{_BILIBILI_LOGIN_BASE}{path}",
         params=params or {},
         headers={
@@ -58,17 +45,20 @@ def _bilibili_api_get(path: str, params: dict | None = None) -> tuple[dict, Any]
             "Referer": "https://www.bilibili.com/",
             "Cache-Control": "no-cache",
         },
-        timeout=HTTP_TIMEOUT_DEFAULT,
-    )
-    response.raise_for_status()
-    data = response.json()
+    ) as response:
+        response.raise_for_status()
+        data = await response.json(content_type=None)
+        snapshot = _HttpResponseSnapshot.from_aiohttp(response)
     if not isinstance(data, dict):
         raise ValueError("B 站 API 返回格式异常")
-    return data, response
+    return data, snapshot
 
 
-def _bilibili_account_api_get(path: str, headers: dict | None = None) -> tuple[dict, Any]:
-    """请求 B 站 Web API，用于读取已登录账号信息。"""
+async def _bilibili_account_api_get(
+    path: str,
+    headers: dict | None = None,
+) -> tuple[dict, _HttpResponseSnapshot]:
+    """异步请求 B 站 Web API，用于读取已登录账号信息。"""
     request_headers = {
         "User-Agent": USER_AGENT,
         "Referer": "https://www.bilibili.com/",
@@ -76,16 +66,17 @@ def _bilibili_account_api_get(path: str, headers: dict | None = None) -> tuple[d
     }
     if headers:
         request_headers.update(headers)
-    response = requests.get(
+    timeout = aiohttp.ClientTimeout(total=HTTP_TIMEOUT_DEFAULT)
+    async with aiohttp.ClientSession(timeout=timeout) as session, session.get(
         f"{_BILIBILI_API_BASE}{path}",
         headers=request_headers,
-        timeout=HTTP_TIMEOUT_DEFAULT,
-    )
-    response.raise_for_status()
-    data = response.json()
+    ) as response:
+        response.raise_for_status()
+        data = await response.json(content_type=None)
+        snapshot = _HttpResponseSnapshot.from_aiohttp(response)
     if not isinstance(data, dict):
         raise ValueError("B 站 API 返回格式异常")
-    return data, response
+    return data, snapshot
 
 
 def _bilibili_response_data(payload: dict) -> dict:
@@ -162,7 +153,7 @@ def _extract_bilibili_profile(payload: dict) -> dict | None:
     }
 
 
-def _bilibili_account_status(cookie: str) -> dict:
+async def _bilibili_account_status(cookie: str) -> dict:
     """使用 Cookie 查询当前 B 站登录账号。"""
     cookie = (cookie or "").strip()
     if not cookie:
@@ -170,7 +161,7 @@ def _bilibili_account_status(cookie: str) -> dict:
         return {"ok": True, "logged_in": False, "message": "未配置 B 站 Cookie"}
 
     logger.debug("B 站账号状态查询开始: %s", _cookie_debug_summary(cookie))
-    payload, _ = _bilibili_account_api_get(
+    payload, _ = await _bilibili_account_api_get(
         _BILIBILI_NAV_PATH,
         headers={"Cookie": cookie},
     )
@@ -211,5 +202,4 @@ __all__ = [
     "_bilibili_qr_code",
     "_bilibili_response_data",
     "_extract_bilibili_profile",
-    "_make_qr_data_uri",
 ]

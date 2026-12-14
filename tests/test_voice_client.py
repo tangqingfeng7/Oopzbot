@@ -1,18 +1,78 @@
 import asyncio
+import io
 import sys
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
+
+from oopz_sdk import OopzConfig
+from oopz_sdk.transport.agora import AgoraError, AgoraSession
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from music.music import MusicHandler  # noqa: E402
-from music.music_playback import AudioPlayback  # noqa: E402
-from music.music_web_control import WebControlExecutor  # noqa: E402
-from music.voice_browser import ProjectBrowserVoiceTransport  # noqa: E402
+from music.audio_playback import AudioPlayback  # noqa: E402
+from music.handler import MusicHandler  # noqa: E402
+from music.web_control import WebControlExecutor  # noqa: E402
+from oopz.connection import ProjectNativeVoiceTransport  # noqa: E402
+
+
+class NativeVoiceTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.voice = ProjectNativeVoiceTransport(OopzConfig(person_uid="bot"))
+        self.addAsyncCleanup(self.voice.close)
+        self.frames: list[int] = []
+        self.join_args = dict(app_id="app", token="token", room_id="room", uid="42")
+        self.published = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        async def publish(session, player):
+            pcm = player.read_frame()
+            self.frames.append(int.from_bytes(pcm[:2], "little", signed=True))
+            loop.call_soon_threadsafe(self.published.set)
+
+        for method in ("open", "send_data_stream", "publish"):
+            stub = patch.object(AgoraSession, method, publish if method == "publish" else AsyncMock())
+            stub.start()
+            self.addCleanup(stub.stop)
+
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as wav:
+            wav.setnchannels(2)
+            wav.setsampwidth(2)
+            wav.setframerate(48000)
+            wav.writeframes((10000).to_bytes(2, "little") * 2 * 48000)
+        self.audio = audio.getvalue()
+
+    async def test_volume_applies_before_first_frame_and_survives_track_changes(self) -> None:
+        await self.voice.join(**self.join_args)
+        self.assertTrue(await self.voice.set_volume(25))
+        self.assertTrue((await self.voice.play_bytes(self.audio))["ok"])
+        self.assertTrue(await self.voice.set_volume(0))
+        self.assertTrue((await self.voice.play_bytes(self.audio))["ok"])
+        self.assertEqual(self.frames, [2500, 0])
+        self.assertTrue(await self.voice.pause())
+        self.assertEqual(await self.voice.get_state(), "paused")
+        self.assertTrue(await self.voice.resume())
+        await self.voice.leave()
+        self.assertFalse(self.voice.available)
+        await self.voice.join(**self.join_args)
+        self.assertEqual(await self.voice.get_state(), "joined")
+
+    async def test_reconnect_preserves_volume_for_current_and_next_track(self) -> None:
+        await self.voice.join(**self.join_args)
+        await self.voice.play_bytes(self.audio)
+        await self.voice.set_volume(40)
+        self.published.clear()
+        session = self.voice._session
+        assert session is not None
+        session.lost.get_loop().call_soon_threadsafe(session.lost.set_result, AgoraError("断线"))
+        await asyncio.wait_for(self.published.wait(), timeout=3)
+        self.assertTrue((await self.voice.play_bytes(self.audio))["ok"])
+        self.assertEqual(self.frames, [10000, 4000, 4000])
 
 
 class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
@@ -22,7 +82,6 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
         self.voice.join = AsyncMock(return_value={"ok": True})
         self.voice.leave = AsyncMock()
         self.voice.play_bytes = AsyncMock(return_value={"ok": True})
-        self.voice.play_url = AsyncMock(return_value={"ok": True})
         self.voice.stop = AsyncMock()
         self.voice.pause = AsyncMock(return_value=True)
         self.voice.resume = AsyncMock(return_value=True)
@@ -30,27 +89,46 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
         self.voice.set_volume = AsyncMock(return_value=True)
         self.voice.close = AsyncMock()
         self.voice.get_state = AsyncMock(return_value="playing")
+        self.voice.get_current_time = AsyncMock(return_value=12.0)
         self.controller = AudioPlayback(self.voice, proxy_value=False)
 
     async def asyncTearDown(self) -> None:
         if not self.controller._closed:
             await self.controller.destroy()
 
+    async def test_rejected_web_controls_leave_playback_unchanged(self) -> None:
+        from music.web_command import AreaId, AreaWebCommand
+
+        handler = Mock(voice=self.controller, _playback_lock=asyncio.Lock())
+        handler._playback_snapshot_locked.return_value.area = AreaId("A")
+        handler.playback.sync_position = AsyncMock()
+        executor = WebControlExecutor(handler)
+        for action in ("pause", "resume", "seek"):
+            operation = getattr(self.voice, action)
+            operation.return_value = False
+            command = AreaWebCommand(AreaId("A"), action, {"time": 30} if action == "seek" else {})
+            self.assertFalse(await executor.execute(command, Mock()))
+            operation.assert_awaited_once()
+        handler.playback.sync_position.assert_not_awaited()
+        handler.playback.notify_playing_state_paused.assert_not_called()
+        handler.playback.notify_playing_state_resumed.assert_not_called()
+
     async def test_web_pause_resume_and_stop_update_playback_state(self) -> None:
         handler = Mock(voice=self.controller)
-        handler._play_start_time = 0
-        handler._update_play_state_redis = AsyncMock()
-        queue = Mock(get_play_state=AsyncMock(return_value={"pause_elapsed": 12}))
+        handler.playback.sync_position = AsyncMock()
+        queue = Mock(area="A")
         executor = WebControlExecutor(handler)
         self.controller.set_playing(True)
 
         await executor._handle_pause(queue)
         self.voice.pause.assert_awaited_once()
+        handler.playback.sync_position.assert_awaited_once_with(queue, 12.0, paused=True)
         self.assertFalse(self.controller.is_playing)
         self.assertIsNone(self.controller._playback_watch)
 
         await executor._handle_resume(queue)
         self.voice.resume.assert_awaited_once()
+        handler.playback.sync_position.assert_awaited_with(queue, 12.0)
         self.assertTrue(self.controller.is_playing)
         self.assertIsNotNone(self.controller._playback_watch)
 
@@ -61,35 +139,32 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_web_seek_and_volume_use_sdk_service(self) -> None:
         handler = Mock(voice=self.controller)
-        handler._update_play_state_redis = AsyncMock()
-        queue = Mock(get_play_state=AsyncMock(return_value={"paused": True}))
+        handler.playback.sync_position = AsyncMock()
+        queue = Mock(area="A")
+        self.voice.get_state.return_value = "paused"
+        self.voice.get_current_time.return_value = 28.5
         executor = WebControlExecutor(handler)
 
         await executor._handle_seek(queue, 30)
         self.voice.seek.assert_awaited_once_with(30)
-        update = handler._update_play_state_redis.await_args
-        assert update is not None
-        self.assertTrue(update.kwargs["paused"])
-        self.assertEqual(update.kwargs["pause_elapsed"], 30)
+        handler.playback.sync_position.assert_awaited_once_with(queue, 28.5, paused=True)
 
-        redis = Mock(set=AsyncMock())
-        with patch("music.music_web_control.get_redis_client", AsyncMock(return_value=redis)):
-            await executor._handle_volume(60)
+        applied = await executor._handle_volume(60)
+        self.assertTrue(applied)
         self.voice.set_volume.assert_awaited_once_with(60)
 
     async def test_closed_controller_can_bind_a_new_session(self) -> None:
         self.controller._playing = True
-        self.controller._warmup_started = True
-        self.controller._warmup_done.set()
         await self.controller.destroy()
-        replacement = Mock(join=AsyncMock(), leave=AsyncMock(), close=AsyncMock())
+        replacement = Mock(play_bytes=AsyncMock(return_value={"ok": True}), leave=AsyncMock(), close=AsyncMock())
 
         self.controller.bind_service(replacement, proxy_value=False)
 
         self.assertTrue(self.controller.available)
         self.assertFalse(self.controller.is_playing)
-        self.assertFalse(self.controller._warmup_started)
-        self.assertFalse(self.controller._warmup_done.is_set())
+        self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/mpeg"))
+        await self.controller.play_audio("https://example.com/new.mp3")
+        replacement.play_bytes.assert_awaited_once_with(b"audio", mime_type="audio/mpeg")
         self.assertIs(self.controller.service, replacement)
         self.voice.join.assert_not_awaited()
 
@@ -103,6 +178,14 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
         self.controller._fetcher.fetch.assert_called_once()
         self.voice.play_bytes.assert_awaited_once_with(b"audio", mime_type="audio/mpeg")
         self.assertTrue(self.controller.is_playing)
+
+    async def test_preload_keeps_current_and_next_audio(self) -> None:
+        self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/mpeg"))
+        for url in ("old", "current", "next"):
+            self.controller.preload_audio(url)
+            await asyncio.gather(*self.controller._preload_tasks.values())
+        self.controller.cancel_preloads(keep_url="current")
+        self.assertEqual(list(self.controller._preloaded), ["current", "next"])
 
     async def test_stream_headers_are_used_for_preload_and_direct_download(self) -> None:
         headers = {
@@ -128,61 +211,31 @@ class AudioPlaybackTest(unittest.IsolatedAsyncioTestCase):
 
         callback.assert_awaited_once_with()
 
-    async def test_netease_remote_audio_uses_browser_without_python_download(self) -> None:
+    async def test_playback_is_active_during_started_callback_and_respects_stop(self) -> None:
+        async def on_started() -> None:
+            self.assertTrue(self.controller.is_playing)
+            self.assertFalse(self.controller.playback_ended.is_set())
+            self.assertIsNotNone(self.controller._playback_watch)
+            self.controller.set_playing(False)
+
+        self.controller.playback_ended.set()
         self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/flac"))
-
         await self.controller.play_audio(
-            "http://m703.music.126.net/song.flac",
-            prefer_remote=True,
+            "https://m703.music.126.net/song.flac", platform_name="netease", on_started=on_started,
         )
+        self.assertFalse(self.controller.is_playing)
+        self.assertIsNone(self.controller._playback_watch)
 
-        self.voice.play_url.assert_awaited_once_with(
-            "http://m703.music.126.net/song.flac"
-        )
-        self.controller._fetcher.fetch.assert_not_called()
-        self.voice.play_bytes.assert_not_awaited()
+    async def test_netease_download_retries_with_configured_timeout(self) -> None:
+        from core.settings import NETEASE_CLOUD
 
-    async def test_remote_audio_failure_falls_back_to_safe_download(self) -> None:
-        self.voice.play_url.return_value = {"ok": False, "error": "cors"}
-        self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/flac"))
-
-        await self.controller.play_audio(
-            "https://m703.music.126.net/song.flac",
-            prefer_remote=True,
-        )
-
-        self.voice.play_url.assert_awaited_once()
-        self.controller._fetcher.fetch.assert_called_once()
-        self.voice.play_bytes.assert_awaited_once_with(
-            b"audio", mime_type="audio/flac"
-        )
-
-    async def test_non_awaitable_remote_player_falls_back_to_safe_download(self) -> None:
-        self.voice.play_url = Mock(return_value={"ok": True})
-        self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/flac"))
-
-        await self.controller.play_audio(
-            "https://m703.music.126.net/song.flac",
-            prefer_remote=True,
-        )
-
-        self.voice.play_url.assert_called_once()
-        self.controller._fetcher.fetch.assert_called_once()
-        self.voice.play_bytes.assert_awaited_once_with(
-            b"audio", mime_type="audio/flac"
-        )
-
-    async def test_non_netease_remote_audio_keeps_safe_download(self) -> None:
-        self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/mpeg"))
-
-        await self.controller.play_audio(
-            "https://example.com/song.mp3",
-            prefer_remote=True,
-        )
-
-        self.voice.play_url.assert_not_awaited()
-        self.controller._fetcher.fetch.assert_called_once()
-        self.voice.play_bytes.assert_awaited_once()
+        fetch = Mock(side_effect=[TimeoutError(), (b"audio", "audio/flac")])
+        self.controller._fetcher.fetch = fetch
+        with patch.dict(NETEASE_CLOUD, {"audio_download_retries": 1, "audio_download_timeout": 45}):
+            await self.controller.play_audio("https://m703.music.126.net/song.flac", platform_name="netease")
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(fetch.call_args.kwargs["timeout"], (10, 45))
+        self.voice.play_bytes.assert_awaited_once_with(b"audio", mime_type="audio/flac")
 
     async def test_sdk_play_error_is_not_reported_as_success(self) -> None:
         self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/mpeg"))
@@ -219,7 +272,7 @@ class PlaybackEndDetectionTest(unittest.IsolatedAsyncioTestCase):
         self.voice.get_state = AsyncMock(return_value="playing")
         self.controller = AudioPlayback(self.voice, proxy_value=False)
         self.controller._fetcher.fetch = Mock(return_value=(b"audio", "audio/mpeg"))
-        patcher = patch("music.music_playback._PLAY_POLL_INTERVAL", 0.01)
+        patcher = patch("music.audio_playback._PLAY_POLL_INTERVAL", 0.01)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -242,20 +295,11 @@ class PlaybackEndDetectionTest(unittest.IsolatedAsyncioTestCase):
         await self._play()
         self.assertTrue(self.controller.is_playing, "刚开播时应为播放中")
 
-        self.voice.get_state.return_value = "finished"
-
-        self.assertTrue(
-            await self._wait_until(lambda: not self.controller.is_playing),
-            "浏览器报告 finished 后必须复位，否则自动播放监控永远不切下一首",
-        )
-
-    async def test_end_detected_when_transient_finished_is_missed(self) -> None:
-        await self._play()
         self.voice.get_state.return_value = "joined"
 
         self.assertTrue(
             await self._wait_until(lambda: not self.controller.is_playing),
-            "错过 finished 也必须判定为已结束，否则自动播放永远不切下一首",
+            "音轨播完回到 joined 后应切下一首",
         )
 
     async def test_idle_state_also_counts_as_ended(self) -> None:
@@ -298,7 +342,7 @@ class PlaybackEndDetectionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_state_query_failure_does_not_stick_forever(self) -> None:
         await self._play()
-        self.voice.get_state.side_effect = RuntimeError("浏览器无响应")
+        self.voice.get_state.side_effect = RuntimeError("语音服务无响应")
 
         self.assertTrue(
             await self._wait_until(lambda: not self.controller.is_playing),
@@ -323,7 +367,7 @@ class PlaybackEndDetectionTest(unittest.IsolatedAsyncioTestCase):
 
         self.controller.set_playing(True)
         self.assertTrue(self.controller.is_playing)
-        self.voice.get_state.return_value = "finished"
+        self.voice.get_state.return_value = "joined"
 
         self.assertTrue(
             await self._wait_until(lambda: not self.controller.is_playing),
@@ -331,112 +375,76 @@ class PlaybackEndDetectionTest(unittest.IsolatedAsyncioTestCase):
         )
 
 
-class WarmupBeforeJoinTest(unittest.IsolatedAsyncioTestCase):
-    """首次进频道要等浏览器预热完成。
-
-    回归背景：预热是后台跑的，启动后很快点歌就会在浏览器没起来时进频道，
-    身份绑定赶不上，服务端不把 bot 显示为频道成员——听得到声音看不到人。
-    """
+class NeteaseDownloadConfigTest(unittest.IsolatedAsyncioTestCase):
+    """验证网易云音频下载超时、重试配置以及与 URL 重取的边界（回归 24）。"""
 
     def setUp(self) -> None:
         self.voice = Mock()
-        self.voice.join = AsyncMock(return_value={"ok": True})
+        self.voice.play_bytes = AsyncMock(return_value={"ok": True})
         self.voice.leave = AsyncMock()
         self.voice.close = AsyncMock()
-        self.started = asyncio.Event()
-        self.release = asyncio.Event()
-
-        async def _start() -> None:
-            self.started.set()
-            await self.release.wait()
-
-        self.voice.start = AsyncMock(side_effect=_start)
+        self.voice.get_state = AsyncMock(return_value="playing")
         self.controller = AudioPlayback(self.voice, proxy_value=False)
 
-    async def _join(self):
-        handler = MusicHandler.__new__(MusicHandler)
-        handler.voice = self.controller
-        handler._voice_lock = asyncio.Lock()
-        handler._voice_channel_id = None
-        handler._voice_channel_area = None
-        handler._playback_generation = 0
-        handler._cleanup_stale_voice_membership = AsyncMock()
-        handler._restore_volume_from_redis = AsyncMock()
-        handler.names = Mock()
-        return await handler._do_enter_voice("c1", "a1")
+    async def asyncTearDown(self) -> None:
+        if not self.controller._closed:
+            await self.controller.destroy()
 
-    async def test_join_waits_for_inflight_warmup(self) -> None:
-        warm = asyncio.get_running_loop().create_task(self.controller.warmup())
-        await self.started.wait()
+    async def test_failed_preload_and_playback_share_download_attempts(self) -> None:
+        from core.settings import NETEASE_CLOUD
 
-        join = asyncio.get_running_loop().create_task(self._join())
-        await asyncio.sleep(0.05)
-        self.voice.join.assert_not_awaited()
+        url = "https://m703.music.126.net/next.mp3"
+        fetch = Mock(side_effect=TimeoutError("timeout"))
+        self.controller._fetcher.fetch = fetch
+        for retries in (0, 2):
+            with self.subTest(retries=retries), patch.dict(NETEASE_CLOUD, {"audio_download_retries": retries}):
+                fetch.reset_mock()
+                self.controller.preload_audio(url, platform_name="netease")
+                with self.assertRaisesRegex(RuntimeError, "下载次数"):
+                    await self.controller.play_audio(url, platform_name="netease")
+                self.assertEqual(fetch.call_count, retries + 1)
 
-        self.release.set()
-        await asyncio.wait_for(join, timeout=2)
-        await warm
-        self.voice.join.assert_awaited_once()
+    async def test_web_stop_cancels_inflight_preload_without_retry(self) -> None:
+        import threading
 
-    async def test_join_does_not_wait_when_no_warmup_scheduled(self) -> None:
-        await asyncio.wait_for(self._join(), timeout=1)
-        self.voice.join.assert_awaited_once()
+        from core.settings import NETEASE_CLOUD
+        from music.playback_engine import PlaybackEngine
 
-    async def test_join_proceeds_after_warmup_finished(self) -> None:
-        self.release.set()
-        await self.controller.warmup()
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
 
-        await asyncio.wait_for(self._join(), timeout=1)
-        self.voice.join.assert_awaited_once()
+        def fetch(*_args, **_kwargs):
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=3)
+            raise TimeoutError("timeout")
 
-    async def test_failed_warmup_does_not_block_join(self) -> None:
-        self.voice.start = AsyncMock(side_effect=RuntimeError("浏览器起不来"))
-        await self.controller.warmup()
-
-        await asyncio.wait_for(self._join(), timeout=1)
-        self.voice.join.assert_awaited_once()
-
-    async def test_join_gives_up_waiting_after_timeout(self) -> None:
-        with patch("music.music_playback._WARMUP_WAIT_TIMEOUT", 0.05):
-            warm = asyncio.get_running_loop().create_task(self.controller.warmup())
-            await self.started.wait()
-
-            await asyncio.wait_for(self._join(), timeout=2)
-
-        self.voice.join.assert_awaited_once()
-        self.release.set()
-        await warm
-
-
-class SeleniumFallbackTest(unittest.IsolatedAsyncioTestCase):
-    async def test_falls_back_when_playwright_initialization_fails(self) -> None:
-        transport = ProjectBrowserVoiceTransport(Mock(), proxy_value=False)
-        with (
-            patch.object(
-                transport,
-                "_init_playwright_browser",
-                AsyncMock(side_effect=RuntimeError("playwright failed")),
-            ),
-            patch.object(transport, "_init_selenium_browser") as selenium,
-            patch(
-                "oopz_sdk.transport.voice_browser.BrowserVoiceTransport._shutdown_browser",
-                new=AsyncMock(),
-            ),
-        ):
-            await transport._init_browser()
-
-        selenium.assert_called_once_with()
-        self.assertTrue(transport._init_done.is_set())
-
-    async def test_does_not_start_selenium_when_playwright_succeeds(self) -> None:
-        transport = ProjectBrowserVoiceTransport(Mock(), proxy_value=False)
-        with (
-            patch.object(transport, "_init_playwright_browser", new=AsyncMock()),
-            patch.object(transport, "_init_selenium_browser") as selenium,
-        ):
-            await transport._init_browser()
-
-        selenium.assert_not_called()
+        h = MusicHandler.__new__(MusicHandler)
+        h._voice_lock = asyncio.Lock()
+        h._voice_channel_area = "area-1"
+        h._voice_channel_id = "vc"
+        h._playback_generation = 1
+        h.voice = self.controller
+        h.names = Mock()
+        h.playback = PlaybackEngine(h)
+        self.addCleanup(h.playback.close_sync_hook)
+        self.voice.stop = AsyncMock()
+        self.controller._fetcher.fetch = Mock(side_effect=fetch)
+        url = "https://m703.music.126.net/next.mp3"
+        queue = AsyncMock()
+        queue.area = "area-1"
+        with patch.dict(NETEASE_CLOUD, {"audio_download_retries": 2}):
+            self.controller.preload_audio(url, platform_name="netease")
+            task = self.controller._preload_tasks[url]
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                await WebControlExecutor(h)._handle_stop(queue)
+            finally:
+                release.set()
+            await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(task.cancelled())
+        self.assertEqual(self.controller._fetcher.fetch.call_count, 1)
+        self.assertFalse(self.controller._preload_tasks)
 
 
 if __name__ == "__main__":

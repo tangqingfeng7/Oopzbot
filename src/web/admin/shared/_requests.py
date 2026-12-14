@@ -1,11 +1,3 @@
-"""管理后台请求体解析辅助。
-
-各路由历史上各自 ``await request.json()``：config.py 用 ``try/except`` 降级为
-空 dict，再交给字段校验返回带语义的 400；而 members/_channels.py 直接裸调，
-畸形或空 body 会让 ``json.JSONDecodeError`` 冒泡成 500。这里统一成一个解析入口，
-失败时一律降级为空 dict，让下游字段校验产出一致的 4xx 响应。
-"""
-
 from __future__ import annotations
 
 from typing import Any

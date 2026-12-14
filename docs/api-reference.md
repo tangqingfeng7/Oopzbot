@@ -62,19 +62,24 @@ URL: wss://ws.oopz.cn
 | `9` | 频道消息 |
 | `11` | 频道禁麦 |
 | `12` | 频道禁言 |
-| `13` | 频道删除 |
+| `13`、`15` | 频道删除 |
 | `18` | 频道设置变更 |
 | `19` | 用户退出语音频道 |
 | `20` | 用户进入语音频道 |
 | `21` | 鉴权校验结果；`body.checkRes=false` 表示凭据被拒绝 |
-| `25` | 公开频道创建 |
+| `25`、`64` | 频道创建 |
 | `26` | 用户信息变更 |
 | `27` | 用户登录状态变更 |
 | `28` | 域信息变更 |
+| `30` | 置顶或取消置顶频道消息 |
 | `32` | 消息表情反应变更 |
+| `33` | 开始或停止屏幕分享 |
 | `52` | 身份组变更 |
 | `56` | 私信编辑 |
 | `57` | 频道消息编辑 |
+| `103` | 帖子审核结果 |
+| `104` | 帖子或评论的互动通知 |
+| `105` | 帖子状态变更 |
 | `249` | 客户端发送的域事件订阅帧 |
 | `253` | 客户端发送的认证帧 |
 | `254` | 心跳帧 |
@@ -713,7 +718,7 @@ Body: 文件二进制内容
 ### 获取已加入的域列表
 
 ```
-GET /userSubscribeArea/v1/list
+GET /trs/subscribe/v1/list
 ```
 
 **响应 data：**
@@ -725,17 +730,16 @@ GET /userSubscribeArea/v1/list
     "code": "域邀请码",
     "name": "域名称",
     "avatar": "头像URL",
-    "banner": "横幅URL",
-    "level": 0,
+    "itemType": "AREA",
+    "areaLevel": 0,
     "owner": "域主UID",
     "groupID": "默认分组ID",
-    "groupName": "默认分组名称",
-    "subscript": 0
+    "groupName": "默认分组名称"
   }
 ]
 ```
 
-> 判断是否真正退域应以这个服务端列表和 Oopz 客户端状态为准。
+SDK 的 `get_joined_areas()` 只返回域条目，示例中的 `itemType` 为 `AREA`。判断是否已退域，以服务端列表和 Oopz 客户端状态为准。
 
 ### 查询邀请详情
 
@@ -884,9 +888,9 @@ POST /client/v1/area/v1/channel/v1/create
   "area": "域ID",
   "group": "分组ID",
   "name": "频道名称",
-  "type": "TEXT 或 VOICE",
+  "type": "TEXT",
   "secret": false,
-  "maxMember": 100
+  "vender": "TR"
 }
 ```
 
@@ -899,12 +903,13 @@ POST /client/v1/area/v1/channel/v1/create
   "name": "频道名称",
   "type": "VOICE",
   "secret": false,
-  "maxMember": 人数上限,
+  "vender": "TR",
+  "maxMember": 100,
   "isTemp": true
 }
 ```
 
-**说明：** 需域内管理员权限。`group` 为频道所在分组 ID（可从「获取域频道列表」响应中的分组 `id` 取得）。可选字段 `vender`、`maxMember`（不传时由服务端默认）。`secret` 控制创建时是否为私密频道。
+**说明：** 需域内管理员权限。`group` 为频道所在分组 ID（可从「获取域频道列表」响应中的分组 `id` 取得）。SDK 创建各类频道都发送 `vender: "TR"`，仅语音频道发送 `maxMember`。`secret` 控制创建时是否为私密频道。
 
 ### 复制频道
 
@@ -1732,7 +1737,7 @@ GET /general/v1/speech
 
 | 方法 | 路径 | 用途 |
 |------|------|------|
-| GET | `/userSubscribeArea/v1/list` | 已加入域列表 |
+| GET | `/trs/subscribe/v1/list` | 已加入域列表 |
 | GET | `/invite/v1/codeDetail` | 邀请短码详情 |
 | GET | `/area/v3/info` | 域详情 |
 | GET | `/area/v3/members` | 域成员列表 |

@@ -1,17 +1,19 @@
 import asyncio
+import inspect
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
-from core.redis_keys import WEB_COMMANDS as KEY_WEB_COMMANDS
-from core.redis_keys import encode_web_command
-from domain.playback import GlobalWebCommand
+from bot.area_join_notifier import clear_area_channel_cache
+from core.area_config import get_area_registry
 from oopz.playing_state import PlayingStateManager, game_icon_presets_payload
+from storage.proxy import ProxySettings, resolve_proxy_settings_with_env
 from web.admin.shared import (
     _BILIBILI_QR_GENERATE_PATH,
     _BILIBILI_QR_POLL_PATH,
-    RequestsException,
+    HttpClientError,
     _bilibili_account_status,
     _bilibili_api_get,
     _bilibili_cookie_from_poll,
@@ -19,7 +21,7 @@ from web.admin.shared import (
     _bilibili_qr_code,
     _bilibili_response_data,
     _cookie_debug_summary,
-    _cookie_from_response,
+    _cookie_pairs_from_response,
     _debug_profile_text,
     _get_sender,
     _make_qr_data_uri,
@@ -27,10 +29,6 @@ from web.admin.shared import (
     _music_area_context,
     _netease_account_status,
     _netease_api_get,
-    _netease_login_message,
-    _netease_qr_code,
-    _netease_response_data,
-    _netease_timestamp_params,
     _normalize_netease_base_url,
     _oopz_login_lock,
     _refresh_oopz_runtime,
@@ -39,7 +37,8 @@ from web.admin.shared import (
     logger,
     read_json_body,
 )
-from web.web_request_context import cookie_secure_for
+from web.request_context import cookie_secure_for
+from web.runtime import WebRuntimeDep
 
 router = APIRouter()
 
@@ -58,22 +57,246 @@ def _playing_state_snapshot(manager: PlayingStateManager) -> dict[str, Any]:
     return {**manager.snapshot(), "game_icons": game_icon_presets_payload()}
 
 
+def _web_listen_status(runtime: Any) -> dict[str, Any]:
+    getter = getattr(runtime, "web_listen_status", None)
+    if callable(getter):
+        raw = getter()
+        if isinstance(raw, dict):
+            return raw
+    return cfg.web_listen_status()
+
+
+_MISSING = object()
+
+
+def _proxy_label(settings: ProxySettings) -> str:
+    if settings.mode == "direct":
+        return "直连"
+    if settings.mode == "system":
+        return "系统代理"
+    if settings.host and settings.port:
+        host = f"[{settings.host}]" if ":" in settings.host else settings.host
+        return f"{settings.scheme}://{host}:{settings.port}"
+    return settings.server or "手动代理"
+
+
+def _oopz_proxy_status() -> dict[str, Any]:
+    """比较当前 SDK 会话生效的代理与配置中的代理，有差异时标记重启生效。"""
+    sender = _get_sender()
+    active_raw = getattr(sender, "_proxy_value", _MISSING) if sender is not None else _MISSING
+    if active_raw is _MISSING or not isinstance(active_raw, (str, bool, type(None))):
+        return {"restart_required": False}
+    saved_raw = cfg.OOPZ_CONFIG.get("proxy", "")
+    try:
+        active = resolve_proxy_settings_with_env(active_raw)
+        saved = resolve_proxy_settings_with_env(saved_raw)
+    except Exception:
+        return {"restart_required": False}
+    mismatch = (active.mode, active.server) != (saved.mode, saved.server)
+    return {
+        "restart_required": mismatch,
+        "active_label": _proxy_label(active),
+        "saved_label": _proxy_label(saved),
+    }
+
+
+def _collect_restart_status(runtime: Any) -> tuple[dict[str, Any], dict[str, Any], bool, list[str]]:
+    web_listen = _web_listen_status(runtime)
+    oopz_proxy = _oopz_proxy_status()
+    fields = list(web_listen.get("restart_fields") or [])
+    if oopz_proxy.get("restart_required") and "oopz.proxy" not in fields:
+        fields.append("oopz.proxy")
+    required = bool(web_listen.get("restart_required")) or bool(oopz_proxy.get("restart_required"))
+    return web_listen, oopz_proxy, required, fields
+
+
+def _restart_hint_for(web_listen: dict[str, Any], oopz_proxy: dict[str, Any] | None = None) -> str:
+    hints: list[str] = []
+    if web_listen.get("restart_required"):
+        hints.append(
+            f"监听配置已保存为 {web_listen.get('saved_host')}:{web_listen.get('saved_port')}，"
+            f"当前进程仍在 {web_listen.get('active_host')}:{web_listen.get('active_port')} 监听，重启后生效"
+        )
+    if oopz_proxy and oopz_proxy.get("restart_required"):
+        hints.append(
+            f"OOPZ 代理已保存为 {oopz_proxy.get('saved_label')}，"
+            f"当前会话仍使用 {oopz_proxy.get('active_label')}，重启后生效"
+        )
+    return "；".join(hints)
+
+
+def _migrate_admin_session_cookie(
+    request: Request,
+    response: JSONResponse,
+    previous_admin_path: str,
+) -> None:
+    new_admin_path = cfg.admin_path()
+    if new_admin_path == previous_admin_path:
+        return
+    current_token = request.cookies.get(cfg.admin_cookie_name(), "")
+    if current_token:
+        ttl = cfg.admin_session_ttl_seconds()
+        response.set_cookie(
+            key=cfg.admin_cookie_name(),
+            value=current_token,
+            path=new_admin_path,
+            httponly=True,
+            samesite="lax",
+            secure=cookie_secure_for(
+                request,
+                cfg.admin_cookie_secure(),
+                cfg.trusted_proxy_cidrs(),
+            ),
+            max_age=ttl if ttl > 0 else None,
+        )
+    response.delete_cookie(cfg.admin_cookie_name(), path=previous_admin_path)
+
+
+async def _sync_runtime_after_config_change(
+    changed_groups: set[str],
+    runtime: WebRuntimeDep,
+    *,
+    applied: dict[str, dict[str, Any]] | None = None,
+    updates: dict[str, Any] | None = None,
+    errors: list[str] | None = None,
+    full_reload: bool = False,
+) -> dict[str, Any]:
+    """统一执行配置保存或文件重载后的运行时同步。"""
+    music_runtime: dict[str, Any] = {}
+    if "redis" in changed_groups:
+        await runtime.reset_redis(force=True)
+    if full_reload or "netease" in changed_groups:
+        _set_liked_ids_cache([])
+
+    if full_reload:
+        try:
+            music_runtime = await runtime.refresh_music_platforms()
+        except Exception as exc:
+            logger.debug("重置配置后刷新音乐平台失败: %s", exc)
+            music_runtime = {"available": False, "error": str(exc)}
+    else:
+        changed_music = {"netease", "qq_music", "bilibili_music"} & changed_groups
+        if changed_music:
+            try:
+                music_runtime = await runtime.refresh_music_platforms(changed_music)
+            except Exception as exc:
+                logger.exception("刷新音乐平台运行时失败")
+                if errors is not None:
+                    errors.append(f"音乐平台刷新失败: {exc}")
+
+    should_apply_volume = (
+        ("music" in changed_groups)
+        if full_reload
+        else (
+            applied is not None
+            and "music" in applied
+            and "default_volume" in applied["music"]
+        )
+    )
+    if should_apply_volume:
+        try:
+            volume = cfg.default_music_volume()
+            r = await runtime.get_redis()
+            await runtime.execute_control_action(
+                action="volume",
+                body={"value": volume},
+                redis_client=r,
+                area="",
+            )
+        except Exception as e:
+            logger.debug("Apply default music volume failed: %s", e)
+
+    if full_reload or "oopz" in changed_groups:
+        if not full_reload:
+            get_area_registry().sync_global_defaults()
+        clear_area_channel_cache()
+
+    cfg.refresh_runtime_dependents(changed_groups)
+
+    if (full_reload or "auto_recall" in changed_groups) and not cfg.AUTO_RECALL_CONFIG.get("enabled", False):
+        sender = _get_sender()
+        scheduler = getattr(sender, "_auto_recall_scheduler", None) if sender is not None else None
+        canceller = getattr(scheduler, "cancel_all", None)
+        if callable(canceller):
+            try:
+                res = canceller()
+                if inspect.isawaitable(res):
+                    await res
+            except Exception as exc:
+                logger.debug("取消待执行自动撤回任务失败: %s", exc)
+
+    if full_reload or (
+        applied is not None
+        and "oopz" in applied
+        and "use_announcement_style" in applied["oopz"]
+    ):
+        _sync_sdk_announcement_style()
+
+    area_join_runtime: dict[str, Any] | None = None
+    if full_reload or "area_join_notify" in changed_groups:
+        reconciler = getattr(runtime, "reconcile_area_join_notifier", None)
+        if callable(reconciler):
+            try:
+                raw_reconcile = reconciler()
+                if inspect.isawaitable(raw_reconcile):
+                    raw_reconcile = await raw_reconcile
+                if isinstance(raw_reconcile, dict):
+                    area_join_runtime = raw_reconcile
+            except Exception as exc:
+                logger.exception("刷新域成员通知服务失败")
+                if errors is not None:
+                    errors.append(f"域成员通知刷新失败: {exc}")
+                area_join_runtime = {"available": True, "running": False, "error": str(exc)}
+
+    manager = _playing_state_manager()
+    synced = True
+    if "playing_state" in changed_groups:
+        synced = await manager.apply_config(force=True)
+    elif full_reload or (
+        updates is not None and "playing_state" in updates and not errors and manager.snapshot()["pending"]
+    ):
+        synced = await manager.sync()
+
+    playing_state = _playing_state_snapshot(manager)
+    sync_warning = "" if synced else playing_state["sync_summary"]
+    web_listen, oopz_proxy, restart_required, restart_fields = _collect_restart_status(runtime)
+    return {
+        "music_platforms": music_runtime,
+        "playing_state": playing_state,
+        "sync_warning": sync_warning,
+        "web_listen": web_listen,
+        "oopz_proxy": oopz_proxy,
+        "area_join_notify": area_join_runtime,
+        "restart_required": restart_required,
+        "restart_fields": restart_fields,
+    }
+
+
 @router.get("/admin/api/config")
-async def admin_get_config():
+async def admin_get_config(runtime: WebRuntimeDep):
+    web_listen, oopz_proxy, restart_required, restart_fields = _collect_restart_status(runtime)
     return JSONResponse({
         "ok": True,
         "config": cfg.config_snapshot(),
         "schema": cfg.config_field_schema(),
+        "env_locked": cfg.env_locked_fields(),
+        "restart_required": restart_required,
+        "restart_fields": restart_fields,
         "runtime": {
             "music_area": await _music_area_context(),
             "playing_state": _playing_state_snapshot(_playing_state_manager()),
+            "web_listen": web_listen,
+            "oopz_proxy": oopz_proxy,
         },
-        "config_source": "config.py",
+        "config_source": cfg.CONFIG_SOURCE_NAME,
     })
 
 
 @router.post("/admin/api/config")
-async def admin_update_config(request: Request):
+async def admin_update_config(
+    request: Request,
+    runtime: WebRuntimeDep,
+):
     body = await read_json_body(request)
     updates = body.get("updates") or {}
     if not isinstance(updates, dict):
@@ -82,80 +305,65 @@ async def admin_update_config(request: Request):
     previous_admin_path = cfg.admin_path()
     applied, errors, persist_payload = await asyncio.to_thread(cfg.apply_config_updates, updates, persist=persist)
     persisted = persist and bool(persist_payload)
-    music_runtime = {}
 
-    import web.web_player as web_player
-    if "redis" in applied:
-        await web_player.reset_redis(force=True)
-    if "netease" in applied:
-        _set_liked_ids_cache([])
-    changed_music = {"netease", "qq_music", "bilibili_music"} & set(applied)
-    if changed_music:
-        try:
-            music_runtime = await web_player.refresh_music_platforms(changed_music)
-        except Exception as exc:
-            logger.exception("刷新音乐平台运行时失败")
-            errors.append(f"音乐平台刷新失败: {exc}")
-    if "music" in applied and "default_volume" in applied["music"]:
-        try:
-            volume = cfg.default_music_volume()
-            r = await web_player.get_redis()
-            await r.set(web_player.KEY_VOLUME, str(volume))
-            # 后台改的是全局默认音量，不归属任何域：留空域即对所有域生效
-            await r.rpush(
-                KEY_WEB_COMMANDS,
-                encode_web_command(GlobalWebCommand("volume", {"value": volume})),
-            )
-        except Exception as e:
-            logger.debug("Apply default music volume failed: %s", e)
-    cfg.refresh_runtime_dependents(set(applied))
-    if "oopz" in applied and "use_announcement_style" in applied["oopz"]:
-        _sync_sdk_announcement_style()
-    manager = _playing_state_manager()
-    synced = True
-    if "playing_state" in applied:
-        synced = await manager.apply_config(force=True)
-    elif "playing_state" in updates and not errors and manager.snapshot()["pending"]:
-        synced = await manager.sync()
+    synced = await _sync_runtime_after_config_change(
+        set(applied),
+        runtime,
+        applied=applied,
+        updates=updates,
+        errors=errors,
+        full_reload=False,
+    )
+    music_runtime = synced["music_platforms"]
+    playing_state = synced["playing_state"]
+    sync_warning = synced["sync_warning"]
+    web_listen = synced["web_listen"]
+    oopz_proxy = synced["oopz_proxy"]
+    restart_hint = _restart_hint_for(web_listen, oopz_proxy)
 
-    playing_state = _playing_state_snapshot(manager)
-    sync_warning = "" if synced else playing_state["sync_summary"]
-    message = "配置已保存到 config.py" if persisted else "配置已应用到当前进程"
+    if errors and not applied and not persisted:
+        message = "配置更新失败"
+    elif persisted:
+        message = f"配置已保存到 {cfg.CONFIG_SOURCE_NAME}"
+    elif persist:
+        message = f"配置已与 {cfg.CONFIG_SOURCE_NAME} 同步"
+    else:
+        message = "配置已应用到当前进程"
+    suffixes = [part for part in (sync_warning, restart_hint) if part]
+    full_message = "。".join([message, *suffixes]) if suffixes else message
+
+    runtime_payload: dict[str, Any] = {
+        "music_area": await _music_area_context(),
+        "music_platforms": music_runtime,
+        "playing_state": playing_state,
+        "web_listen": web_listen,
+        "oopz_proxy": oopz_proxy,
+    }
+    if synced["area_join_notify"] is not None:
+        runtime_payload["area_join_notify"] = synced["area_join_notify"]
+
+    if "web_player" in applied and "admin_password" in applied["web_player"]:
+        from web.admin.shared._session import _revoke_other_admin_sessions
+
+        current_token = request.cookies.get(cfg.admin_cookie_name(), "")
+        await _revoke_other_admin_sessions(keep_token=current_token)
+
     response = JSONResponse({
         "ok": len(errors) == 0,
         "applied": applied,
         "errors": errors,
         "persisted": persisted,
-        "config_source": "config.py",
-        "message": f"{message}。{sync_warning}" if sync_warning else message,
+        "config_source": cfg.CONFIG_SOURCE_NAME,
+        "env_locked": cfg.env_locked_fields(),
+        "message": full_message,
         "sync_warning": sync_warning,
+        "restart_required": synced["restart_required"],
+        "restart_fields": synced["restart_fields"],
         "config": cfg.config_snapshot(),
         "schema": cfg.config_field_schema(),
-        "runtime": {
-            "music_area": await _music_area_context(),
-            "music_platforms": music_runtime,
-            "playing_state": playing_state,
-        },
+        "runtime": runtime_payload,
     })
-    new_admin_path = cfg.admin_path()
-    if new_admin_path != previous_admin_path:
-        current_token = request.cookies.get(cfg.admin_cookie_name(), "")
-        if current_token:
-            ttl = cfg.admin_session_ttl_seconds()
-            response.set_cookie(
-                key=cfg.admin_cookie_name(),
-                value=current_token,
-                path=new_admin_path,
-                httponly=True,
-                samesite="lax",
-                secure=cookie_secure_for(
-                    request,
-                    cfg.admin_cookie_secure(),
-                    cfg.trusted_proxy_cidrs(),
-                ),
-                max_age=ttl if ttl > 0 else None,
-            )
-        response.delete_cookie(cfg.admin_cookie_name(), path=previous_admin_path)
+    _migrate_admin_session_cookie(request, response, previous_admin_path)
     return response
 
 
@@ -167,65 +375,25 @@ async def admin_netease_login_qr(request: Request):
     try:
         base_url = _normalize_netease_base_url(body.get("base_url"))
         logger.debug("网易云扫码登录二维码刷新请求开始: base_url=%s", base_url)
-        key_payload, _ = await asyncio.to_thread(
-            _netease_api_get,
-            base_url,
-            "/login/qr/key",
-            params=_netease_timestamp_params(),
-        )
-        key_data = _netease_response_data(key_payload)
-        unikey = str(key_data.get("unikey") or key_payload.get("unikey") or "").strip()
+        key_payload, _ = await _netease_api_get(base_url, "/login/qr/key")
+        unikey = str(key_payload.get("unikey") or "").strip()
         if not unikey:
-            message = _netease_login_message(key_payload, "二维码 key 获取失败")
-            logger.debug(
-                "网易云扫码登录二维码 key 获取失败: code=%s message=%s",
-                key_payload.get("code"),
-                message,
-            )
-            return JSONResponse({"ok": False, "error": message}, status_code=502)
-
-        qr_payload, _ = await asyncio.to_thread(
-            _netease_api_get,
-            base_url,
-            "/login/qr/create",
-            params=_netease_timestamp_params({
-                "key": unikey,
-                "qrimg": "true",
-            }),
-        )
-        qr_data = _netease_response_data(qr_payload)
-        qrimg = str(qr_data.get("qrimg") or qr_payload.get("qrimg") or "").strip()
-        qrurl = str(qr_data.get("qrurl") or qr_payload.get("qrurl") or "").strip()
-        if qrimg and not qrimg.startswith("data:"):
-            qrimg = f"data:image/png;base64,{qrimg}"
-        if not qrimg and not qrurl:
-            message = _netease_login_message(qr_payload, "二维码生成失败")
-            logger.debug(
-                "网易云扫码登录二维码响应缺少字段: key=%s qrimg_present=%s qrurl_present=%s message=%s",
-                _mask_debug_token(unikey),
-                bool(qrimg),
-                bool(qrurl),
-                message,
-            )
-            return JSONResponse({"ok": False, "error": message}, status_code=502)
-
-        logger.debug(
-            "网易云扫码登录二维码刷新成功: key=%s qrimg_len=%s qrurl_len=%s",
-            _mask_debug_token(unikey),
-            len(qrimg),
-            len(qrurl),
-        )
+            return JSONResponse({"ok": False, "error": "二维码 key 获取失败"}, status_code=502)
+        qr_payload, _ = await _netease_api_get(base_url, "/login/qr/create", params={"key": unikey})
+        qrurl = str((qr_payload.get("data") or {}).get("qrurl") or "").strip()
+        if not qrurl:
+            return JSONResponse({"ok": False, "error": "二维码生成失败"}, status_code=502)
         return JSONResponse({
             "ok": True,
             "base_url": base_url,
             "key": unikey,
-            "qrimg": qrimg,
+            "qrimg": await asyncio.to_thread(_make_qr_data_uri, qrurl),
             "qrurl": qrurl,
             "message": "二维码已刷新",
         })
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    except RequestsException as exc:
+    except (HttpClientError, TimeoutError) as exc:
         logger.warning("网易云扫码登录二维码请求失败: %s", exc)
         return JSONResponse({"ok": False, "error": f"网易云 API 请求失败: {exc}"}, status_code=502)
     except Exception as exc:
@@ -245,14 +413,13 @@ async def admin_netease_login_qr_check(request: Request):
     try:
         base_url = _normalize_netease_base_url(body.get("base_url"))
         logger.debug("网易云扫码登录轮询开始: key=%s base_url=%s", _mask_debug_token(key), base_url)
-        payload, response = await asyncio.to_thread(
-            _netease_api_get,
+        payload, response = await _netease_api_get(
             base_url,
             "/login/qr/check",
-            params=_netease_timestamp_params({"key": key}),
+            params={"key": key},
         )
-        code = _netease_qr_code(payload)
-        message = _netease_login_message(payload)
+        code = int(payload.get("code") or 0)
+        message = str(payload.get("message") or payload.get("msg") or "")
         status_map = {
             800: "expired",
             801: "waiting",
@@ -275,7 +442,7 @@ async def admin_netease_login_qr_check(request: Request):
             "message": message,
         }
         if code == 803:
-            cookie = _cookie_from_response(payload, response)
+            cookie = _cookie_pairs_from_response(response)
             if not cookie:
                 return JSONResponse(
                     {"ok": False, "error": "扫码成功但网易云 API 未返回 Cookie"},
@@ -283,7 +450,7 @@ async def admin_netease_login_qr_check(request: Request):
                 )
             result["cookie"] = cookie
             try:
-                account_status = await asyncio.to_thread(_netease_account_status, base_url, cookie)
+                account_status = await _netease_account_status(base_url, cookie)
                 if account_status.get("logged_in"):
                     result["profile"] = account_status.get("profile")
                     logger.debug(
@@ -305,7 +472,7 @@ async def admin_netease_login_qr_check(request: Request):
         return JSONResponse(result)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    except RequestsException as exc:
+    except (HttpClientError, TimeoutError) as exc:
         logger.warning("网易云扫码登录状态检查失败: %s", exc)
         return JSONResponse({"ok": False, "error": f"网易云 API 请求失败: {exc}"}, status_code=502)
     except Exception as exc:
@@ -314,13 +481,13 @@ async def admin_netease_login_qr_check(request: Request):
 
 
 @router.get("/admin/api/netease/account")
-def admin_netease_account():
+async def admin_netease_account():
     """返回当前配置 Cookie 对应的网易云账号信息。"""
     try:
         base_url = _normalize_netease_base_url(cfg.NETEASE_CLOUD.get("base_url"))
         cookie = str(cfg.NETEASE_CLOUD.get("cookie") or "")
         logger.debug("网易云账号状态接口请求: base_url=%s %s", base_url, _cookie_debug_summary(cookie))
-        status = _netease_account_status(base_url, cookie)
+        status = await _netease_account_status(base_url, cookie)
         if status.get("logged_in"):
             logger.debug("网易云账号状态接口响应: logged_in=True %s", _debug_profile_text(status.get("profile")))
         else:
@@ -328,7 +495,7 @@ def admin_netease_account():
         return JSONResponse(status)
     except ValueError as exc:
         return JSONResponse({"ok": True, "logged_in": False, "message": str(exc)})
-    except RequestsException as exc:
+    except (HttpClientError, TimeoutError) as exc:
         logger.warning("网易云账号状态查询失败: %s", exc)
         return JSONResponse({"ok": True, "logged_in": False, "message": f"网易云 API 请求失败: {exc}"})
     except Exception as exc:
@@ -341,7 +508,7 @@ async def admin_bilibili_login_qr():
     """创建 B 站扫码登录二维码。"""
     try:
         logger.debug("B 站扫码登录二维码刷新请求开始")
-        payload, _ = await asyncio.to_thread(_bilibili_api_get, _BILIBILI_QR_GENERATE_PATH)
+        payload, _ = await _bilibili_api_get(_BILIBILI_QR_GENERATE_PATH)
         if int(payload.get("code", -1)) != 0:
             message = _bilibili_login_message(payload, "二维码生成失败")
             logger.debug("B 站扫码登录二维码刷新失败: code=%s message=%s", payload.get("code"), message)
@@ -372,7 +539,7 @@ async def admin_bilibili_login_qr():
             "qrurl": qrurl,
             "message": "二维码已刷新",
         })
-    except RequestsException as exc:
+    except (HttpClientError, TimeoutError) as exc:
         logger.warning("B 站扫码登录二维码请求失败: %s", exc)
         return JSONResponse({"ok": False, "error": f"B 站 API 请求失败: {exc}"}, status_code=502)
     except Exception as exc:
@@ -391,8 +558,7 @@ async def admin_bilibili_login_qr_check(request: Request):
 
     try:
         logger.debug("B 站扫码登录轮询开始: key=%s", _mask_debug_token(key))
-        payload, response = await asyncio.to_thread(
-            _bilibili_api_get,
+        payload, response = await _bilibili_api_get(
             _BILIBILI_QR_POLL_PATH,
             params={"qrcode_key": key},
         )
@@ -437,7 +603,7 @@ async def admin_bilibili_login_qr_check(request: Request):
                 )
             result["cookie"] = cookie
             try:
-                account_status = await asyncio.to_thread(_bilibili_account_status, cookie)
+                account_status = await _bilibili_account_status(cookie)
                 if account_status.get("logged_in"):
                     result["profile"] = account_status.get("profile")
                     logger.debug(
@@ -457,7 +623,7 @@ async def admin_bilibili_login_qr_check(request: Request):
                 result["profile_message"] = f"账号信息查询失败: {exc}"
             result["message"] = message or "登录成功"
         return JSONResponse(result)
-    except RequestsException as exc:
+    except (HttpClientError, TimeoutError) as exc:
         logger.warning("B 站扫码登录状态检查失败: %s", exc)
         return JSONResponse({"ok": False, "error": f"B 站 API 请求失败: {exc}"}, status_code=502)
     except Exception as exc:
@@ -466,18 +632,18 @@ async def admin_bilibili_login_qr_check(request: Request):
 
 
 @router.get("/admin/api/bilibili/account")
-def admin_bilibili_account():
+async def admin_bilibili_account():
     """返回当前配置 Cookie 对应的 B 站账号信息。"""
     try:
         cookie = str(cfg.BILIBILI_MUSIC_CONFIG.get("cookie") or "")
         logger.debug("B 站账号状态接口请求: %s", _cookie_debug_summary(cookie))
-        result = _bilibili_account_status(cookie)
+        result = await _bilibili_account_status(cookie)
         if result.get("logged_in"):
             logger.debug("B 站账号状态接口响应: logged_in=True %s", _debug_profile_text(result.get("profile")))
         else:
             logger.debug("B 站账号状态接口响应: logged_in=False message=%s", result.get("message", ""))
         return JSONResponse(result)
-    except RequestsException as exc:
+    except (HttpClientError, TimeoutError) as exc:
         logger.warning("B 站账号状态查询失败: %s", exc)
         return JSONResponse({"ok": True, "logged_in": False, "message": f"B 站 API 请求失败: {exc}"})
     except Exception as exc:
@@ -486,32 +652,54 @@ def admin_bilibili_account():
 
 
 @router.post("/admin/api/config/reset")
-async def admin_reset_config_overrides():
+async def admin_reset_config_overrides(request: Request, runtime: WebRuntimeDep):
+    previous_admin_path = cfg.admin_path()
     try:
-        await asyncio.to_thread(cfg.reload_config_from_file)
+        changed = await asyncio.to_thread(cfg.reload_config_from_file)
     except Exception as exc:
-        return JSONResponse({"ok": False, "error": f"重新加载 config.py 失败: {exc}"}, status_code=500)
+        return JSONResponse({"ok": False, "error": f"重新加载 {cfg.CONFIG_SOURCE_NAME} 失败: {exc}"}, status_code=500)
 
-    import web.web_player as web_player
-    await web_player.reset_redis(force=True)
-    _set_liked_ids_cache([])
-    try:
-        music_runtime = await web_player.refresh_music_platforms()
-    except Exception as exc:
-        logger.debug("重置配置后刷新音乐平台失败: %s", exc)
-        music_runtime = {"available": False, "error": str(exc)}
-    cfg.refresh_runtime_dependents({"redis", "web_player"})
-    _sync_sdk_announcement_style()
-    manager = _playing_state_manager()
-    synced = await manager.apply_config(force=True)
-    warning = "" if synced else manager.snapshot()["sync_summary"]
-    return JSONResponse({
-        "ok": True,
-        "config_source": "config.py",
-        "message": f"已从 config.py 重新加载。{warning}" if warning else "已从 config.py 重新加载",
+    errors: list[str] = []
+    synced = await _sync_runtime_after_config_change(
+        set(changed),
+        runtime,
+        errors=errors,
+        full_reload=True,
+    )
+    warning = synced["sync_warning"]
+    web_listen = synced["web_listen"]
+    oopz_proxy = synced["oopz_proxy"]
+    restart_hint = _restart_hint_for(web_listen, oopz_proxy)
+    base_message = f"已从 {cfg.CONFIG_SOURCE_NAME} 重新加载"
+    suffixes = [part for part in (warning, restart_hint) if part]
+    full_message = "。".join([base_message, *suffixes]) if suffixes else base_message
+
+    runtime_payload: dict[str, Any] = {
+        "music_area": await _music_area_context(),
+        "music_platforms": synced["music_platforms"],
+        "playing_state": synced["playing_state"],
+        "web_listen": web_listen,
+        "oopz_proxy": oopz_proxy,
+    }
+    if synced["area_join_notify"] is not None:
+        runtime_payload["area_join_notify"] = synced["area_join_notify"]
+
+    response = JSONResponse({
+        "ok": len(errors) == 0,
+        "errors": errors,
+        "config_source": cfg.CONFIG_SOURCE_NAME,
+        "env_locked": cfg.env_locked_fields(),
+        "message": full_message,
         "sync_warning": warning,
-        "music_platforms": music_runtime,
+        "restart_required": synced["restart_required"],
+        "restart_fields": synced["restart_fields"],
+        "music_platforms": synced["music_platforms"],
+        "config": cfg.config_snapshot(),
+        "schema": cfg.config_field_schema(),
+        "runtime": runtime_payload,
     })
+    _migrate_admin_session_cookie(request, response, previous_admin_path)
+    return response
 
 
 def _parse_oopz_login_payload(body: dict[str, Any]) -> tuple[str, str, float]:
@@ -553,8 +741,11 @@ async def admin_oopz_login(request: Request):
     async with _oopz_login_lock:
         try:
             credentials = await login_with_password(phone, password, timeout=timeout)
-            saved = await persist_credentials(credentials)
-            runtime = await _refresh_oopz_runtime(credentials)
+            runtime, saved = await _refresh_oopz_runtime(
+                credentials,
+                persist=partial(persist_credentials, login_phone=phone),
+                login_account=(phone, password),
+            )
             return JSONResponse({
                 "ok": True,
                 "saved": saved,

@@ -1,28 +1,40 @@
-"""域上下文解析与后台成员列表缓存。"""
-
 from __future__ import annotations
 
 import time
 
-import web.web_player_config as cfg
-from app.infrastructure.member_cache import (
+import web.config as cfg
+from core.logger import get_logger
+from music import PlaybackAreaResolver, PlaybackAreaUnavailable
+from storage.cache import (
     MEMBERS_RESP_TTL as _MEMBERS_RESP_TTL,
 )
-from app.infrastructure.member_cache import (
+from storage.cache import (
     invalidate_members_cache,
 )
-from app.infrastructure.member_cache import (
+from storage.cache import (
     members_response_cache as _members_resp_cache,
 )
-from app.services.playback import PlaybackAreaResolver, PlaybackAreaUnavailable
-from core.logger_config import get_logger
-from web.web_link_token import get_active_area
+from web.link_token import get_active_area, set_active_area
+from web.runtime import current_runtime
 
 from ._runtime import _get_redis, _get_sender
 
 logger = get_logger("WebPlayerAdmin")
 
 _resolved_area_cache: dict = {"value": "", "ts": 0.0}
+
+
+async def _forget_area(area: str) -> None:
+    if _resolved_area_cache["value"] == area:
+        _resolved_area_cache.update(value="", ts=0.0)
+    runtime = current_runtime()
+    if runtime.oopz_client is not None:
+        runtime.oopz_client.forget_voice_channels(area)
+    if runtime.music is not None:
+        await runtime.music.forget_area(area)
+    redis = await _get_redis()
+    if await get_active_area(redis) == area:
+        await set_active_area("", redis)
 
 
 def _resolve_area() -> str:
@@ -48,8 +60,9 @@ async def _resolve_area_async() -> str:
     if not sender:
         return ""
     try:
-        areas = await sender.bot.areas.get_joined_areas()
-        if areas:
+        request_bot = sender.bot
+        areas = await request_bot.areas.get_joined_areas()
+        if areas and sender.bot is request_bot:
             resolved = areas[0].area_id.strip()
             if resolved:
                 _resolved_area_cache.update(value=resolved, ts=time.time())
@@ -69,10 +82,26 @@ async def _music_area_context(redis_client=None) -> dict:
     except Exception:
         logger.debug("读取活跃域失败，继续尝试默认域/自动探测", exc_info=True)
 
+    configured_area = default_area
+    joined_area = ""
+    sender = _get_sender()
+    if not active_area and default_area and sender:
+        from web.admin.members import _joined_areas
+
+        try:
+            areas = await _joined_areas(sender)
+            if all(item["id"] != default_area for item in areas):
+                default_area = ""
+                joined_area = areas[0]["id"] if areas else ""
+        except Exception:
+            logger.debug("查询已加入的域失败，沿用配置的默认域", exc_info=True)
+    elif not active_area and not default_area:
+        joined_area = await _resolve_area_async()
+
     resolution = PlaybackAreaResolver(
         active_area_reader=lambda: active_area,
         default_area_reader=lambda: default_area,
-        joined_area_reader=_resolve_area,
+        joined_area_reader=lambda: joined_area,
     ).admin()
     area = resolution.value
     source = resolution.source
@@ -88,7 +117,7 @@ async def _music_area_context(redis_client=None) -> dict:
         "area": area,
         "source": source,
         "source_text": source_text,
-        "default_area": default_area,
+        "default_area": configured_area,
         "active_area": active_area,
     }
 

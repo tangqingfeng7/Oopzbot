@@ -1,5 +1,3 @@
-"""程序入口。"""
-
 import asyncio
 import os
 import sys
@@ -9,15 +7,17 @@ if sys.platform == "win32":
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
-from core.logger_config import enable_file_logging
+from core.logger import enable_file_logging
 
 enable_file_logging()
 
-from app.bootstrap import BotApplication
-from app.runtime import apply_runtime_overrides, validate_runtime_config
+from app.bootstrap import BotApplication  # noqa: E402
+from app.runtime import apply_runtime_overrides, validate_runtime_config  # noqa: E402
+from core.settings import migrate_legacy_config_files  # noqa: E402
 
 
 def main() -> None:
+    migrate_legacy_config_files()
     apply_runtime_overrides()
     validate_runtime_config()
     asyncio.run(BotApplication().run())

@@ -1,5 +1,3 @@
-"""后台总览与播放快照辅助：概览载荷、日志尾部、热门歌曲与队列快照。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -8,13 +6,26 @@ import re
 import time
 from collections import deque
 
-from core.database import MessageStatsDB, Statistics, db_connection
-from core.logger_config import get_logger
-from core.queue_manager import KEY_CURRENT, KEY_PLAY_STATE, KEY_QUEUE, _area_key
-from core.redis_protocol import RedisDataStore, redis_json_object
+from core.logger import get_logger
+from storage.database import Statistics, db_connection
+from storage.music_queue import ensure_queue_item_ids, queue_item_token
+from storage.redis_client import is_degraded
+from storage.redis_keys import (
+    CURRENT as KEY_CURRENT,
+)
+from storage.redis_keys import (
+    PLAY_STATE as KEY_PLAY_STATE,
+)
+from storage.redis_keys import (
+    QUEUE as KEY_QUEUE,
+)
+from storage.redis_keys import (
+    area_key as _area_key,
+)
+from storage.redis_protocol import RedisDataStore, redis_json_object
 
 from ._area import _music_area_context
-from ._runtime import _get_redis, _get_started_at
+from ._runtime import _get_plugin_runtime, _get_redis, _get_started_at
 
 logger = get_logger("WebPlayerAdmin")
 
@@ -27,6 +38,8 @@ async def _overview_payload() -> dict:
     area_context = await _music_area_context(r)
     try:
         await r.ping()
+        if is_degraded(r):
+            redis_status = "degraded_memory"
         area = area_context.get("area", "")
         if area:
             queue_len, current_raw, play_state_raw = await asyncio.gather(
@@ -59,12 +72,19 @@ async def _overview_payload() -> dict:
     except Exception as e:
         redis_status = f"error: {e}"
 
-    today, summary, today_messages, active_users = await asyncio.gather(
+    today, summary = await asyncio.gather(
         Statistics.get_today(),
         Statistics.get_summary(),
-        MessageStatsDB.get_today_total(),
-        MessageStatsDB.get_active_users_today(),
     )
+    runtime = _get_plugin_runtime()
+    stats_db = runtime.get_capability("message_stats") if runtime is not None else None
+    today_messages: int | None = None
+    active_users: int | None = None
+    if stats_db is not None:
+        today_messages, active_users = await asyncio.gather(
+            stats_db.get_today_total(),
+            stats_db.get_active_users_today(),
+        )
     return {
         "ok": True,
         "uptime_seconds": int(time.time() - _get_started_at()),
@@ -146,13 +166,8 @@ async def _top_songs_from_play_history(page: int = 1, page_size: int = 10) -> tu
     async with db_connection() as conn:
         async with conn.execute(
             """
-            SELECT COUNT(1) AS c
-            FROM (
-                SELECT sc.song_id
-                FROM play_history ph
-                LEFT JOIN song_cache sc ON sc.id = ph.song_cache_id
-                GROUP BY sc.song_id, sc.song_name, sc.artist, sc.album
-            ) t
+            SELECT COUNT(DISTINCT ph.song_cache_id) AS c
+            FROM play_history ph
             """
         ) as cursor:
             total_row = await cursor.fetchone()
@@ -161,6 +176,7 @@ async def _top_songs_from_play_history(page: int = 1, page_size: int = 10) -> tu
             """
             SELECT
                 sc.song_id AS song_id,
+                COALESCE(sc.platform, ph.platform, '') AS platform,
                 COALESCE(sc.song_name, '') AS song_name,
                 COALESCE(sc.artist, '') AS artist,
                 COALESCE(sc.album, '') AS album,
@@ -168,8 +184,8 @@ async def _top_songs_from_play_history(page: int = 1, page_size: int = 10) -> tu
                 MAX(ph.played_at) AS last_played_at
             FROM play_history ph
             LEFT JOIN song_cache sc ON sc.id = ph.song_cache_id
-            GROUP BY sc.song_id, sc.song_name, sc.artist, sc.album
-            ORDER BY play_count DESC, last_played_at DESC
+            GROUP BY ph.song_cache_id
+            ORDER BY play_count DESC, last_played_at DESC, MAX(ph.id) DESC
             LIMIT ? OFFSET ?
             """,
             (page_size, offset),
@@ -178,12 +194,31 @@ async def _top_songs_from_play_history(page: int = 1, page_size: int = 10) -> tu
     return [dict(r) for r in rows], total
 
 
-async def _queue_snapshot(redis_client: RedisDataStore, area: str = "") -> list[dict]:
+async def _top_song_leader_plays() -> int:
+    async with (
+        db_connection() as conn,
+        conn.execute(
+            """
+            SELECT COUNT(ph.id) AS c
+            FROM play_history ph
+            GROUP BY ph.song_cache_id
+            ORDER BY c DESC
+            LIMIT 1
+            """
+        ) as cursor,
+    ):
+        row = await cursor.fetchone()
+    return int(row["c"] if row else 0)
+
+
+async def _queue_snapshot(
+    redis_client: RedisDataStore, area: str = "", *, start: int = 0, end: int = -1,
+) -> list[dict]:
     if not str(area or "").strip():
         return []
-    items = await redis_client.lrange(_area_key(KEY_QUEUE, area), 0, -1)
+    items = await ensure_queue_item_ids(redis_client, _area_key(KEY_QUEUE, area), start, end)
     queue: list[dict] = []
-    for i, item in enumerate(items):
+    for i, item in enumerate(items, start):
         try:
             song = redis_json_object(item, field="队列歌曲")
         except Exception as e:
@@ -196,6 +231,7 @@ async def _queue_snapshot(redis_client: RedisDataStore, area: str = "") -> list[
             "artists": song.get("artists", ""),
             "album": song.get("album", ""),
             "durationText": song.get("durationText") or song.get("duration", ""),
+            "item_token": queue_item_token(item, song),
         })
     return queue
 

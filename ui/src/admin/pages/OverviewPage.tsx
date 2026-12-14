@@ -2,15 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { ChevronRight } from "lucide-react";
 import { AnimatedNumber, EdButton } from "../components/EditorialPrimitives";
-import { adminUrl, apiReq, formatDuration } from "../lib/api";
+import { adminUrl, apiReq, formatDuration, notifyAdminUnauthorized } from "../lib/api";
 import { useApp } from "../lib/context";
 
 interface OverviewData {
   redis?: string;
   uptime_seconds?: number;
   queue_length?: number;
-  today_messages?: number;
-  active_users_today?: number;
+  today_messages?: number | null;
+  active_users_today?: number | null;
   statistics_summary?: { total_plays?: number };
 }
 
@@ -108,6 +108,8 @@ export function OverviewPage() {
   const [pulseSeq, setPulseSeq] = useState(0);
   const esRef = useRef<EventSource | null>(null);
   const reconnectRef = useRef<number | null>(null);
+  const streamActiveRef = useRef(false);
+  const retryDelayRef = useRef(1500);
 
   const loadOnce = useCallback(async () => {
     const res = await apiReq<OverviewData>("/admin/api/overview");
@@ -117,6 +119,7 @@ export function OverviewPage() {
   }, [setStatus]);
 
   const stopStream = useCallback(() => {
+    streamActiveRef.current = false;
     if (reconnectRef.current) {
       window.clearTimeout(reconnectRef.current);
       reconnectRef.current = null;
@@ -129,11 +132,16 @@ export function OverviewPage() {
 
   const startStream = useCallback(() => {
     stopStream();
+    streamActiveRef.current = true;
+    retryDelayRef.current = 1500;
     setStatus("连接中", "warning");
     const connect = () => {
+      if (!streamActiveRef.current) return;
       const es = new EventSource(adminUrl("/admin/api/overview/stream"), { withCredentials: true });
       esRef.current = es;
       es.addEventListener("overview", (ev) => {
+        if (!streamActiveRef.current) return;
+        retryDelayRef.current = 1500;
         try {
           const parsed = JSON.parse((ev as MessageEvent).data || "{}");
           setData(parsed);
@@ -145,9 +153,29 @@ export function OverviewPage() {
       });
       es.onerror = () => {
         es.close();
-        esRef.current = null;
+        if (esRef.current === es) {
+          esRef.current = null;
+        }
+        if (!streamActiveRef.current) return;
         setStatus("重连中", "warning");
-        reconnectRef.current = window.setTimeout(connect, 1400);
+        void fetch(adminUrl("/admin/api/me"), { credentials: "include", cache: "no-store" })
+          .then((resp) => {
+            if (!streamActiveRef.current) return;
+            if (resp.status === 401 || resp.status === 404) {
+              stopStream();
+              notifyAdminUnauthorized();
+              return;
+            }
+            const delay = retryDelayRef.current;
+            retryDelayRef.current = Math.min(delay * 2, 10000);
+            reconnectRef.current = window.setTimeout(connect, delay);
+          })
+          .catch(() => {
+            if (!streamActiveRef.current) return;
+            const delay = retryDelayRef.current;
+            retryDelayRef.current = Math.min(delay * 2, 10000);
+            reconnectRef.current = window.setTimeout(connect, delay);
+          });
       };
     };
     connect();
@@ -220,7 +248,11 @@ export function OverviewPage() {
                 color: data.redis === "connected" ? "var(--ok)" : "var(--ink)",
               }}
             >
-              {data.redis === "connected" ? "已连接" : data.redis || "—"}
+              {data.redis === "connected"
+                ? "已连接"
+                : data.redis === "degraded_memory"
+                  ? "内存队列（降级）"
+                  : data.redis || "—"}
             </div>
           </motion.div>
 
@@ -247,24 +279,35 @@ export function OverviewPage() {
         </section>
       </div>
 
-      <div className="ed-grid ed-grid--overview-bottom">
-        <motion.section {...cardMotion(4)} className="ed-cell ed-cell--hover">
-          <div className="ed-label">
-            <span>今日消息</span>
-          </div>
-          <div className="ed-num-lg">
-            <AnimatedNumber value={Number(data.today_messages ?? 0)} />
-          </div>
-        </motion.section>
+      <div
+        className="ed-grid ed-grid--overview-bottom"
+        style={
+          data.today_messages == null && data.active_users_today == null
+            ? { gridTemplateColumns: "1fr" }
+            : undefined
+        }
+      >
+        {data.today_messages != null && (
+          <motion.section {...cardMotion(4)} className="ed-cell ed-cell--hover">
+            <div className="ed-label">
+              <span>今日消息</span>
+            </div>
+            <div className="ed-num-lg">
+              <AnimatedNumber value={Number(data.today_messages)} />
+            </div>
+          </motion.section>
+        )}
 
-        <motion.section {...cardMotion(5)} className="ed-cell ed-cell--hover">
-          <div className="ed-label">
-            <span>今日活跃</span>
-          </div>
-          <div className="ed-num-lg">
-            <AnimatedNumber value={Number(data.active_users_today ?? 0)} />
-          </div>
-        </motion.section>
+        {data.active_users_today != null && (
+          <motion.section {...cardMotion(5)} className="ed-cell ed-cell--hover">
+            <div className="ed-label">
+              <span>今日活跃</span>
+            </div>
+            <div className="ed-num-lg">
+              <AnimatedNumber value={Number(data.active_users_today)} />
+            </div>
+          </motion.section>
+        )}
 
         <motion.section {...cardMotion(6)} className="ed-cell">
           <div className="ed-label">

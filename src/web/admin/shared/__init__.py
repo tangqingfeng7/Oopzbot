@@ -1,36 +1,33 @@
-"""管理后台共享依赖和辅助函数。
-
-历史上这些工具集中在单个 ``web/admin/shared.py``（1100+ 行）；现按主题拆分为
-子模块（运行时访问器 / OOPZ 热更新 / 域上下文 / 调试工具 / 网易云 / B 站 /
-页面渲染 / 会话令牌 / 概览快照），这里把它们重新聚合到包命名空间，并保留被各
-路由模块依赖的领域聚合符号（如 ``cfg``、``Statistics``、``RequestsException``
-等）。标准库 / ``typing`` / ``fastapi`` 等通用依赖不再经此转发，由各消费方直接导入。
-"""
 # pyright: reportMissingModuleSource=false
 
 from __future__ import annotations
 
-from requests import RequestException as RequestsException
+from aiohttp import ClientError as HttpClientError
 
-import web.web_player_config as cfg
-from core.database import (
+import web.config as cfg
+from core.logger import get_logger
+from oopz.name_resolver import get_resolver
+from storage.cache import TtlCache
+from storage.database import (
     DB_PATH,
-    MessageStatsDB,
     SongCache,
     Statistics,
     db_connection,
 )
-from core.logger_config import get_logger
-from core.queue_manager import (
-    KEY_CURRENT,
-    KEY_PLAY_STATE,
-    KEY_QUEUE,
-    _area_key,
-    get_redis_client,
+from storage.redis_client import get_redis_client
+from storage.redis_keys import (
+    CURRENT as KEY_CURRENT,
 )
-from core.ttl_cache import TtlCache
-from oopz.name_resolver import get_resolver
-from web.web_link_token import (
+from storage.redis_keys import (
+    PLAY_STATE as KEY_PLAY_STATE,
+)
+from storage.redis_keys import (
+    QUEUE as KEY_QUEUE,
+)
+from storage.redis_keys import (
+    area_key as _area_key,
+)
+from web.link_token import (
     clear_token,
     ensure_token,
     get_active_area,
@@ -56,21 +53,16 @@ from ._bilibili import (
     _bilibili_login_message,
     _bilibili_qr_code,
     _bilibili_response_data,
-    _make_qr_data_uri,
 )
 from ._debug import (
     _cookie_debug_summary,
+    _cookie_pairs_from_response,
     _debug_profile_text,
     _mask_debug_token,
 )
 from ._netease import (
-    _cookie_from_response,
     _netease_account_status,
     _netease_api_get,
-    _netease_login_message,
-    _netease_qr_code,
-    _netease_response_data,
-    _netease_timestamp_params,
     _normalize_netease_base_url,
 )
 from ._oopz import (
@@ -80,6 +72,7 @@ from ._oopz import (
 from ._pages import (
     _render_admin_page,
 )
+from ._qr import _make_qr_data_uri
 from ._requests import read_json_body
 from ._runtime import (
     _add_song_to_queue,
@@ -101,6 +94,7 @@ from ._snapshots import (
     _overview_payload,
     _queue_snapshot,
     _tail_file,
+    _top_song_leader_plays,
     _top_songs_from_play_history,
 )
 
@@ -114,8 +108,7 @@ __all__ = [
     "KEY_QUEUE",
     "_BILIBILI_QR_GENERATE_PATH",
     "_BILIBILI_QR_POLL_PATH",
-    "MessageStatsDB",
-    "RequestsException",
+    "HttpClientError",
     "SongCache",
     "Statistics",
     "TtlCache",
@@ -130,7 +123,7 @@ __all__ = [
     "_bilibili_response_data",
     "_clear_admin_session_token",
     "_cookie_debug_summary",
-    "_cookie_from_response",
+    "_cookie_pairs_from_response",
     "_current_song_snapshot",
     "_debug_profile_text",
     "_execute_control_action",
@@ -147,10 +140,6 @@ __all__ = [
     "_music_area_context",
     "_netease_account_status",
     "_netease_api_get",
-    "_netease_login_message",
-    "_netease_qr_code",
-    "_netease_response_data",
-    "_netease_timestamp_params",
     "_normalize_netease_base_url",
     "_oopz_login_lock",
     "_overview_payload",
@@ -166,6 +155,7 @@ __all__ = [
     "_set_admin_session_token",
     "_set_liked_ids_cache",
     "_tail_file",
+    "_top_song_leader_plays",
     "_top_songs_from_play_history",
     "cfg",
     "clear_token",

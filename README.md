@@ -95,13 +95,12 @@ chmod +x deploy.sh
 ```
 
 脚本会依次建好虚拟环境、装 Python 依赖和浏览器、生成配置文件、校验前端与屏幕共享网页产物、检查并安装 Redis
-与网易云音乐 API，然后问一次 Oopz 账号密码。首次运行会过一遍可选配置（后台密码、声网屏幕共享、
+与网易云音乐服务 `ncm-server`，然后问一次 Oopz 账号密码。首次运行会过一遍可选配置（后台密码、声网屏幕共享、
 网易云 Cookie、代理、管理员 UID），每项都能直接回车跳过。Oopz 密码、后台管理密码、网易云 Cookie 与
-App Certificate 均使用不回显输入，不会打印到部署日志；Docker 兜底启动的 Redis 与网易云 API 容器默认仅绑定 `127.0.0.1`。
+App Certificate 均使用不回显输入，不会打印到部署日志。部署脚本启动的 Redis 容器与本机网易云服务默认仅绑定 `127.0.0.1`。
 
-装不上的东西一律降级：没有 Redis 就用内存队列（重启后队列丢失），但屏幕共享会为保护权限状态而停用；
-没有网易云 API 就没有点歌，没有浏览器就没有语音——其余功能照常。只有缺少
-Oopz 凭据会拦住启动。
+缺少 Redis 时使用内存队列，重启后队列会清空，屏幕共享也会停用。网易云点歌需要网易云 API。
+语音推流需要允许出站 UDP。Chromium 供插件截图和网页凭据工具使用。
 
 常用参数：
 
@@ -116,39 +115,37 @@ Oopz 凭据会拦住启动。
 
 - Python 3.10+
 - Redis（可选：连不上会自动退到内存队列，但屏幕共享会停用）
-- Node.js 18+（非 Docker 部署时仅用于网易云音乐 API；管理后台、Web 播放器与屏幕共享均使用仓库内已编译产物，仅修改前端源码时需要构建）
-- Chrome / Edge 或 Playwright Chromium（语音频道播放会用到）
+- Node.js 18+（仅本机构建 `ui/` 前端时需要，Docker 会在构建镜像时编译前端）
+- 语音频道播放需要出站 UDP，截图插件和网页凭据工具需要 Playwright Chromium
 
 ### 复制配置文件
 
 Windows PowerShell：
 
 ```powershell
-Copy-Item config.example.py config.py
-Copy-Item private_key.example.py private_key.py
+Copy-Item config/settings.example.yaml config/settings.yaml
 ```
 
 Linux / macOS：
 
 ```bash
-cp config.example.py config.py
-cp private_key.example.py private_key.py
+cp config/settings.example.yaml config/settings.yaml
 ```
 
-先把配置文件准备好，后面再写入 Oopz 凭据。
+先准备好 `config/settings.yaml`，后面再填 Oopz 凭据（RSA 私钥会自动写到 `config/private_key.pem`；如果以前用的是老版 `config.py` / `private_key.py`，首次启动会自动迁过来，不用重填）。
 
 ### 获取 Oopz 凭据
 
-账号密码登录是主要登录方式。
+**首次启动**
 
-**主要方式：管理后台账号密码登录**
+使用一键部署脚本时，按提示填写 Oopz 账号和密码。手动部署时，先在 `config/settings.yaml` 的 `oopz` 段填写 `login_phone` 和 `login_password`。Bot 启动时会刷新凭据并连接 Oopz。
 
-可以直接在 `config.py` 的 `OOPZ_CONFIG` 里填写 `login_phone` 和 `login_password`。Bot 启动时会先用这两项刷新 Oopz 凭据，再继续连接 Oopz。
+**在管理后台更新凭据**
 
-也可以先把 Bot 跑起来，再在后台里补齐 Oopz 凭据。打开管理后台的配置页，在“OOPZ 与网易云”里填写 Oopz 账号和密码，点击“登录并获取”。后台会先调用 Oopz 登录接口直接获取凭据；如果接口登录遇到网络或响应异常，会自动回退到浏览器登录方式。成功后会自动保存：
+Bot 运行后，打开管理后台的配置页，在“音乐与平台 → OOPZ 与代理”里填写 Oopz 账号和密码，点击“登录并获取”。后台通过 SDK 调用 Oopz 登录接口，失败时显示具体原因。成功后会更新这两个文件。
 
-- `config.py`：写入 `app_version`、`device_id`、`person_uid`、`jwt_token`
-- `private_key.py`：写入 RSA 私钥
+- `config/settings.yaml`：写入 `oopz.app_version`、`device_id`、`person_uid`、`jwt_token`
+- `config/private_key.pem`：写入 RSA 私钥（PEM 格式）
 
 这个方式对应 SDK 的 `oopz_sdk.auth.password_login` 和管理端的 `/admin/api/oopz/login`，返回给页面的 Token 和私钥只展示脱敏状态。
 
@@ -166,7 +163,7 @@ python tools/credential_tool.py
 python tools/credential_tool.py --save
 ```
 
-这个方式会从网页请求和 WebSocket 认证里提取 `person_uid`、`device_id`、`jwt_token`，并导出 RSA 私钥。详细说明见 [凭据获取工具](docs/credential-tool.md)。
+这个方式会从网页请求和 WebSocket 认证里提取 `person_uid`、`device_id`、`jwt_token`，并导出 RSA 私钥到 `config/private_key.pem`。详细说明见 [凭据获取工具](docs/credential-tool.md)。
 
 平台接口和 OneBot v11 由安装版 `oopz-sdk` 提供，随 `requirements.txt` 安装。
 
@@ -176,17 +173,14 @@ python tools/credential_tool.py --save
 
 ```powershell
 pip install -r requirements.txt
+# 可选，供截图插件和网页凭据工具使用
 python -m playwright install chromium
 
-git clone https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git NeteaseCloudMusicApi
-Set-Location NeteaseCloudMusicApi
-npm install
-node app.js
-```
+# 编译管理后台与 Web 播放器前端
+npm --prefix ui ci
+npm --prefix ui run build
 
-另开一个 PowerShell，回到项目根目录启动 Bot：
-
-```powershell
+python tools/install_ncm.py
 python main.py
 ```
 
@@ -198,15 +192,14 @@ python main.py
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+# 可选，供截图插件和网页凭据工具使用
 python -m playwright install --with-deps chromium
 
-git clone https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git NeteaseCloudMusicApi
-(cd NeteaseCloudMusicApi && npm install && node app.js &)
-```
+# 编译管理后台与 Web 播放器前端
+npm --prefix ui ci
+npm --prefix ui run build
 
-回到项目根目录启动 Bot：
-
-```bash
+python tools/install_ncm.py
 python main.py
 ```
 
@@ -223,13 +216,15 @@ CLASH_SUBSCRIPTION_URL="https://example.com/clash.yaml" CLASH_AUTO_START=1 ./dep
 
 ### 网易云音乐 API
 
-非 Docker 部署需要准备网易云音乐 API。默认地址是 `http://localhost:3000`，首次使用需要登录网易云音乐，并把 Cookie 填到 `config.py`。
+点歌使用 [ncm-api-rs](https://github.com/SPlayer-Dev/ncm-api-rs) 的 HTTP 服务。部署脚本将 `ncm-server` 安装到 `bin/`。Bot 自动启动本机服务，退出时只关闭自己启动的进程。已有网易云 Cookie 可以继续使用，也可以在管理后台的「音乐与平台」扫码登录。
 
-如果想让 Bot 启动时自动启动网易云音乐 API，在 `config.py` 里配置：
-
-```python
-NETEASE_CLOUD["auto_start_path"] = "NeteaseCloudMusicApi"
+```yaml
+netease:
+  base_url: "http://127.0.0.1:3000"
+  auto_start_path: "bin"
 ```
+
+如果单独运行 `ncm-server`，把 `auto_start_path` 留空，并将 `base_url` 指向服务地址。Docker Compose 自带独立的 `netease-api` 服务。
 
 启动后可用这个地址检查 Bot 是否正常：
 
@@ -239,15 +234,11 @@ http://localhost:8080/health
 
 默认情况下，Web 播放器和管理后台也由 `8080` 端口提供。
 
-如果要接 OneBot v11 生态，在 `config.py` 中启用 `ONEBOT_V11_CONFIG["enabled"] = True` 后重启，默认监听 `127.0.0.1:6700`。详见 [SDK 内置 OneBot v11 适配](docs/onebot-v11.md)。
+如果要接 OneBot v11 生态，在 `config/settings.yaml` 中启用 `onebot_v11.enabled: true` 后重启，默认监听 `127.0.0.1:6700`。详见 [SDK 内置 OneBot v11 适配](docs/onebot-v11.md)。
 
 ## Docker 部署
 
-Docker 会一起启动 Bot、Redis、网易云音乐 API 和 Nginx。首次启动不能直接
-执行 `docker compose up`：需要先准备 `.env`、`config/runtime.py`、
-`config/private_key.py`、可写的数据/日志目录，以及
-`nginx/ssl/cert.pem` / `nginx/ssl/key.pem`。正式证书和仅供本机测试的
-自签名证书命令见 [快速开始](docs/quickstart.md#5-docker-部署)；准备完成后执行：
+Docker 会一起启动 Bot、Redis、网易云音乐 API 和 Nginx。打镜像时会自动把前端页面编好，最后跑起来的 Bot 容器里不带 Node.js。首次启动前先准备好 `.env`、`config/settings.yaml`、可写的数据/日志目录，以及 `nginx/ssl/cert.pem` / `nginx/ssl/key.pem`。正式证书和本机测试用的自签名证书命令见 [快速开始](docs/quickstart.md#5-docker-部署)；准备好后执行：
 
 ```shell
 docker compose up -d --build
@@ -266,18 +257,16 @@ docker compose up -d --build
 
 ## 插件扩展
 
-插件放在 `plugins/` 目录，推荐一个插件一个子目录。Bot 启动时会自动扫描加载。
+插件不再内置在主项目源码目录中，而是统一托管在云端插件仓库（默认 `tangqingfeng7/Oopzbot-plugins`），按需下载到 `data/plugins/`（可通过 `plugin_market.plugins_dir` 或环境变量 `BOT_PLUGINS_DIR` 改到任意外部目录；Docker / Sealos 现有 `data/` 持久化卷自动保留已装插件）。
 
-当前已有插件：
+官方云端插件仓库已收录：
 
-- 三角洲行动查询、日报、周报、资产、价格、推送
-- LOL 封号查询
-- LOL 战绩查询
-- Steam 游戏价格查询和降价提醒
-- Apex Legends 战绩与游戏信息查询
-- ARC Raiders 物品与掉率查询
+- 通用扩展：关键词回复（`keyword_reply`）、定时消息与提醒（`scheduler`）、活跃与点歌统计（`stats`）、网页屏幕共享（`screen_share`）、每日一句（`daily_speech`）
+- 游戏与查询：三角洲行动（`delta_force`）、LOL 封号查询（`lol_ban`）、LOL 战绩查询（`lol_fa8`）、Steam 查价与史低提醒（`steam_price`）、Apex Legends（`apex`）、ARC Raiders（`arc_raiders`）
 
-创建新插件：
+在管理后台「插件 → 插件市场」可直接搜索、安装、一键升级、卸载或配置自定义仓库源与加速镜像；也可在频道用管理员命令 `/pluginmarket`、`/installplugin <名>`、`/updateplugin <名|all>`、`/removeplugin <名>` 管理。
+
+创建本地插件骨架：
 
 ```powershell
 python tools/create_plugin_scaffold.py demo_plugin
@@ -285,14 +274,13 @@ python tools/create_plugin_scaffold.py demo_plugin
 
 贡献者文档：
 
-- [插件目录说明](plugins/README.md)：开发新插件的最短路径
-- [插件开发工作流](docs/plugin-development.md)：完整契约、脚手架和提交前检查
-- [插件配置目录](config/plugins/README.md)：运行配置与 `example.json` / `schema.json` 资产规则
+- [插件开发与云端仓库工作流](docs/plugin-development.md)：完整 SDK 契约、动态后台 UI 模块、打包与发布规范
+- [插件配置目录](config/plugins/README.md)：运行配置路径与动态 Schema 说明
 - [源码目录说明](src/README.md)：`src/` 各子目录的职责边界（前端源码与产物统一位于根目录 `ui/`）
 
 ## 注意事项
 
-- 不要提交真实的 `config.py`、`private_key.py`、Cookie、JWT、API Key。
+- 不要提交真实的 `config/settings.yaml`、`config/private_key.pem`、Cookie、JWT、API Key。
 - Token 过期时，程序可能可以启动，但 Bot 无法正常连接 Oopz，需要重新获取凭据。
 - 公开访问 Web 播放器或管理后台时，建议使用 HTTPS。
 - Redis、网易云音乐 API、Oopz 凭据都正常时，Bot 才能完整工作。

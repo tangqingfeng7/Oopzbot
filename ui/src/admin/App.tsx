@@ -10,7 +10,6 @@ import {
   type ToastItem,
 } from "./components/EditorialPrimitives";
 import {
-  adminUrl,
   apiReq,
   buildNavItems,
   pageKeyFromPath,
@@ -18,6 +17,8 @@ import {
   type PluginNavSeed,
 } from "./lib/api";
 import { AppContext, type StatusKind } from "./lib/context";
+import { DynamicPluginPage } from "./lib/pluginHost";
+import { errorMessage, type AdminAuthMeResponse, type AdminNavResponse } from "./lib/types";
 import { OverviewPage } from "./pages/OverviewPage";
 import { MusicPage } from "./pages/MusicPage";
 import { ConfigPage } from "./pages/ConfigPage";
@@ -27,12 +28,18 @@ import { AreasPage } from "./pages/AreasPage";
 import { ArticlesPage } from "./pages/ArticlesPage";
 import { PluginsPage } from "./pages/PluginsPage";
 import { SystemPage } from "./pages/SystemPage";
-import {
-  ActivityPage,
-  KeywordReplyPage,
-  SchedulerPage,
-  ScreenSharePage,
-} from "./pages/PluginPages";
+
+const BUILTIN_PAGE_KEYS = new Set([
+  "dashboard",
+  "music",
+  "config",
+  "stats",
+  "members",
+  "areas",
+  "articles",
+  "plugins",
+  "system",
+]);
 
 const pageVariants = {
   enter: (dir: number) => ({
@@ -117,13 +124,9 @@ export function App() {
 
   const refreshPluginNav = useCallback(async () => {
     try {
-      const resp = await fetch(adminUrl("/admin"), { credentials: "include", cache: "no-store" });
-      if (!resp.ok) return;
-      const html = await resp.text();
-      const match = html.match(/<script[^>]*id="pluginNavigation"[^>]*>([\s\S]*?)<\/script>/i);
-      if (match && match[1]) {
-        const parsed = JSON.parse(match[1]);
-        if (Array.isArray(parsed)) setPluginNav(parsed);
+      const data = await apiReq<AdminNavResponse>("/admin/api/nav");
+      if (Array.isArray(data.plugin_nav)) {
+        setPluginNav(data.plugin_nav);
       }
     } catch {
       // ignore
@@ -134,6 +137,11 @@ export function App() {
     (nextKey: string, push = true) => {
       const target = navItems.find((n) => n.key === nextKey);
       if (!target) return;
+      // 既非内置页也未声明动态前端模块的外部插件，直接跳到其独立地址
+      if (!BUILTIN_PAGE_KEYS.has(target.key) && !target.ui_module) {
+        window.location.assign(target.href);
+        return;
+      }
       const oldIdx = navItems.findIndex((n) => n.key === activeKey);
       const newIdx = navItems.findIndex((n) => n.key === nextKey);
       setDirection(newIdx >= oldIdx ? 1 : -1);
@@ -158,7 +166,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (authed && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCmdkOpen((o) => !o);
       } else if (authed && e.altKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
@@ -173,9 +181,22 @@ export function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, [authed, activeKey, navItems, navigate]);
 
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setCmdkOpen(false);
+      setAuthed(false);
+      setStatus("未登录", "warning");
+    };
+    window.addEventListener("oopz-admin-unauthorized", onUnauthorized);
+    return () => window.removeEventListener("oopz-admin-unauthorized", onUnauthorized);
+  }, [setStatus]);
+
   const checkAuth = useCallback(async () => {
     try {
-      await apiReq("/admin/api/me");
+      const me = await apiReq<AdminAuthMeResponse>("/admin/api/me");
+      if (Array.isArray(me.plugin_nav)) {
+        setPluginNav(me.plugin_nav);
+      }
       setAuthed(true);
       setStatus("在线", "success");
     } catch {
@@ -193,8 +214,8 @@ export function App() {
       setPwd("");
       toast("验证通过", "success");
       await checkAuth();
-    } catch (e: any) {
-      setLoginErr(e.message || "密码错误");
+    } catch (e: unknown) {
+      setLoginErr(errorMessage(e, "密码错误"));
       setShakeSeq((s) => s + 1);
     }
   };
@@ -221,18 +242,23 @@ export function App() {
       case "articles": return <ArticlesPage />;
       case "plugins": return <PluginsPage />;
       case "system": return <SystemPage />;
-      case "keyword-reply": return <KeywordReplyPage />;
-      case "scheduler": return <SchedulerPage />;
-      case "screen-share": return <ScreenSharePage />;
-      case "activity": return <ActivityPage />;
-      default: return <OverviewPage />;
+      default: {
+        const externalPlugin = navItems.find((n) => n.key === activeKey && n.isPlugin);
+        if (externalPlugin) {
+          return <DynamicPluginPage item={externalPlugin} />;
+        }
+        return <OverviewPage />;
+      }
     }
   };
 
+  const appContextValue = useMemo(
+    () => ({ navItems, hasPlugin, navigate, setStatus, toast, confirm, refreshPluginNav }),
+    [navItems, hasPlugin, navigate, setStatus, toast, confirm, refreshPluginNav]
+  );
+
   return (
-    <AppContext.Provider
-      value={{ navItems, hasPlugin, navigate, setStatus, toast, confirm, refreshPluginNav }}
-    >
+    <AppContext.Provider value={appContextValue}>
       <div className="ed-backdrop" aria-hidden="true" />
 
       <div className="ed-frame">

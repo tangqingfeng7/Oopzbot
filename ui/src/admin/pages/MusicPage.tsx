@@ -1,30 +1,28 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { EdButton } from "../components/EditorialPrimitives";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { EdButton, EditorialSelect } from "../components/EditorialPrimitives";
 import { apiReq } from "../lib/api";
 import { useApp } from "../lib/context";
+import {
+  errorMessage,
+  type MusicAddResponse,
+  type MusicAreaInfo,
+  type MusicSearchResponse,
+  type QueueResponse,
+  type SongItem,
+} from "../lib/types";
 
-interface SongItem {
-  id?: string | number;
-  index?: number;
-  name?: string;
-  artists?: string;
-  album?: string;
-  durationText?: string;
-  [k: string]: any;
-}
-
-interface MusicAreaInfo {
-  area?: string;
-  default_area?: string;
-  active_area?: string;
-  source?: string;
-  source_text?: string;
-}
+const PLATFORM_OPTIONS = [
+  { value: "netease", label: "网易云" },
+  { value: "qq", label: "QQ 音乐" },
+  { value: "bilibili", label: "B 站" },
+];
 
 export function MusicPage() {
   const { setStatus, toast, confirm } = useApp();
   const [kw, setKw] = useState("");
   const [activeKw, setActiveKw] = useState("");
+  const [platform, setPlatform] = useState("netease");
+  const searchRequest = useRef(0);
   const [searchResults, setSearchResults] = useState<SongItem[]>([]);
   const [searchPage, setSearchPage] = useState(1);
   const [searchPages, setSearchPages] = useState(1);
@@ -39,7 +37,7 @@ export function MusicPage() {
 
   const loadQueue = useCallback(async (page = queuePage) => {
     try {
-      const data = await apiReq<any>(`/admin/api/queue?page=${page}&page_size=10`);
+      const data = await apiReq<QueueResponse>(`/admin/api/queue?page=${page}&page_size=10`);
       setAreaInfo(data.music_area || {});
       setCurrent(data.current || null);
       setQueue(data.queue || []);
@@ -47,9 +45,9 @@ export function MusicPage() {
       setQueuePages(data.pages || 1);
       setQueueTotal(data.total || 0);
       setStatus("队列已同步", "success");
-    } catch (e: any) {
+    } catch (e: unknown) {
       setStatus("队列同步失败", "error");
-      toast(e.message || "加载队列失败", "error");
+      toast(errorMessage(e, "加载队列失败"), "error");
     }
   }, [queuePage, setStatus, toast]);
 
@@ -57,13 +55,23 @@ export function MusicPage() {
     loadQueue(1);
   }, []);
 
+  const displayedArea = areaInfo.area || "";
+
   const control = async (action: string) => {
     try {
-      await apiReq("/admin/api/control", { method: "POST", body: JSON.stringify({ action }) });
-      toast(`已执行：${action}`, "success");
+      const payload: Record<string, unknown> = { action };
+      if (action !== "volume" && displayedArea) payload.area = displayedArea;
+      const res = await apiReq<{ ok?: boolean; message?: string }>("/admin/api/control", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      toast(res.message || `已执行：${action}`, "success");
       await loadQueue(queuePage);
-    } catch (e: any) {
-      toast(e.message || "控制失败", "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "控制失败"), "error");
+      if (action === "stop" || action === "next") {
+        await loadQueue(queuePage);
+      }
     }
   };
 
@@ -71,51 +79,71 @@ export function MusicPage() {
     const ok = await confirm("清空队列", "确认清空当前音乐域的全部待播队列？", { okText: "确认清空" });
     if (!ok) return;
     try {
-      await apiReq("/admin/api/queue/clear", { method: "POST", body: "{}" });
+      const payload = displayedArea ? { area: displayedArea } : {};
+      await apiReq("/admin/api/queue/clear", { method: "POST", body: JSON.stringify(payload) });
       toast("队列已清空", "warning");
       await loadQueue(1);
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "清空队列失败"), "error");
     }
   };
 
-  const queueAction = async (action: string, index: number) => {
+  const queueAction = async (action: string, item: SongItem) => {
     try {
-      await apiReq("/admin/api/queue/action", { method: "POST", body: JSON.stringify({ action, index }) });
+      const payload: Record<string, unknown> = {
+        action,
+        index: Number(item.index),
+      };
+      if (item.item_token) payload.item_token = item.item_token;
+      if (displayedArea) payload.area = displayedArea;
+      await apiReq("/admin/api/queue/action", { method: "POST", body: JSON.stringify(payload) });
       toast(action === "top" ? "已置顶" : "已移除", "success");
       await loadQueue(queuePage);
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "操作队列失败"), "error");
+      await loadQueue(queuePage);
     }
   };
 
-  const searchSongs = async (keyword: string, page: number) => {
+  const searchSongs = async (keyword: string, page: number, targetPlatform = platform) => {
     const clean = keyword.trim();
+    const request = ++searchRequest.current;
+    if (targetPlatform !== platform || clean !== activeKw) {
+      setActiveKw("");
+      setSearchResults([]);
+      setSearchPage(1);
+      setSearchPages(1);
+      setSearchTotal(0);
+    }
     if (!clean) {
-      toast("请输入关键词", "warning");
+      if (targetPlatform === platform) toast("请输入关键词", "warning");
       return;
     }
     try {
-      const data = await apiReq<any>(
-        `/admin/api/search?keyword=${encodeURIComponent(clean)}&page=${page}&page_size=10`
+      const data = await apiReq<MusicSearchResponse>(
+        `/admin/api/search?keyword=${encodeURIComponent(clean)}&page=${page}&page_size=10&platform=${encodeURIComponent(targetPlatform)}`
       );
+      if (request !== searchRequest.current) return;
       setActiveKw(clean);
-      setSearchResults(data.results || []);
+      setSearchResults(
+        (data.results || []).map((item) => ({ ...item, platform: item.platform || targetPlatform }))
+      );
       setSearchPage(data.page || 1);
       setSearchPages(data.pages || 1);
       setSearchTotal(data.total || 0);
-    } catch (e: any) {
-      toast(e.message || "搜索失败", "error");
+    } catch (e: unknown) {
+      if (request === searchRequest.current) toast(errorMessage(e, "搜索失败"), "error");
     }
   };
 
   const addSong = async (song: SongItem) => {
     try {
-      const data = await apiReq<any>("/admin/api/add", { method: "POST", body: JSON.stringify(song) });
+      const payload = displayedArea ? { ...song, area: displayedArea } : song;
+      const data = await apiReq<MusicAddResponse>("/admin/api/add", { method: "POST", body: JSON.stringify(payload) });
       toast(`已加入队列：${data.name || song.name}`, "success");
       await loadQueue(queuePage);
-    } catch (e: any) {
-      toast(e.message, "error");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "加入队列失败"), "error");
     }
   };
 
@@ -130,7 +158,7 @@ export function MusicPage() {
           <EdButton size="sm" variant="ghost" onClick={() => control("resume")}>恢复</EdButton>
           <EdButton size="sm" variant="primary" onClick={() => control("next")}>下一首</EdButton>
           <EdButton size="sm" variant="danger" onClick={() => control("stop")}>停止</EdButton>
-          <EdButton size="sm" variant="danger" onClick={clearQueue}>清空队列</EdButton>
+          <EdButton size="sm" variant="danger" disabled={!displayedArea} onClick={clearQueue}>清空队列</EdButton>
           <EdButton size="sm" variant="ghost" onClick={() => loadQueue(queuePage)}>刷新</EdButton>
         </div>
       </div>
@@ -161,15 +189,26 @@ export function MusicPage() {
             <div className="ed-label" style={{ marginBottom: 12 }}>
               <span>后台点歌</span>
             </div>
-            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <div style={{ width: 112, flexShrink: 0 }}>
+                <EditorialSelect
+                  value={platform}
+                  options={PLATFORM_OPTIONS}
+                  onChange={(next) => {
+                    setPlatform(next);
+                    void searchSongs(kw, 1, next);
+                  }}
+                />
+              </div>
               <input
                 className="ed-input"
+                style={{ flex: "1 1 180px" }}
                 value={kw}
                 onChange={(e) => setKw(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") searchSongs(kw, 1); }}
+                onKeyDown={(e) => { if (e.key === "Enter") searchSongs(kw, 1, platform); }}
                 placeholder="输入歌名或歌手，回车搜索..."
               />
-              <EdButton variant="primary" size="sm" onClick={() => searchSongs(kw, 1)}>搜索</EdButton>
+              <EdButton variant="primary" size="sm" onClick={() => searchSongs(kw, 1, platform)}>搜索</EdButton>
             </div>
           </div>
 
@@ -271,8 +310,8 @@ export function MusicPage() {
                     <td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{item.durationText || "-"}</td>
                     <td>
                       <div style={{ display: "flex", gap: 6 }}>
-                        <EdButton size="sm" variant="ghost" onClick={() => queueAction("top", Number(item.index))}>置顶</EdButton>
-                        <EdButton size="sm" variant="danger" onClick={() => queueAction("remove", Number(item.index))}>删除</EdButton>
+                        <EdButton size="sm" variant="ghost" onClick={() => queueAction("top", item)}>置顶</EdButton>
+                        <EdButton size="sm" variant="danger" onClick={() => queueAction("remove", item)}>删除</EdButton>
                       </div>
                     </td>
                   </tr>

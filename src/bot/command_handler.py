@@ -1,8 +1,7 @@
-from app.infrastructure import PluginHost, build_bot_infrastructure
-from app.infrastructure.gateways.sender_gateway import SenderGateway
-from app.services.registry import build_command_service_registry
-from app.services.runtime import CommandRuntime
-from core.database import MessageStatsDB, cn_today
+from bot.command_runtime import CommandRuntime
+from bot.service_registry import build_command_service_registry
+from oopz.sender_gateway import SenderGateway
+from plugin_host.runtime import PluginHost, build_bot_infrastructure
 
 
 class CommandHandler:
@@ -47,12 +46,17 @@ class CommandHandler:
         # 先记录消息，再路由，撤回类命令才能立刻命中。
         self.services.routing.message.remember_message(ctx)
 
-        await MessageStatsDB.increment(cn_today(), ctx.channel, ctx.area, ctx.user)
+        await self.infrastructure.plugins.notify_message_observed(
+            ctx.channel, ctx.area, ctx.user, ctx.content, self._plugin_host
+        )
 
         if not ctx.content:
             return
 
         if await self.services.routing.message.reject_unauthorized_command(ctx):
+            return
+
+        if await self.services.routing.message.reject_cooldown(ctx):
             return
 
         await self.services.routing.command.route(ctx)

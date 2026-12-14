@@ -6,8 +6,16 @@ import {
   refreshLikedCache,
   safeUrl,
   searchTracks,
+  trackKey,
   type QueueSong,
+  type SearchPlatformId,
 } from "../lib/playerApi";
+
+const SEARCH_PLATFORMS: { id: SearchPlatformId; label: string }[] = [
+  { id: "netease", label: "网易云" },
+  { id: "qq", label: "QQ 音乐" },
+  { id: "bilibili", label: "B 站" },
+];
 
 function TrackSkeletons({ count = 5 }: { count?: number }) {
   return (
@@ -80,10 +88,11 @@ export function SearchModal({
   onAddSong: (song: QueueSong) => Promise<void>;
 }) {
   const [kw, setKw] = useState("");
+  const [platform, setPlatform] = useState<SearchPlatformId>("netease");
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<QueueSong[]>([]);
   const [error, setError] = useState("");
-  const [addingId, setAddingId] = useState<string | null>(null);
+  const [addingIds, setAddingIds] = useState<Set<string>>(() => new Set());
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -109,10 +118,12 @@ export function SearchModal({
     setError("");
     const timer = window.setTimeout(async () => {
       try {
-        const list = await searchTracks(clean, ctrl.signal);
+        const list = await searchTracks(clean, platform, ctrl.signal);
         setResults(list);
-      } catch (e: any) {
-        if (e?.name !== "AbortError") setError("搜索失败，请重试");
+      } catch (e: unknown) {
+        if ((e as { name?: string })?.name !== "AbortError") {
+          setError(e instanceof Error && e.message ? e.message : "搜索失败，请重试");
+        }
       } finally {
         if (!ctrl.signal.aborted) setLoading(false);
       }
@@ -121,7 +132,7 @@ export function SearchModal({
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [open, kw]);
+  }, [open, kw, platform]);
 
   return (
     <AnimatePresence>
@@ -158,6 +169,21 @@ export function SearchModal({
               </button>
             </div>
 
+            <div className="pl-platform-tabs" role="tablist" aria-label="音乐平台">
+              {SEARCH_PLATFORMS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={platform === item.id}
+                  className={`pl-platform-tab${platform === item.id ? " is-active" : ""}`}
+                  onClick={() => setPlatform(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
             <div className="pl-modal__body">
               {loading ? (
                 <TrackSkeletons count={5} />
@@ -169,19 +195,23 @@ export function SearchModal({
                 <div className="pl-empty">未找到相关歌曲</div>
               ) : (
                 results.map((song) => {
-                  const sid = String(song.id);
+                  const sid = trackKey(song);
                   return (
                     <TrackListRow
                       key={sid}
                       song={song}
                       added={addedIds.has(sid)}
-                      adding={addingId === sid}
+                      adding={addingIds.has(sid)}
                       onAdd={async () => {
-                        setAddingId(sid);
+                        setAddingIds((prev) => new Set(prev).add(sid));
                         try {
                           await onAddSong(song);
                         } finally {
-                          setAddingId(null);
+                          setAddingIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(sid);
+                            return next;
+                          });
                         }
                       }}
                     />
@@ -216,8 +246,10 @@ export function LikedModal({
   const [songs, setSongs] = useState<QueueSong[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [addingId, setAddingId] = useState<string | null>(null);
+  const [addingIds, setAddingIds] = useState<Set<string>>(() => new Set());
   const ctrlRef = useRef<AbortController | null>(null);
+  const prevOpenRef = useRef(false);
+  const skipNextKwLoadRef = useRef(false);
 
   const loadPage = useCallback(async (targetPage: number, keyword: string) => {
     ctrlRef.current?.abort();
@@ -246,18 +278,27 @@ export function LikedModal({
 
   useEffect(() => {
     if (!open) {
+      prevOpenRef.current = false;
       ctrlRef.current?.abort();
       return;
     }
-    setKw("");
-    loadPage(1, "");
-  }, [open, loadPage]);
-
-  useEffect(() => {
-    if (!open) return;
+    const justOpened = !prevOpenRef.current;
+    prevOpenRef.current = true;
+    if (justOpened) {
+      if (kw !== "") {
+        skipNextKwLoadRef.current = true;
+        setKw("");
+      }
+      loadPage(1, "");
+      return;
+    }
+    if (skipNextKwLoadRef.current) {
+      skipNextKwLoadRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => loadPage(1, kw), 280);
     return () => window.clearTimeout(timer);
-  }, [kw, open, loadPage]);
+  }, [open, kw, loadPage]);
 
   const handleRefresh = async () => {
     setLoading(true);
@@ -266,7 +307,11 @@ export function LikedModal({
     } catch {
       // ignore
     }
-    setKw("");
+    if (!prevOpenRef.current) return;
+    if (kw !== "") {
+      skipNextKwLoadRef.current = true;
+      setKw("");
+    }
     await loadPage(1, "");
   };
 
@@ -323,19 +368,23 @@ export function LikedModal({
                 <div className="pl-empty">{kw.trim() ? "未找到匹配的歌曲" : "喜欢列表为空"}</div>
               ) : (
                 songs.map((song) => {
-                  const sid = String(song.id);
+                  const sid = trackKey(song);
                   return (
                     <TrackListRow
                       key={sid}
                       song={song}
                       added={addedIds.has(sid)}
-                      adding={addingId === sid}
+                      adding={addingIds.has(sid)}
                       onAdd={async () => {
-                        setAddingId(sid);
+                        setAddingIds((prev) => new Set(prev).add(sid));
                         try {
                           await onAddSong(song);
                         } finally {
-                          setAddingId(null);
+                          setAddingIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(sid);
+                            return next;
+                          });
                         }
                       }}
                     />

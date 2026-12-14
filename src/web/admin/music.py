@@ -1,15 +1,18 @@
-import asyncio
 import os
 import sys
 import time
-from typing import cast
+from typing import Any, cast
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from app.services.playback import PlaybackAreaUnavailable
-from core.json_utils import compact_json
-from core.redis_protocol import RedisAdminClient
+from core.constants import compact_json
+from core.paths import PROJECT_ROOT
+from music import PlaybackAreaUnavailable
+from storage.redis_client import is_degraded
+from storage.redis_keys import QUEUE, area_key
+from storage.redis_protocol import RedisAdminClient
 from web.admin.shared import (
     DB_PATH,
     SongCache,
@@ -19,7 +22,6 @@ from web.admin.shared import (
     _current_song_snapshot,
     _execute_control_action,
     _execute_queue_action,
-    _get_netease,
     _get_redis,
     _get_started_at,
     _music_area_context,
@@ -29,6 +31,7 @@ from web.admin.shared import (
     _require_music_area,
     _set_liked_ids_cache,
     _tail_file,
+    _top_song_leader_plays,
     _top_songs_from_play_history,
     cfg,
     clear_token,
@@ -37,6 +40,7 @@ from web.admin.shared import (
     get_token,
     read_json_body,
 )
+from web.runtime import WebRuntimeDep, is_admin_authorized
 
 router = APIRouter()
 # 多个后台标签页各自每秒推送一次，共享同一份快照避免重复查询 Redis/SQLite。
@@ -52,23 +56,16 @@ async def admin_overview():
 
 
 @router.get("/admin/api/overview/stream")
-async def admin_overview_stream(request: Request):
-    cookie_token = request.cookies.get(cfg.admin_cookie_name(), "")
-
+async def admin_overview_stream(request: Request, runtime: WebRuntimeDep):
     async def _event_stream():
         last_payload = ""
         check_counter = 0
-        while True:
+        while not runtime.closing and cfg.admin_enabled():
             if await request.is_disconnected():
                 break
             check_counter += 1
-            if check_counter % 30 == 0 and cookie_token:
-                try:
-                    alive = await (await _get_redis()).get(cfg.admin_session_key(cookie_token))
-                except Exception:
-                    alive = None
-                if not alive:
-                    break
+            if check_counter % 30 == 0 and not await is_admin_authorized(request, runtime):
+                break
             payload_text = _overview_stream_cache.get("overview")
             if payload_text is None:
                 payload_text = compact_json(await _overview_payload())
@@ -78,7 +75,8 @@ async def admin_overview_stream(request: Request):
                 last_payload = payload_text
             else:
                 yield ": keepalive\n\n"
-            await asyncio.sleep(1.0)
+            if await runtime.wait_closing(1.0):
+                break
 
     return StreamingResponse(
         _event_stream(),
@@ -99,6 +97,11 @@ async def admin_statistics(
 ):
     top_items, top_total = await _top_songs_from_play_history(page=top_page, page_size=top_page_size)
     top_pages = max(1, (top_total + top_page_size - 1) // top_page_size) if top_total else 1
+    top_leader_plays = (
+        int(top_items[0]["play_count"] or 0)
+        if top_page == 1 and top_items
+        else (await _top_song_leader_plays() if top_total else 0)
+    )
     return JSONResponse({
         "ok": True,
         "today": (await Statistics.get_today()) or {},
@@ -109,6 +112,7 @@ async def admin_statistics(
         "top_page": top_page,
         "top_pages": top_pages,
         "top_page_size": top_page_size,
+        "top_leader_plays": top_leader_plays,
         "recent_songs": await SongCache.get_recent_songs(limit=10),
     })
 
@@ -128,7 +132,7 @@ def admin_logs(
     tail_count = tail if tail is not None else lines
     if tail_count is None:
         tail_count = 200
-    log_path = os.path.join(cfg.PROJECT_ROOT, "logs", "oopz_bot.log")
+    log_path = os.path.join(PROJECT_ROOT, "logs", "oopz_bot.log")
     line_list = _tail_file(log_path, lines=tail_count, level=level)
     return JSONResponse(
         {"ok": True, "path": log_path, "level": level, "lines": line_list, "logs": line_list, "count": len(line_list)},
@@ -139,9 +143,10 @@ def admin_logs(
 @router.post("/admin/api/control")
 async def admin_control(request: Request):
     try:
-        body = await request.json()
+        body = await read_json_body(request)
         action = str(body.get("action", ""))
-        area = "" if action == "volume" else await _require_music_area()
+        requested_area = str(body.get("area") or "").strip()
+        area = "" if action == "volume" else (requested_area or await _require_music_area())
         result = await _execute_control_action(
             action=action, body=body, redis_client=await _get_redis(), area=area
         )
@@ -159,9 +164,11 @@ def admin_liked_refresh():
 
 
 @router.post("/admin/api/queue/clear")
-async def admin_queue_clear():
+async def admin_queue_clear(request: Request):
     try:
-        area = await _require_music_area()
+        body = await read_json_body(request)
+        requested_area = str(body.get("area") or "").strip()
+        area = requested_area or await _require_music_area()
         return JSONResponse(
             await _execute_control_action(
                 action="clear",
@@ -184,12 +191,11 @@ async def admin_queue(
     area = area_context.get("area", "")
     if not area:
         return _area_unavailable_response()
-    full_queue = await _queue_snapshot(r, area=area)
-    total = len(full_queue)
-    pages = max(1, (total + page_size - 1) // page_size) if total else 1
+    total = await r.llen(area_key(QUEUE, area))
+    pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
     start = (page - 1) * page_size
-    queue = full_queue[start:start + page_size]
+    queue = await _queue_snapshot(r, area=area, start=start, end=start + page_size - 1) if total else []
     current = await _current_song_snapshot(r, area=area)
     return JSONResponse({
         "ok": True,
@@ -209,7 +215,8 @@ async def admin_queue(
 async def admin_queue_action(request: Request):
     body = await read_json_body(request)
     try:
-        area = await _require_music_area()
+        requested_area = str(body.get("area") or "").strip()
+        area = requested_area or await _require_music_area()
     except PlaybackAreaUnavailable:
         return _area_unavailable_response()
     result = await _execute_queue_action(
@@ -217,38 +224,56 @@ async def admin_queue_action(request: Request):
         index=body.get("index", -1),
         redis_client=await _get_redis(),
         area=area,
+        expected_token=str(body.get("item_token") or "").strip(),
     )
-    if result.get("ok"):
+    if result.get("ok") or result.get("code") in {"queue_changed", "missing_item_token"}:
         result["queue"] = await _queue_snapshot(await _get_redis(), area=area)
     return JSONResponse(result)
 
 
-@router.get("/admin/api/player/link")
-async def admin_player_link():
-    token = await get_token(redis_client=await _get_redis())
-    path = f"/w/{token}" if token else ""
-    base_url = cfg.display_web_base_url()
+async def _build_admin_player_link_payload(token: str, runtime: WebRuntimeDep) -> dict[str, Any]:
+    area_ctx = await _music_area_context()
+    area = str(area_ctx.get("area") or "").strip()
+    query = f"?{urlencode({'area': area})}" if area else ""
+    path = f"/w/{token}{query}" if token else ""
+    base_url = cfg.display_web_base_url(
+        host=runtime.active_web_host,
+        port=runtime.active_web_port,
+    )
     full_url = f"{base_url}{path}" if token else ""
-    return JSONResponse({
+    warning = (
+        ""
+        if area
+        else "当前尚未解析到音乐域，请先在配置中设置默认域或在频道内点歌，否则打开链接后无法点歌"
+    )
+    return {
         "ok": True,
         "has_token": bool(token),
+        "area": area,
         "path": path,
         "url": full_url,
         "base_url": base_url,
-    })
+        "warning": warning,
+    }
+
+
+@router.get("/admin/api/player/link")
+async def admin_player_link(runtime: WebRuntimeDep):
+    token = await get_token(redis_client=await _get_redis())
+    return JSONResponse(await _build_admin_player_link_payload(token, runtime))
 
 
 @router.post("/admin/api/player/link/rotate")
-async def admin_player_link_rotate():
+async def admin_player_link_rotate(runtime: WebRuntimeDep):
     r = await _get_redis()
     await clear_token(redis_client=r)
     token = await ensure_token(redis_client=r, ttl_seconds=cfg.token_ttl_seconds())
-    base_url = cfg.display_web_base_url()
-    return JSONResponse({"ok": True, "url": f"{base_url}/w/{token}"})
+    return JSONResponse(await _build_admin_player_link_payload(token, runtime))
 
 
 @router.get("/admin/api/search")
 async def admin_search(
+    runtime: WebRuntimeDep,
     keyword: str = Query(..., min_length=1),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=30),
@@ -260,26 +285,10 @@ async def admin_search(
         offset = (page - 1) * page_size
 
         if platform == "netease":
-            nc = _get_netease()
-            data = await nc._get("/cloudsearch", params={
-                "keywords": keyword,
-                "limit": page_size,
-                "offset": offset,
-                "type": 1,
-            })
-            if not data or data.get("code") != 200:
-                return JSONResponse({"ok": False, "error": "搜索失败", "results": []})
-            songs = data.get("result", {}).get("songs", [])
-            total = int(data.get("result", {}).get("songCount", 0) or 0)
-            pages = max(1, (total + page_size - 1) // page_size) if total else 1
-            results = []
-            for song in songs:
-                parsed = nc._parse_song(song)
-                if parsed:
-                    results.append(parsed)
+            results, total = await runtime.get_netease().search_page(keyword, page_size, offset)
+            pages = max(1, (total + page_size - 1) // page_size)
         else:
-            from web.web_player import _resolve_platform
-            p = _resolve_platform(platform)
+            p = runtime.resolve_platform(platform)
             results = await p.search_many(keyword, limit=page_size, offset=offset)
             total = len(results)
             pages = 1
@@ -300,8 +309,10 @@ async def admin_search(
 @router.post("/admin/api/add")
 async def admin_add(request: Request):
     try:
-        body = await request.json()
-        return JSONResponse(await _add_song_to_queue(body=body, area=await _require_music_area()))
+        body = await read_json_body(request)
+        requested_area = str(body.get("area") or "").strip()
+        area = requested_area or await _require_music_area()
+        return JSONResponse(await _add_song_to_queue(body=body, area=area))
     except PlaybackAreaUnavailable:
         return _area_unavailable_response()
     except Exception as e:
@@ -314,11 +325,11 @@ async def admin_system():
         "ok": True,
         "python_version": sys.version.split()[0],
         "platform": sys.platform,
-        "project_root": cfg.PROJECT_ROOT,
+        "project_root": PROJECT_ROOT,
         "db_path": DB_PATH,
         "db_exists": os.path.exists(DB_PATH),
         "db_size_bytes": os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0,
-        "log_path": os.path.join(cfg.PROJECT_ROOT, "logs", "oopz_bot.log"),
+        "log_path": os.path.join(PROJECT_ROOT, "logs", "oopz_bot.log"),
         "uptime_seconds": int(time.time() - _get_started_at()),
     }
     log_path = data["log_path"]
@@ -326,13 +337,23 @@ async def admin_system():
     try:
         r = await _get_redis()
         await r.ping()
-        admin_redis = cast(RedisAdminClient, r)
-        info = await admin_redis.info(section="server")
-        data["redis"] = {
-            "status": "connected",
-            "dbsize": await admin_redis.dbsize(),
-            "redis_version": info.get("redis_version", ""),
-        }
+        if is_degraded(r):
+            data["redis"] = {
+                "status": "degraded_memory",
+                "backend": "memory",
+                "degraded": True,
+                "detail": "当前正在使用内存队列（Redis 不可用）",
+            }
+        else:
+            admin_redis = cast(RedisAdminClient, r)
+            info = await admin_redis.info(section="server")
+            data["redis"] = {
+                "status": "connected",
+                "backend": "redis",
+                "degraded": False,
+                "dbsize": await admin_redis.dbsize(),
+                "redis_version": info.get("redis_version", ""),
+            }
     except Exception as e:
         data["redis"] = {"status": f"error: {e}"}
     try:

@@ -1,6 +1,3 @@
-"""并发用例共用的异步
-"""
-
 from __future__ import annotations
 
 import asyncio

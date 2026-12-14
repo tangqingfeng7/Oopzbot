@@ -1,6 +1,5 @@
 import copy
 import json
-import runpy
 import sys
 import tempfile
 import unittest
@@ -10,6 +9,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from oopz_sdk import OopzConfig
+from oopz_sdk.services.person import Person
+from oopz_sdk.state.cache import CacheStore
 from oopz_sdk.transport.http import HttpResponse, HttpTransport
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -17,8 +19,10 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-import web.web_player_config as cfg  # noqa: E402
-from app.services.interaction.common_command_service import CommonCommandService  # noqa: E402
+import web.config as cfg  # noqa: E402
+from bot.common_commands import (  # noqa: E402
+    CommonCommandService,
+)
 from oopz.playing_state import (  # noqa: E402
     PlayingStateManager,
     build_music_activity,
@@ -28,17 +32,18 @@ from oopz.playing_state import (  # noqa: E402
 )
 
 
-def _response(status_code: int = 200, ok: bool = True) -> HttpResponse:
-    text = json.dumps({"status": ok, "data": None})
+def _response(status_code: int = 200, ok: bool = True, data=None) -> HttpResponse:
+    text = json.dumps({"status": ok, "data": data})
     return HttpResponse(status_code=status_code, text=text, headers={}, content=text.encode())
 
 
 def _fake_transport():
-    transport = HttpTransport(Mock(get_headers=lambda: {}), Mock())
+    config = OopzConfig(person_uid="bot-uid")
+    transport = HttpTransport(config, Mock())
     request = AsyncMock(return_value=_response())
     transport.request = request
     sender = SimpleNamespace(
-        bot=SimpleNamespace(rest=SimpleNamespace(transport=transport)),
+        bot=SimpleNamespace(person=Person(Mock(), config, transport, Mock(), CacheStore(config))),
         send_message=AsyncMock(),
     )
     return sender, request
@@ -59,8 +64,11 @@ def _admin_client() -> TestClient:
 class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self._orig_cfg = copy.deepcopy(cfg.PLAYING_STATE_CONFIG)
-        self.addCleanup(cfg.CONFIG_BASELINES.__setitem__, "playing_state", cfg.CONFIG_BASELINES["playing_state"])
-        cfg.CONFIG_BASELINES["playing_state"] = cfg.group_defaults("playing_state")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        config_path = patch.object(cfg, "CONFIG_FILE_PATH", str(Path(directory.name) / "settings.yaml"))
+        config_path.start()
+        self.addCleanup(config_path.stop)
         cfg.PLAYING_STATE_CONFIG.clear()
         cfg.PLAYING_STATE_CONFIG.update(cfg.group_defaults("playing_state"))
 
@@ -83,15 +91,9 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
 
     def test_build_music_activity_maps_platforms(self) -> None:
         netease = build_music_activity({"platform": "netease", "name": "晴天"})
-        self.assertEqual(
-            netease.to_api_payload(),
-            {
-                "display": "MUSIC",
-                "playingState": "",
-                "musicState": "网易云音乐",
-                "songState": "晴天",
-            },
-        )
+        self.assertEqual(netease.display, "MUSIC")
+        self.assertEqual(netease.music_state, "网易云音乐")
+        self.assertEqual(netease.song_state, "晴天")
         qq = build_music_activity({"platform": "qq", "name": "七里香"})
         self.assertEqual(qq.music_state, "QQ音乐")
         bili = build_music_activity({"platform": "bilibili", "name": "起风了"})
@@ -161,6 +163,16 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             "GAME",
         )
 
+    async def test_rejected_activity_stays_pending(self) -> None:
+        sender, request = _fake_transport()
+        manager = PlayingStateManager(sender)
+        request.return_value = _response(data={"ok": False, "message": "动态设置失败"})
+        await manager.on_song_started({"name": "歌曲 A"})
+        snapshot = manager.snapshot()
+        self.assertTrue(snapshot["pending"])
+        self.assertIsNone(snapshot["confirmed"])
+        self.assertIn("动态设置失败", snapshot["sync_error"])
+
     async def test_disabled_always_clears_online_state(self) -> None:
         cfg.PLAYING_STATE_CONFIG.update(
             {
@@ -224,7 +236,10 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             _admin_client() as client,
             patch("web.admin.config._get_sender", return_value=sender),
             patch("web.admin.config._music_area_context", new_callable=AsyncMock, return_value={}),
-            patch.object(cfg, "persist_config_updates") as write,
+            patch.object(
+                cfg.settings_store, "replace_text_files_atomically",
+                wraps=cfg.settings_store.replace_text_files_atomically,
+            ) as write,
         ):
             request.return_value = _response(ok=False)
             data = client.post("/admin/api/config", json={"updates": patch_body}).json()
@@ -235,6 +250,7 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             request.return_value = _response()
             retried = client.post("/admin/api/config", json={"updates": patch_body}).json()
             self.assertTrue(retried["runtime"]["playing_state"]["synced"])
+            self.assertFalse(retried["persisted"])
             write.assert_called_once()
 
     def test_offline_admin_validates_whole_patch_before_saving(self) -> None:
@@ -277,48 +293,49 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         request.assert_awaited_once()
 
     async def test_write_failure_can_retry_same_command(self) -> None:
+        import yaml
+
         sender, request = _fake_transport()
         manager = PlayingStateManager(sender)
         change = {"default_display": "GAME", "default_text": "落盘"}
         with tempfile.TemporaryDirectory() as tmp:
-            config_file = Path(tmp) / "config.py"
-            config_file.write_text("", encoding="utf-8")
+            config_file = Path(tmp) / "settings.yaml"
+            config_file.write_text("{}\n", encoding="utf-8")
             with patch.object(cfg, "CONFIG_FILE_PATH", str(config_file)):
                 with patch.object(cfg, "persist_config_updates", side_effect=PermissionError("read-only")):
                     applied, errors = await manager.update_and_persist(change)
                 self.assertTrue(errors)
                 self.assertFalse(applied)
                 self.assertEqual(cfg.PLAYING_STATE_CONFIG["default_display"], "")
-                self.assertEqual(config_file.read_text(encoding="utf-8"), "")
+                self.assertEqual(config_file.read_text(encoding="utf-8"), "{}\n")
                 request.assert_not_awaited()
                 _, errors = await manager.update_and_persist(change)
                 self.assertFalse(errors)
-                self.assertEqual(runpy.run_path(str(config_file))["PLAYING_STATE_CONFIG"]["default_text"], "落盘")
+                self.assertEqual(yaml.safe_load(config_file.read_text(encoding="utf-8"))["playing_state"]["default_text"], "落盘")
                 await manager.update_and_persist({"default_text": "临时"}, persist=False)
-                self.assertEqual(runpy.run_path(str(config_file))["PLAYING_STATE_CONFIG"]["default_text"], "落盘")
+                self.assertEqual(yaml.safe_load(config_file.read_text(encoding="utf-8"))["playing_state"]["default_text"], "落盘")
                 await manager.update_and_persist({"default_text": "临时"})
-                self.assertEqual(runpy.run_path(str(config_file))["PLAYING_STATE_CONFIG"]["default_text"], "临时")
+                self.assertEqual(yaml.safe_load(config_file.read_text(encoding="utf-8"))["playing_state"]["default_text"], "临时")
 
-    def test_save_adds_fields_to_partial_config_literals(self) -> None:
-        literals = (
-            "{}",
-            '{"enabled": True}',
-            '{\n    "enabled": (True)  # 开关\n}',
-            '{\n    "enabled": True,  # 开关\n}',
+    def test_save_adds_fields_to_partial_yaml_config(self) -> None:
+        import yaml
+
+        samples = (
+            {},
+            {"playing_state": {}},
+            {"playing_state": {"enabled": True}},
         )
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.py"
-            for literal in literals:
-                with self.subTest(literal=literal):
-                    path.write_text(f"PLAYING_STATE_CONFIG = {literal}\n", encoding="utf-8")
+            path = Path(tmp) / "settings.yaml"
+            for sample in samples:
+                with self.subTest(sample=sample):
+                    path.write_text(yaml.safe_dump(sample, allow_unicode=True), encoding="utf-8")
                     cfg.persist_config_updates({"playing_state": {"default_display": "GAME", "default_text": "开播"}}, str(path))
-                    saved = runpy.run_path(str(path))["PLAYING_STATE_CONFIG"]
+                    saved = yaml.safe_load(path.read_text(encoding="utf-8"))["playing_state"]
                     self.assertEqual(saved["default_display"], "GAME")
                     self.assertEqual(saved["default_text"], "开播")
-                    if "enabled" in literal:
+                    if sample.get("playing_state", {}).get("enabled") is True:
                         self.assertIs(saved["enabled"], True)
-                    if "#" in literal:
-                        self.assertIn("# 开关", path.read_text(encoding="utf-8"))
 
     async def test_reconnect_retries_failed_clear_only(self) -> None:
         sender, request = _fake_transport()
@@ -481,12 +498,6 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         from web.admin.config import admin_probe_playing_state_icon
 
         sender, request = _fake_transport()
-        sender.bot.config = SimpleNamespace(person_uid="bot-uid")
-        sender.bot.person = SimpleNamespace(
-            get_person_detail_full=AsyncMock(
-                return_value=SimpleNamespace(playing_game_image="https://generalcdn.oopz.cn/game_icons/test_250.webp")
-            )
-        )
         manager = PlayingStateManager(sender)
         sender.playing_state = manager
         cfg.PLAYING_STATE_CONFIG.update({
@@ -506,25 +517,33 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.await_count, 0)
 
             # 未知编号：在线探测并立刻还原原动态
+            request.side_effect = [
+                _response(),
+                _response(data={"playingGameImage": "https://generalcdn.oopz.cn/game_icons/test_250.webp"}),
+                _response(),
+            ]
             r_remote = await admin_probe_playing_state_icon(game_id=999250)
             self.assertEqual(r_remote.status_code, 200)
             preview = json.loads(bytes(r_remote.body))
             self.assertTrue(preview["restored"])
             self.assertIn("test_250.webp", preview["icon_url"])
-            self.assertEqual(request.await_count, 2)
-            self.assertEqual(request.await_args_list[0].kwargs["body"]["gameId"], 999250)
-            self.assertEqual(request.await_args_list[1].kwargs["body"]["playingState"], "原动态")
-            self.assertEqual(request.await_args_list[1].kwargs["body"]["gameId"], 1)
+            probe, query, restore = request.await_args_list
+            self.assertEqual(probe.kwargs["body"]["gameId"], 999250)
+            self.assertEqual(query.args[0], "GET")
+            self.assertEqual(query.kwargs["params"], {"uid": "bot-uid"})
+            self.assertEqual(restore.kwargs["body"]["playingState"], "原动态")
+            self.assertEqual(restore.kwargs["body"]["gameId"], 1)
 
     async def test_failed_icon_restore_leaves_original_activity_pending(self) -> None:
         sender, request = _fake_transport()
-        sender.bot.config = SimpleNamespace(person_uid="bot")
-        sender.bot.person = SimpleNamespace(get_person_detail_full=AsyncMock(
-            return_value=SimpleNamespace(playing_game_image="https://example.test/icon.webp"),
-        ))
         manager = PlayingStateManager(sender)
         await manager.on_song_started({"name": "歌曲 A"})
-        request.side_effect = [_response(), _response(503), _response()]
+        request.side_effect = [
+            _response(),
+            _response(data={"playingGameImage": "https://example.test/icon.webp"}),
+            _response(503),
+            _response(),
+        ]
         with patch.dict("oopz.playing_state._PROBED_ICON_CACHE", clear=True):
             preview = await manager.probe_game_icon(999251)
             self.assertTrue(preview["found"])

@@ -4,9 +4,11 @@ on:
   pull_request:
     branches:
       - main
+      - dev
   push:
     branches:
       - main
+      - dev
   workflow_dispatch:
 
 permissions:
@@ -42,8 +44,24 @@ jobs:
             -v "$PWD/nginx/ssl:/etc/nginx/ssl:ro" \
             nginx:alpine nginx -t
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify ncm-server
+        run: |
+          docker compose up -d --build --wait --wait-timeout 60 netease-api
+          docker compose exec -T netease-api curl -fsS http://127.0.0.1:3000/
+          docker compose down
+
       - name: Build image
-        run: docker build --pull -t oopzbot:test .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          pull: true
+          load: true
+          tags: oopzbot:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Verify non-root Chromium runtime
         run: |
@@ -51,12 +69,23 @@ jobs:
             -e PYTHONPATH=/app/src \
             --entrypoint python oopzbot:test - <<'PY'
           import os
+          import shutil
           from pathlib import Path
           from playwright.sync_api import sync_playwright
-          from oopz_sdk.transport.voice_browser import _DEFAULT_BROWSER_ARGS
+          from plugin_host.sdk import _BROWSER_LAUNCH_ARGS
+          import oopz.voice_native
 
           assert os.getuid() == 1000, os.getuid()
           assert os.getgid() == 1000, os.getgid()
+          assert shutil.which("node") is None, "runtime image should not include node"
+          assert shutil.which("npm") is None, "runtime image should not include npm"
+          for asset in (
+              "/app/ui/public/admin/bundle/admin-app.js",
+              "/app/ui/public/admin/bundle/admin-app.css",
+              "/app/ui/public/player/bundle/player-app.js",
+              "/app/ui/public/player/bundle/player-app.css",
+          ):
+              assert Path(asset).is_file() and Path(asset).stat().st_size > 0, asset
           assert os.environ["PLAYWRIGHT_BROWSERS_PATH"] == "/ms-playwright"
           assert Path.home() == Path("/home/bot"), Path.home()
           for variable in (
@@ -80,7 +109,7 @@ jobs:
               for name, options in launches:
                   browser = playwright.chromium.launch(
                       headless=True,
-                      args=list(_DEFAULT_BROWSER_ARGS),
+                      args=_BROWSER_LAUNCH_ARGS,
                       **options,
                   )
                   page = browser.new_page()
@@ -92,7 +121,8 @@ jobs:
       - name: Verify host bind-mount ownership override
         run: |
           # Debian 基础镜像已有 GID 100；自定义宿主 GID 与其重合也必须能构建。
-          docker build \
+          docker buildx build --load \
+            --cache-from type=gha \
             --build-arg BOT_UID=12345 \
             --build-arg BOT_GID=100 \
             -t oopzbot:existing-gid .
@@ -103,7 +133,8 @@ jobs:
 
           host_uid="$(id -u)"
           host_gid="$(id -g)"
-          docker build \
+          docker buildx build --load \
+            --cache-from type=gha \
             --build-arg BOT_UID="$host_uid" \
             --build-arg BOT_GID="$host_gid" \
             -t oopzbot:host-id .
@@ -111,8 +142,7 @@ jobs:
           bind_root="$(mktemp -d)"
           trap 'rm -rf "$bind_root"' EXIT
           mkdir -p "$bind_root/config" "$bind_root/data" "$bind_root/logs"
-          cp config.example.py "$bind_root/config/runtime.py"
-          cp private_key.example.py "$bind_root/config/private_key.py"
+          cp config/settings.example.yaml "$bind_root/config/settings.yaml"
 
           docker run --rm -i \
             -e PYTHONPATH=/app/src \
@@ -124,17 +154,16 @@ jobs:
             --entrypoint python oopzbot:host-id - <<'PY'
           import os
           from pathlib import Path
-          from web.web_player_config import persist_admin_uids
+          import yaml
+          from web.config import persist_admin_uids
 
           assert os.getuid() == int(os.environ["EXPECTED_UID"])
           assert os.getgid() == int(os.environ["EXPECTED_GID"])
-          assert Path("/app/config.py").is_symlink()
-          assert Path("/app/private_key.py").is_symlink()
-          assert Path("/app/config.py").resolve() == Path("/app/config/runtime.py")
           persist_admin_uids(["docker-ci"])
-          assert "docker-ci" in Path("/app/config.py").read_text(encoding="utf-8")
-          assert not Path("/app/config/runtime.py.tmp").exists()
-          Path("/app/private_key.py").write_text("updated-key", encoding="utf-8")
+          saved = yaml.safe_load(Path("/app/config/settings.yaml").read_text(encoding="utf-8"))
+          assert "docker-ci" in saved["admin_uids"]
+          assert not list(Path("/app/config").glob(".settings.yaml.*.tmp"))
+          Path("/app/config/private_key.pem").write_text("updated-key", encoding="utf-8")
           Path("/app/config/.write-test").write_text("config", encoding="utf-8")
           Path("/app/data/.write-test").write_text("data", encoding="utf-8")
           Path("/app/logs/.write-test").write_text("logs", encoding="utf-8")
@@ -143,7 +172,7 @@ jobs:
           test "$(cat "$bind_root/config/.write-test")" = config
           test "$(cat "$bind_root/data/.write-test")" = data
           test "$(cat "$bind_root/logs/.write-test")" = logs
-          grep -q docker-ci "$bind_root/config/runtime.py"
-          test "$(cat "$bind_root/config/private_key.py")" = updated-key
+          grep -q docker-ci "$bind_root/config/settings.yaml"
+          test "$(cat "$bind_root/config/private_key.pem")" = updated-key
           test "$(stat -c %u "$bind_root/data/.write-test")" = "$host_uid"
           test "$(stat -c %g "$bind_root/data/.write-test")" = "$host_gid"

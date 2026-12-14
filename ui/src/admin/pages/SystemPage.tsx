@@ -2,6 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { EdButton } from "../components/EditorialPrimitives";
 import { apiReq, copyText } from "../lib/api";
 import { useApp } from "../lib/context";
+import {
+  errorMessage,
+  type LogsResponse,
+  type PlayerLinkResponse,
+  type SystemSnapshotResponse,
+} from "../lib/types";
 
 type LogLevelFilter = "important" | "warn" | "all";
 
@@ -38,54 +44,71 @@ function renderLogLine(line: string, idx: number) {
 export function SystemPage() {
   const { setStatus, toast, confirm } = useApp();
   const [playerLink, setPlayerLink] = useState("");
+  const [linkWarning, setLinkWarning] = useState("");
   const [sysText, setSysText] = useState("-");
   const [logLines, setLogLines] = useState<string[]>([]);
   const [tailSize, setTailSize] = useState(200);
   const [logLevel, setLogLevel] = useState<LogLevelFilter>("important");
   const [polling, setPolling] = useState(true);
   const logsRef = useRef<HTMLDivElement>(null);
-  const busyRef = useRef(false);
+  const pollBusyRef = useRef(false);
+  const logSeqRef = useRef(0);
 
   const loadLink = useCallback(async () => {
-    const data = await apiReq<any>("/admin/api/player/link");
+    const data = await apiReq<PlayerLinkResponse>("/admin/api/player/link");
     setPlayerLink(data.url || "");
+    setLinkWarning(data.warning || "");
   }, []);
 
   const loadSys = useCallback(async () => {
-    const data = await apiReq<any>("/admin/api/system");
+    const data = await apiReq<SystemSnapshotResponse>("/admin/api/system");
     setSysText(JSON.stringify(data, null, 2));
   }, []);
 
   const loadLogs = useCallback(
-    async (lines = tailSize, level: LogLevelFilter = logLevel) => {
-      if (busyRef.current) return;
-      busyRef.current = true;
+    async (lines = tailSize, level: LogLevelFilter = logLevel, opts?: { fromPoll?: boolean }) => {
+      const fromPoll = Boolean(opts?.fromPoll);
+      if (fromPoll && pollBusyRef.current) return;
+      const seq = ++logSeqRef.current;
+      if (fromPoll) pollBusyRef.current = true;
       try {
         const el = logsRef.current;
         const stickBottom = !el || el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
-        const data = await apiReq<any>(`/admin/api/logs?tail=${lines}&level=${encodeURIComponent(level)}`);
+        const data = await apiReq<LogsResponse>(`/admin/api/logs?tail=${lines}&level=${encodeURIComponent(level)}`);
+        if (seq !== logSeqRef.current) return;
         const nextLines: string[] = Array.isArray(data.lines)
           ? data.lines
           : Array.isArray(data.logs)
           ? data.logs
           : [];
         setLogLines(nextLines);
+        if (fromPoll) setStatus("日志轮询中", "success");
         if (stickBottom) {
           requestAnimationFrame(() => {
             if (logsRef.current) logsRef.current.scrollTop = logsRef.current.scrollHeight;
           });
         }
+      } catch (e: unknown) {
+        if (seq !== logSeqRef.current) return;
+        if (fromPoll) {
+          setStatus("日志轮询异常", "error");
+          return;
+        }
+        throw e;
       } finally {
-        busyRef.current = false;
+        if (fromPoll) pollBusyRef.current = false;
       }
     },
-    [tailSize, logLevel]
+    [tailSize, logLevel, setStatus]
   );
 
   useEffect(() => {
     Promise.all([loadLink(), loadSys(), loadLogs(tailSize, logLevel)])
       .then(() => setStatus("日志轮询中", "success"))
-      .catch((e) => toast(e.message, "error"));
+      .catch((e: unknown) => toast(errorMessage(e, "加载系统状态失败"), "error"));
+    return () => {
+      logSeqRef.current += 1;
+    };
   }, []);
 
   useEffect(() => {
@@ -95,7 +118,7 @@ export function SystemPage() {
     }
     setStatus("日志轮询中", "success");
     const id = window.setInterval(() => {
-      if (!document.hidden) loadLogs(tailSize, logLevel).catch(() => {});
+      if (!document.hidden) void loadLogs(tailSize, logLevel, { fromPoll: true });
     }, 2000);
     return () => window.clearInterval(id);
   }, [polling, tailSize, logLevel, loadLogs, setStatus]);
@@ -106,22 +129,23 @@ export function SystemPage() {
     const ok = await confirm("重置播放器链接", "重置后旧的 Web 播放器访问链接将立即失效，确认继续？", { okText: "确认重置" });
     if (!ok) return;
     try {
-      const data = await apiReq<any>("/admin/api/player/link/rotate", { method: "POST", body: "{}" });
+      const data = await apiReq<PlayerLinkResponse>("/admin/api/player/link/rotate", { method: "POST", body: "{}" });
       setPlayerLink(data.url || "");
-      toast("播放器链接已重置", "success");
-    } catch (e: any) {
-      toast(e.message, "error");
+      setLinkWarning(data.warning || "");
+      toast(data.warning ? `播放器链接已重置。${data.warning}` : "播放器链接已重置", data.warning ? "warning" : "success");
+    } catch (e: unknown) {
+      toast(errorMessage(e, "重置失败"), "error");
     }
   };
 
   const switchLevel = (next: LogLevelFilter) => {
     setLogLevel(next);
-    loadLogs(tailSize, next).catch(() => {});
+    loadLogs(tailSize, next).catch((e: unknown) => toast(errorMessage(e, "切换日志级别失败"), "error"));
   };
 
   const switchTail = (next: number) => {
     setTailSize(next);
-    loadLogs(next, logLevel).catch(() => {});
+    loadLogs(next, logLevel).catch((e: unknown) => toast(errorMessage(e, "切换日志条数失败"), "error"));
   };
 
   return (
@@ -145,6 +169,11 @@ export function SystemPage() {
             <span>播放器链接</span>
           </div>
           <input className="ed-input ed-input--mono" readOnly value={playerLink} placeholder="—" />
+          {linkWarning && (
+            <div className="ed-mono-sub" style={{ color: "var(--ed-warning, #d97706)" }}>
+              {linkWarning}
+            </div>
+          )}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <EdButton
               size="sm"

@@ -3,7 +3,7 @@ import secrets
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from core.logger_config import get_logger
+from core.logger import get_logger
 from web.admin.shared import (
     _admin_enabled,
     _clear_admin_session_token,
@@ -11,8 +11,9 @@ from web.admin.shared import (
     cfg,
     read_json_body,
 )
-from web.web_rate_limit import client_ip, login_guard
-from web.web_request_context import cookie_secure_for
+from web.plugin_routes import admin_navigation_for_base
+from web.rate_limit import client_ip, login_guard
+from web.request_context import cookie_secure_for
 
 logger = get_logger("WebPlayerAdmin")
 
@@ -82,7 +83,24 @@ async def admin_logout(request: Request):
 
 
 @router.get("/admin/api/me")
-def admin_me():
-    return JSONResponse({"ok": True, "role": "admin"})
+def admin_me(request: Request):
+    admin_base = cfg.admin_path()
+    return JSONResponse({
+        "ok": True,
+        "role": "admin",
+        "admin_base": admin_base,
+        "plugin_nav": admin_navigation_for_base(admin_base, app=request.app),
+    })
+
+
+@router.get("/admin/api/nav")
+def admin_nav(request: Request):
+    admin_base = cfg.admin_path()
+    return JSONResponse({
+        "ok": True,
+        "admin_base": admin_base,
+        "plugin_nav": admin_navigation_for_base(admin_base, app=request.app),
+    })
+
 
 __all__ = ["router"]

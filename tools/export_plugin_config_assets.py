@@ -14,7 +14,7 @@ if PROJECT_ROOT not in sys.path:
 if SRC_ROOT not in sys.path:
     sys.path.insert(0, SRC_ROOT)
 
-from app.infrastructure.plugin_runtime import export_plugin_config_assets
+from plugin_host import export_plugin_config_assets  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,8 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--plugins-dir",
-        default="plugins",
-        help="插件源码目录，默认是 plugins。",
+        default="data/plugins",
+        help="插件目录，默认是 data/plugins。",
     )
     return parser
 

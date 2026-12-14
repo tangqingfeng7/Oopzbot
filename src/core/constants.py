@@ -1,8 +1,7 @@
-"""
-跨模块共享的常量
-"""
-
 from __future__ import annotations
+
+import json
+from typing import Any
 
 
 class Msg:
@@ -50,5 +49,38 @@ USER_AGENT = (
 # 插件
 # ---------------------------------------------------------------------------
 
-PLUGINS_DIR_NAME = "plugins"
+BOT_VERSION = "1.0.0"
+PLUGIN_UI_API_VERSION = 1
+PLUGINS_DIR_NAME = "data/plugins"
 DEFAULT_PLUGIN_CONFIG_FILENAME = "config.json"
+DEFAULT_PLUGIN_REGISTRY_URL = (
+    "https://github.com/tangqingfeng7/Oopzbot-plugins/releases/latest/download/registry.json"
+)
+
+
+# ---------------------------------------------------------------------------
+# HTTP 超时常量（秒）
+# ---------------------------------------------------------------------------
+
+HTTP_TIMEOUT_HEALTH = 2
+HTTP_TIMEOUT_PROBE = 3
+HTTP_TIMEOUT_DEFAULT = 10
+HTTP_TIMEOUT_MEDIA = 15
+HTTP_TIMEOUT_LOGIN = 20
+HTTP_TIMEOUT_DOWNLOAD = 30
+HTTP_CONNECT_TIMEOUT = 5
+
+HttpTimeout = float | tuple[float, float] | None
+
+HTTP_TIMEOUT_API: tuple[float, float] = (HTTP_CONNECT_TIMEOUT, HTTP_TIMEOUT_DEFAULT)
+HTTP_TIMEOUT_API_SLOW: tuple[float, float] = (HTTP_CONNECT_TIMEOUT, HTTP_TIMEOUT_MEDIA)
+
+
+# ---------------------------------------------------------------------------
+# JSON 序列化工具
+# ---------------------------------------------------------------------------
+
+
+def compact_json(obj: Any) -> str:
+    """紧凑 JSON：无多余空格分隔符，保留非 ASCII 原字符。"""
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)

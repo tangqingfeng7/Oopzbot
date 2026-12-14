@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""
-Normalize a Clash/Mihomo YAML config for local startup.
-"""
-
 from __future__ import annotations
 
 import argparse

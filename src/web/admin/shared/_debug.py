@@ -1,78 +1,83 @@
-"""跨平台登录相关的通用工具：Cookie 整理、敏感信息遮罩与调试摘要。"""
-
 from __future__ import annotations
 
-import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
+from typing import Any
 
-from core.logger_config import get_logger
+from core.logger import get_logger
 
 logger = get_logger("WebPlayerAdmin")
 
-# Set-Cookie 属性段关键字（小写）：提取 name=value 时需要丢弃这些非 Cookie 字段。
-_COOKIE_ATTR_NAMES = {
-    "expires",
-    "max-age",
-    "domain",
-    "path",
-    "secure",
-    "httponly",
-    "samesite",
-    "comment",
-    "version",
-    "priority",
-    "partitioned",
-}
 
+@dataclass(frozen=True, slots=True)
+class _HttpResponseSnapshot:
+    """脱离 aiohttp ClientSession 生命周期后的轻量响应快照（仅保留 Cookie/头）。"""
 
-def _cookie_pairs_from_header(header: str, allowed_names: tuple[str, ...] = ()) -> str:
-    """从原始 Set-Cookie 头提取 name=value 对，丢弃 Expires/Max-Age/Path 等属性段。
+    cookies: tuple[tuple[str, str], ...] = ()
+    headers: Mapping[str, str] = field(default_factory=dict)
+    set_cookie_headers: tuple[str, ...] = ()
 
-    兼容多 Cookie 折叠（逗号分隔）与 Expires 日期自带逗号的情况：按 ``;`` 和 ``,`` 拆分后，
-    只保留形如 name=value 且 name 不是属性关键字的片段；传入 allowed_names 时仅保留白名单内的 Cookie。
-    """
-    allowed = set(allowed_names)
-    pairs: list[str] = []
-    for segment in re.split(r"[;,]", header or ""):
-        segment = segment.strip()
-        if "=" not in segment:
-            continue
-        name, _, value = segment.partition("=")
-        name = name.strip()
-        value = value.strip()
-        if not name or not value:
-            continue
-        if allowed:
-            if name not in allowed:
-                continue
-        elif name.lower() in _COOKIE_ATTR_NAMES:
-            continue
-        pairs.append(f"{name}={value}")
-    return "; ".join(pairs)
+    @classmethod
+    def from_aiohttp(cls, response: Any) -> _HttpResponseSnapshot:
+        cookies: list[tuple[str, str]] = []
+        raw_cookies = getattr(response, "cookies", None)
+        if raw_cookies:
+            for name, morsel in raw_cookies.items():
+                value = getattr(morsel, "value", morsel)
+                if name and value:
+                    cookies.append((str(name), str(value)))
+        raw_headers = getattr(response, "headers", None)
+        set_cookies: tuple[str, ...] = ()
+        if raw_headers is not None and hasattr(raw_headers, "getall"):
+            set_cookies = tuple(str(v) for v in raw_headers.getall("Set-Cookie", []) if v)
+        elif raw_headers is not None:
+            single = raw_headers.get("set-cookie", "") or raw_headers.get("Set-Cookie", "")
+            if single:
+                set_cookies = (str(single),)
+        headers: dict[str, str] = {"set-cookie": ", ".join(set_cookies)} if set_cookies else {}
+        return cls(
+            cookies=tuple(cookies),
+            headers=headers,
+            set_cookie_headers=set_cookies,
+        )
 
 
 def _cookie_pairs_from_response(response, allowed_names: tuple[str, ...] = ()) -> str:
-    """从 CookieJar 或 Set-Cookie 头中整理出可配置的 Cookie 字符串。"""
+    """从响应 Cookie 集合或 Set-Cookie 头中整理出可配置的 Cookie 字符串。"""
     allowed = set(allowed_names)
     pairs: list[str] = []
     jar = getattr(response, "cookies", None)
     if jar:
         try:
-            for item in jar:
-                name = getattr(item, "name", "")
-                value = getattr(item, "value", "")
-                if name and value and (not allowed or name in allowed):
-                    pairs.append(f"{name}={value}")
+            if isinstance(jar, Mapping):
+                for name, raw_val in jar.items():
+                    value = str(getattr(raw_val, "value", raw_val) or "")
+                    if name and value and (not allowed or name in allowed):
+                        pairs.append(f"{name}={value}")
+            else:
+                for item in jar:
+                    if isinstance(item, tuple) and len(item) == 2:
+                        name, value = str(item[0] or ""), str(item[1] or "")
+                    else:
+                        name = str(getattr(item, "name", "") or "")
+                        value = str(getattr(item, "value", "") or "")
+                    if name and value and (not allowed or name in allowed):
+                        pairs.append(f"{name}={value}")
         except Exception:
-            logger.debug("解析登录响应 CookieJar 失败", exc_info=True)
+            logger.debug("解析登录响应 Cookie 集合失败", exc_info=True)
     if pairs:
         return "; ".join(pairs)
 
-    header = response.headers.get("set-cookie", "") if hasattr(response, "headers") else ""
-    if header:
+    raw_set_cookies = tuple(getattr(response, "set_cookie_headers", ()) or ())
+    if not raw_set_cookies and hasattr(response, "headers"):
+        header = response.headers.get("set-cookie", "")
+        if header:
+            raw_set_cookies = (header,)
+    for raw_header in raw_set_cookies:
         try:
             cookie = SimpleCookie()
-            cookie.load(header)
+            cookie.load(raw_header)
             for name, morsel in cookie.items():
                 if morsel.value and (not allowed or name in allowed):
                     pairs.append(f"{name}={morsel.value}")
@@ -122,8 +127,8 @@ def _debug_profile_text(profile: dict | None) -> str:
 
 
 __all__ = [
+    "_HttpResponseSnapshot",
     "_cookie_debug_summary",
-    "_cookie_pairs_from_header",
     "_cookie_pairs_from_response",
     "_debug_profile_text",
     "_mask_debug_token",

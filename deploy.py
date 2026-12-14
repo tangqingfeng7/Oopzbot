@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""一键部署并启动 Oopz Bot，Linux / macOS / Windows 通用。
-"""
-
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -16,28 +14,33 @@ import subprocess
 import sys
 import venv
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
+from urllib.request import urlopen
+
+from tools import install_ncm
 
 ROOT = Path(__file__).resolve().parent
 VENV_DIR = ROOT / ".venv"
 IS_WINDOWS = os.name == "nt"
 MIN_PYTHON = (3, 10)
-NETEASE_REPO = "https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git"
-NETEASE_DOCKER_IMAGE = "moefurina/ncm-api:latest"
-NETEASE_DEFAULT_DIR = "NeteaseCloudMusicApi"
+NETEASE_DEFAULT_DIR = "bin"
 REDIS_HOST, REDIS_PORT = "127.0.0.1", 6379
+REDIS_CONTAINER_NAME = "oopzbot-redis"
+REDIS_VOLUME_NAME = "oopzbot-redis-data"
 UI_DIR = ROOT / "ui"
 UI_PUBLIC_DIR = UI_DIR / "public"
-UI_REQUIRED_ASSETS = (
-    "player.html",
-    "admin/admin-shell-template.html",
+UI_COMPILED_ASSETS = (
     "admin/bundle/admin-app.js",
     "admin/bundle/admin-app.css",
     "player/bundle/player-app.js",
     "player/bundle/player-app.css",
 )
-SCREEN_SHARE_CLIENT_DIR = ROOT / "plugins" / "screen_share" / "client"
-SCREEN_SHARE_ASSET_DIR = ROOT / "plugins" / "screen_share" / "assets"
+UI_REQUIRED_ASSETS = (
+    "player.html",
+    "admin/admin-shell-template.html",
+    *UI_COMPILED_ASSETS,
+)
 SCREEN_SHARE_REQUIRED_ASSETS = ("index.html", "style.css", "app.js")
 
 _STEP = 0
@@ -79,11 +82,11 @@ def quiet_ok(cmd: list[str]) -> bool:
 
 
 def load_env_files() -> None:
-    """读取 .env / .env.local。
+    """读取 .env.local / .env。
 
-    已经设好的环境变量优先，文件只补空缺——命令行上临时指定的值不该被文件盖掉。
+    优先级：已存在的进程环境变量 > .env.local > .env。
     """
-    for name in (".env", ".env.local"):
+    for name in (".env.local", ".env"):
         path = ROOT / name
         if not path.exists():
             continue
@@ -92,9 +95,13 @@ def load_env_files() -> None:
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
+            if line.startswith("export ") and "=" in line[7:]:
+                line = line[7:].strip()
             key, _, value = line.partition("=")
             key = key.strip()
-            value = value.strip().strip('"').strip("'")
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+                value = value[1:-1]
             if key and key not in os.environ:
                 os.environ[key] = value
                 loaded += 1
@@ -171,7 +178,7 @@ def is_posix_root() -> bool:
 
 
 def install_browser(python: Path) -> None:
-    """装 Playwright Chromium，语音推流要用。装不上不致命，只是没有语音。"""
+    """为截图插件和网页凭据工具安装 Chromium。"""
     if browser_ready(python):
         say("浏览器已就绪")
         return
@@ -182,45 +189,101 @@ def install_browser(python: Path) -> None:
     if run_ok(cmd):
         say("浏览器就绪")
     else:
-        warn("浏览器安装失败，语音功能将不可用（其余功能不受影响）")
+        warn("浏览器安装失败，截图插件和网页凭据工具暂不可用")
         if not IS_WINDOWS:
             warn(f"可手动重试：sudo {python} -m playwright install --with-deps chromium")
 
 
 # --------------------------------------------------------------------------
-# 屏幕共享网页资源
+# Web 前端与屏幕共享网页资源
 # --------------------------------------------------------------------------
 
 
+_FRONTEND_IGNORED_DIRS = frozenset({"node_modules", "dist", "public", ".git", ".vite"})
+
+
+def _latest_mtime(paths: list[Path]) -> float:
+    """递归计算源码文件里最新的修改时间，跳过 node_modules 等无关目录。"""
+    latest = 0.0
+    for entry in paths:
+        if entry.is_file():
+            with contextlib.suppress(OSError):
+                latest = max(latest, entry.stat().st_mtime)
+        elif entry.is_dir():
+            for root_dir, dirnames, filenames in os.walk(entry):
+                dirnames[:] = [d for d in dirnames if d not in _FRONTEND_IGNORED_DIRS]
+                root_path = Path(root_dir)
+                for filename in filenames:
+                    with contextlib.suppress(OSError):
+                        latest = max(latest, (root_path / filename).stat().st_mtime)
+    return latest
+
+
+def _assets_missing(base_dir: Path, required: tuple[str, ...]) -> list[str]:
+    return [
+        rel
+        for rel in required
+        if not (base_dir / rel).is_file() or (base_dir / rel).stat().st_size <= 0
+    ]
+
+
+def _compiled_assets_stale(
+    output_dir: Path,
+    compiled_outputs: tuple[str, ...],
+    source_paths: list[Path],
+) -> bool:
+    """判断源码是否比现有编译产物更新（无源码目录时按未过期处理）。"""
+    latest_src = _latest_mtime(source_paths)
+    if latest_src <= 0:
+        return False
+    try:
+        earliest_out = min((output_dir / rel).stat().st_mtime for rel in compiled_outputs)
+    except OSError:
+        return True
+    return latest_src > earliest_out
+
+
+def ui_assets_stale() -> bool:
+    """检查 ui/ 源码是否比已编译的前端产物更新。"""
+    if _assets_missing(UI_PUBLIC_DIR, UI_REQUIRED_ASSETS):
+        return False
+    source_paths = [
+        UI_DIR / "src",
+        UI_DIR / "package.json",
+        UI_DIR / "package-lock.json",
+        UI_DIR / "tsconfig.json",
+        UI_DIR / "vite.admin.config.ts",
+        UI_DIR / "vite.player.config.ts",
+    ]
+    return _compiled_assets_stale(UI_PUBLIC_DIR, UI_COMPILED_ASSETS, source_paths)
+
+
 def ui_assets_ready() -> bool:
-    """正式部署直接复用 ui/public 下已提交的编译产物，不要求 Node.js。"""
-    return all(
-        (UI_PUBLIC_DIR / rel).is_file()
-        and (UI_PUBLIC_DIR / rel).stat().st_size > 0
-        for rel in UI_REQUIRED_ASSETS
-    )
+    """检查管理后台与 Web 播放器静态产物是否已构建就绪且不落后于源码。"""
+    return not _assets_missing(UI_PUBLIC_DIR, UI_REQUIRED_ASSETS) and not ui_assets_stale()
 
 
 def setup_ui_assets(install: bool) -> None:
-    """校验管理后台与 Web 播放器静态产物；仅当缺失时尝试用本机 Node 恢复构建。"""
+    """校验管理后台与 Web 播放器静态产物；缺失或源码已更新时通过 ui/ 源码重新构建。"""
     if ui_assets_ready():
         say("Web 前端资源已就绪（无需 Node.js）")
         return
-    missing = [
-        rel
-        for rel in UI_REQUIRED_ASSETS
-        if not (UI_PUBLIC_DIR / rel).is_file()
-        or (UI_PUBLIC_DIR / rel).stat().st_size <= 0
-    ]
-    warn(f"Web 前端资源不完整：{'、'.join(missing)}")
+    missing = _assets_missing(UI_PUBLIC_DIR, UI_REQUIRED_ASSETS)
+    if missing:
+        warn(f"Web 前端资源不完整：{'、'.join(missing)}")
+    else:
+        warn("检测到 ui/ 前端源码比已编译产物更新，需要重新构建前端资源")
     if not install:
-        warn("已跳过安装，Web 播放器或管理后台可能无法正常展示")
+        warn("已跳过安装，Web 播放器或管理后台可能无法正常展示或仍停留在旧版本")
         return
     npm = "npm.cmd" if IS_WINDOWS else "npm"
     if not UI_DIR.is_dir() or not shutil.which(npm):
-        warn("发行包应自带 ui/public 编译产物；当前又找不到 npm，无法自动恢复")
+        if missing:
+            warn("缺少已编译的前端产物，且当前找不到 npm，无法自动构建（可安装 Node.js 或使用 Docker 部署）")
+        else:
+            warn("当前找不到 npm，无法自动重建前端资源，页面可能会继续使用旧版本（可安装 Node.js 或使用 Docker 部署）")
         return
-    say("尝试从 ui/ 源码恢复管理后台与 Web 播放器产物")
+    say("从 ui/ 源码构建管理后台与 Web 播放器前端文件")
     install_cmd = [npm, "ci"] if (UI_DIR / "package-lock.json").is_file() else [npm, "install"]
     commands = (
         install_cmd,
@@ -231,52 +294,23 @@ def setup_ui_assets(install: bool) -> None:
         all(run_ok(command, cwd=UI_DIR) for command in commands)
         and ui_assets_ready()
     ):
-        say("Web 前端资源已恢复")
+        say("Web 前端资源构建完成")
         return
     warn("Web 前端构建失败，Bot 其他功能仍可继续部署")
 
 
+def installed_plugins_dir() -> Path:
+    raw = os.environ.get("BOT_PLUGINS_DIR", "").strip()
+    if not raw:
+        raw = config_section_string("plugin_market", "plugins_dir") or "data/plugins"
+    expanded = Path(os.path.expanduser(raw))
+    return expanded if expanded.is_absolute() else (ROOT / expanded)
+
+
 def screen_share_assets_ready() -> bool:
-    """正式部署只依赖仓库内已提交的编译产物，不要求 Node.js。"""
-    return all(
-        (SCREEN_SHARE_ASSET_DIR / name).is_file()
-        and (SCREEN_SHARE_ASSET_DIR / name).stat().st_size > 0
-        for name in SCREEN_SHARE_REQUIRED_ASSETS
-    )
-
-
-def setup_screen_share_assets(install: bool) -> None:
-    """校验屏幕共享页；仅当发行包缺产物时才尝试用本机 Node 恢复构建。"""
-    if screen_share_assets_ready():
-        say("屏幕共享网页资源已就绪（无需 Node.js）")
-        return
-    missing = [
-        name
-        for name in SCREEN_SHARE_REQUIRED_ASSETS
-        if not (SCREEN_SHARE_ASSET_DIR / name).is_file()
-        or (SCREEN_SHARE_ASSET_DIR / name).stat().st_size <= 0
-    ]
-    warn(f"屏幕共享网页资源不完整：{'、'.join(missing)}")
-    if not install:
-        warn("已跳过安装，屏幕共享暂不可用")
-        return
-    npm = "npm.cmd" if IS_WINDOWS else "npm"
-    if not SCREEN_SHARE_CLIENT_DIR.is_dir() or not shutil.which(npm):
-        warn("发行包应自带编译产物；当前又找不到 npm，无法自动恢复")
-        return
-    say("尝试从模块内 TypeScript 源码恢复屏幕共享网页")
-    commands = (
-        [npm, "ci"],
-        [npm, "run", "typecheck"],
-        [npm, "run", "build"],
-    )
-    if (
-        all(run_ok(command, cwd=SCREEN_SHARE_CLIENT_DIR) for command in commands)
-        and screen_share_assets_ready()
-    ):
-        say("屏幕共享网页资源已恢复")
-        return
-    warn("屏幕共享网页构建失败，Bot 其他功能仍可继续部署")
+    """检查已安装的 screen_share 云端插件自带网页文件是否完整。"""
+    asset_dir = installed_plugins_dir() / "screen_share" / "assets"
+    return not _assets_missing(asset_dir, SCREEN_SHARE_REQUIRED_ASSETS)
 
 
 # --------------------------------------------------------------------------
@@ -285,62 +319,223 @@ def setup_screen_share_assets(install: bool) -> None:
 
 
 def ensure_dirs() -> None:
-    for name in ("data", "logs"):
+    for name in ("data", "data/plugins", "logs"):
         (ROOT / name).mkdir(exist_ok=True)
     say("data/ 与 logs/ 就绪")
 
 
-def ensure_config_files() -> list[str]:
-    """从模板生成缺失的配置文件，返回本次新建的文件名。"""
-    created = []
-    for target, template in (
-        ("config.py", "config.example.py"),
-        ("private_key.py", "private_key.example.py"),
-    ):
-        if not (ROOT / target).exists() and (ROOT / template).exists():
-            shutil.copy(ROOT / template, ROOT / target)
-            created.append(target)
+SETTINGS_REL_PATH = Path("config") / "settings.yaml"
+SETTINGS_EXAMPLE_REL_PATH = Path("config") / "settings.example.yaml"
+_MIGRATION_RESULT_PREFIX = "__OOPZ_MIGRATED__:"
+_LEGACY_MIGRATE_SCRIPT = (
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "root = Path(sys.argv[1])\n"
+    "src = Path(sys.argv[2])\n"
+    "sys.path.insert(0, str(src))\n"
+    "from core.settings import migrate_legacy_config_files\n"
+    "migrated = migrate_legacy_config_files(\n"
+    "    settings_path=str(root / 'config' / 'settings.yaml'),\n"
+    "    private_key_path=str(root / 'config' / 'private_key.pem'),\n"
+    "    plugin_config_dir=str(root / 'config' / 'plugins'),\n"
+    "    legacy_config_paths=(\n"
+    "        str(root / 'config' / 'runtime.py'),\n"
+    "        str(root / 'config.py'),\n"
+    "    ),\n"
+    "    legacy_private_key_paths=(\n"
+    "        str(root / 'config' / 'private_key.py'),\n"
+    "        str(root / 'private_key.py'),\n"
+    "    ),\n"
+    "    legacy_area_overrides_path=str(root / 'data' / 'area_configs_override.json'),\n"
+    ")\n"
+    "print('__OOPZ_MIGRATED__:' + json.dumps(migrated, ensure_ascii=False))\n"
+)
+
+
+class LegacyConfigMigrationError(RuntimeError):
+    """检测到旧版配置文件但自动迁移失败，为避免覆盖原有配置中止模板生成。"""
+
+
+def settings_file_path() -> Path:
+    return ROOT / SETTINGS_REL_PATH
+
+
+def has_legacy_config_files() -> bool:
+    return (ROOT / "config.py").exists() or (ROOT / "config" / "runtime.py").exists()
+
+
+def _migration_src_dir() -> Path:
+    candidate = ROOT / "src"
+    if candidate.is_dir():
+        return candidate
+    return Path(__file__).resolve().parent / "src"
+
+
+def _resolve_migration_python(python: Path | None) -> Path:
+    if python is not None:
+        return python
+    candidate = venv_python()
+    if candidate.exists():
+        return candidate
+    return Path(sys.executable)
+
+
+def migrate_legacy_config_via_python(python: Path) -> list[str]:
+    """在指定 Python（优先虚拟环境）中执行旧版 config.py 迁移，返回生成的路径列表。"""
+    if not python.exists():
+        raise LegacyConfigMigrationError(f"找不到用于迁移配置的 Python 解释器：{python}")
+    try:
+        proc = subprocess.run(
+            [str(python), "-c", _LEGACY_MIGRATE_SCRIPT, str(ROOT), str(_migration_src_dir())],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        raise LegacyConfigMigrationError(f"无法启动虚拟环境 Python 执行配置迁移：{exc}") from exc
+
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+        raise LegacyConfigMigrationError(detail)
+
+    migrated: list[str] | None = None
+    for line in reversed(proc.stdout.splitlines()):
+        if line.startswith(_MIGRATION_RESULT_PREFIX):
+            raw = line[len(_MIGRATION_RESULT_PREFIX) :]
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise LegacyConfigMigrationError(f"迁移输出解析失败：{exc}") from exc
+            if isinstance(parsed, list):
+                migrated = [str(item) for item in parsed]
+            break
+
+    if migrated is None or not settings_file_path().exists():
+        raise LegacyConfigMigrationError("迁移进程未生成 config/settings.yaml")
+    return migrated
+
+
+def ensure_config_files(python: Path | None = None) -> list[str]:
+    """准备配置文件：检测到旧配置时用虚拟环境自动迁移，失败时保留现场不回退空白模板。"""
+    created: list[str] = []
+    target_settings = settings_file_path()
+    example_settings = ROOT / SETTINGS_EXAMPLE_REL_PATH
+    if not target_settings.exists():
+        if has_legacy_config_files():
+            interpreter = _resolve_migration_python(python)
+            try:
+                migrated = migrate_legacy_config_via_python(interpreter)
+            except LegacyConfigMigrationError as exc:
+                warn(f"迁移旧配置文件失败，已保留现场（未生成空白模板覆盖原配置）：{exc}")
+                warn("请先检查旧配置文件与虚拟环境依赖后再重跑部署脚本")
+                raise
+            for item in migrated:
+                rel = Path(item)
+                try:
+                    created.append(str(rel.relative_to(ROOT)).replace("\\", "/"))
+                except ValueError:
+                    created.append(str(rel).replace("\\", "/"))
+        elif example_settings.exists():
+            target_settings.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(example_settings, target_settings)
+            created.append("config/settings.yaml")
     for example in (ROOT / "config" / "plugins").glob("*/example.json"):
         target = example.parent / "config.json"
         if not target.exists():
             shutil.copy(example, target)
     if created:
-        say(f"已从模板生成：{'、'.join(created)}")
+        say(f"已准备配置文件：{'、'.join(created)}")
     else:
         say("配置文件已存在，保持原样")
     return created
 
 
-def _config_text() -> str:
-    """读出 config.py 源码；文件还没生成时返回空串。
+def _load_yaml_text(text: str) -> Any:
+    """解析 YAML 文本；若系统 Python 未装 PyYAML，自动借用虚拟环境 Python 解析。"""
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        py = venv_python()
+        if not py.exists():
+            raise RuntimeError("当前 Python 未安装 PyYAML 且虚拟环境尚未就绪") from None
+        proc = subprocess.run(
+            [
+                str(py),
+                "-c",
+                "import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin.read()), ensure_ascii=False))",
+            ],
+            input=text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+            raise RuntimeError(f"解析 YAML 配置失败：{detail}") from None
+        return json.loads(proc.stdout)
+    return yaml.safe_load(text)
 
-    直接文本匹配而不是 import config：此时依赖可能还没装，import 会失败。
-    """
-    path = ROOT / "config.py"
-    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+def _dump_yaml_text(data: dict[str, Any]) -> str:
+    """将配置字典序列化为干净的 YAML；优先复用项目内格式化器或 PyYAML。"""
+    src_dir = _migration_src_dir()
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        py = venv_python()
+        if not py.exists():
+            raise RuntimeError("当前 Python 未安装 PyYAML 且虚拟环境尚未就绪") from None
+        script = (
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from core.settings import _format_settings_yaml\n"
+            "data = json.loads(sys.stdin.read())\n"
+            "sys.stdout.write(_format_settings_yaml(data))\n"
+        )
+        proc = subprocess.run(
+            [str(py), "-c", script, str(src_dir)],
+            input=json.dumps(data, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+            raise RuntimeError(f"写入 YAML 配置失败：{detail}") from None
+        return proc.stdout
+    return (
+        yaml.safe_dump(
+            data,
+            allow_unicode=True,
+            sort_keys=False,
+            default_flow_style=False,
+            width=120,
+        ).rstrip("\n")
+        + "\n"
+    )
 
 
-def _string_field(content: str, key: str, default: str = "") -> str:
-    match = re.search(rf'"{re.escape(key)}"\s*:\s*"([^"]*)"', content)
-    return match.group(1) if match else default
+def _read_settings_yaml() -> dict[str, Any]:
+    """读取 config/settings.yaml；文件不存在或解析失败时返回空字典。"""
+    path = settings_file_path()
+    if not path.exists():
+        return {}
+    try:
+        data = _load_yaml_text(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
-def config_value(key: str, default: str = "") -> str:
-    """从 config.py 里读一个字符串字段。读不到就用默认值。"""
-    return _string_field(_config_text(), key, default)
-
-
-def netease_dir() -> Path:
-    """网易云 API 的目录以 config.py 里的 auto_start_path 为准。
-
-    模板默认叫 NeteaseCloudMusicApi，但用户可能改成别的名字，
-    写死目录名会把「已经装好」误报成「没装」。
-    """
-    configured = config_value("auto_start_path", NETEASE_DEFAULT_DIR).strip()
-    if not configured:
-        return ROOT / NETEASE_DEFAULT_DIR
-    path = Path(configured)
-    return path if path.is_absolute() else ROOT / path
+def _write_settings_yaml(data: dict[str, Any]) -> None:
+    path = settings_file_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_dump_yaml_text(data), encoding="utf-8")
 
 
 def browser_ready(python: Path) -> bool:
@@ -361,10 +556,11 @@ def browser_ready(python: Path) -> bool:
 
 
 def read_credentials() -> dict[str, str]:
-    """读出 config.py 里与登录有关的字段，判断能不能连上平台。"""
-    content = (ROOT / "config.py").read_text(encoding="utf-8")
+    """读出 config/settings.yaml 里与登录有关的字段，判断能不能连上平台。"""
+    oopz = _read_settings_yaml().get("oopz")
+    section = oopz if isinstance(oopz, dict) else {}
     return {
-        key: _string_field(content, key)
+        key: str(section.get(key) or "")
         for key in ("login_phone", "login_password", "device_id", "person_uid", "jwt_token")
     }
 
@@ -376,68 +572,82 @@ def has_usable_credentials(values: dict[str, str]) -> bool:
 
 
 def write_login(phone: str, password: str) -> None:
-    """把账号密码写进 config.py，复用凭据模块的替换逻辑，避免自己解析 Python 源码。"""
-    sys.path.insert(0, str(ROOT / "src"))
-    from oopz.credentials import _replace_config_value
-
-    path = ROOT / "config.py"
-    content = path.read_text(encoding="utf-8")
-    content, ok_phone = _replace_config_value(content, "login_phone", phone)
-    content, ok_password = _replace_config_value(content, "login_password", password)
-    if not (ok_phone and ok_password):
-        raise RuntimeError("没能在 config.py 里找到 login_phone / login_password 字段")
-    path.write_text(content, encoding="utf-8")
-
-
-def _section_span(content: str, section: str) -> tuple[int, int] | None:
-    """定位某个顶层配置块的范围，例如 NETEASE_CLOUD = { ... }。
-
-    api_key / cookie 这类键名在好几个块里都有，不限定范围就会写错地方——
-    比如把一个配置块的同名字段写进另一个配置块。
-    """
-    match = re.search(rf"^{re.escape(section)}\s*=\s*\{{", content, re.MULTILINE)
-    if not match:
-        return None
-    end = content.find("\n}", match.end())
-    if end == -1:
-        return None
-    return match.end(), end
-
-
-def set_config_field(content: str, section: str, key: str, value: str | bool) -> tuple[str, bool]:
-    """只在指定配置块内替换字段值。返回新内容和是否改动过。"""
-    span = _section_span(content, section)
-    if span is None:
-        return content, False
-    start, end = span
-    block = content[start:end]
-    if isinstance(value, bool):
-        pattern = re.compile(rf'("{re.escape(key)}"\s*:\s*)(?:True|False)')
-        rendered = "True" if value else "False"
+    """把账号密码写进 config/settings.yaml。"""
+    path = settings_file_path()
+    if not path.exists():
+        raise RuntimeError("config/settings.yaml 不存在，无法写入登录凭据")
+    parsed = _load_yaml_text(path.read_text(encoding="utf-8"))
+    if parsed is None:
+        data: dict[str, Any] = {}
+    elif isinstance(parsed, dict):
+        data = parsed
     else:
-        pattern = re.compile(rf'("{re.escape(key)}"\s*:\s*)"(?:[^"\\]|\\.)*"')
-        rendered = json.dumps(value, ensure_ascii=False)
-    new_block, count = pattern.subn(lambda match: f"{match.group(1)}{rendered}", block, count=1)
-    if not count:
-        return content, False
-    return content[:start] + new_block + content[end:], True
+        raise RuntimeError("config/settings.yaml 格式无效")
+    oopz = data.get("oopz")
+    if not isinstance(oopz, dict):
+        oopz = {}
+        data["oopz"] = oopz
+    oopz["login_phone"] = phone
+    oopz["login_password"] = password
+    _write_settings_yaml(data)
 
 
-def _config_block(section: str) -> str:
-    content = _config_text()
-    span = _section_span(content, section)
-    return content[span[0] : span[1]] if span else ""
+def set_config_field(data: dict[str, Any], section: str, key: str, value: str | bool) -> tuple[dict[str, Any], bool]:
+    """在指定配置段内更新字段值。返回更新后的副本和是否写入成功。"""
+    if not isinstance(data, dict):
+        return data, False
+    updated = json.loads(json.dumps(data))
+    block = updated.get(section)
+    if not isinstance(block, dict):
+        return data, False
+    block[key] = value
+    return updated, True
+
+
+def plugin_config_path(plugin_name: str) -> Path:
+    return ROOT / "config" / "plugins" / plugin_name / "config.json"
+
+
+def plugin_example_path(plugin_name: str) -> Path:
+    return ROOT / "config" / "plugins" / plugin_name / "example.json"
+
+
+def _read_plugin_config_json(plugin_name: str, *, include_example: bool = False) -> dict[str, Any]:
+    candidates = [plugin_config_path(plugin_name)]
+    if include_example:
+        candidates.append(plugin_example_path(plugin_name))
+    for path in candidates:
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def _write_plugin_config_json(plugin_name: str, data: dict[str, Any]) -> None:
+    path = plugin_config_path(plugin_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def config_section_string(section: str, key: str, default: str = "") -> str:
-    """只读取指定顶层配置块的字符串字段，避免命中其他块的同名键。"""
-    return _string_field(_config_block(section), key, default)
+    """只读取指定配置段的字符串字段，避免命中其他段的同名键。"""
+    block = _read_settings_yaml().get(section)
+    if isinstance(block, dict) and key in block and block[key] is not None:
+        return str(block[key])
+    return default
 
 
 def config_section_flag(section: str, key: str, default: bool = False) -> bool:
-    """只读取指定配置块的 Python 布尔字面量。"""
-    match = re.search(rf'"{re.escape(key)}"\s*:\s*(True|False)', _config_block(section))
-    return match.group(1) == "True" if match else default
+    """只读取指定配置段的布尔值。"""
+    block = _read_settings_yaml().get(section)
+    if isinstance(block, dict) and isinstance(block.get(key), bool):
+        return bool(block[key])
+    return default
 
 
 def valid_agora_credential(value: str) -> bool:
@@ -458,13 +668,13 @@ def valid_screen_share_url(value: str) -> bool:
     )
 
 
-def set_admin_uids(content: str, uids: list[str]) -> tuple[str, bool]:
-    """改写顶层的 ADMIN_UIDS 列表。"""
-    match = re.search(r"^ADMIN_UIDS\s*=\s*\[[^\]]*\]", content, re.MULTILINE)
-    if not match:
-        return content, False
-    body = "".join(f"\n    {json.dumps(uid, ensure_ascii=False)}," for uid in uids)
-    return content[: match.start()] + f"ADMIN_UIDS = [{body}\n]" + content[match.end() :], True
+def set_admin_uids(data: dict[str, Any], uids: list[str]) -> tuple[dict[str, Any], bool]:
+    """改写顶层的 admin_uids 列表。"""
+    if not isinstance(data, dict):
+        return data, False
+    updated = json.loads(json.dumps(data))
+    updated["admin_uids"] = [str(uid).strip() for uid in uids if str(uid).strip()]
+    return updated, True
 
 
 def ask(prompt: str, *, secret_hint: str = "") -> str:
@@ -487,11 +697,11 @@ def ask_secret(prompt: str, *, secret_hint: str = "") -> str:
         return ""
 
 
-def configure_screen_share(content: str) -> tuple[str, bool]:
+def configure_screen_share(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """首次部署的可选声网向导；任一项无效时不写入半套配置。"""
     app_id = ask("声网 App ID", secret_hint="32 位十六进制；留空不启用屏幕共享")
     if not app_id:
-        return content, False
+        return data, False
     certificate = ask_secret(
         "声网 App Certificate",
         secret_hint="32 位十六进制，输入不回显",
@@ -511,75 +721,79 @@ def configure_screen_share(content: str) -> tuple[str, bool]:
         for error in errors:
             warn(error)
         warn("未启用屏幕共享，避免写入不完整配置")
-        return content, False
+        return data, False
 
-    staged = content
-    updates: tuple[tuple[str, str, str | bool], ...] = (
-        ("SCREEN_SHARE_CONFIG", "enabled", True),
-        ("SCREEN_SHARE_CONFIG", "agora_app_id", app_id.lower()),
-        ("SCREEN_SHARE_CONFIG", "agora_app_certificate", certificate.lower()),
-        ("WEB_PLAYER_CONFIG", "url", public_url),
-        ("WEB_PLAYER_CONFIG", "cookie_secure", public_url.startswith("https://")),
-        ("WEB_PLAYER_CONFIG", "admin_cookie_secure", public_url.startswith("https://")),
+    staged = data
+    web_updates: tuple[tuple[str, str, str | bool], ...] = (
+        ("web_player", "url", public_url),
+        ("web_player", "cookie_secure", public_url.startswith("https://")),
+        ("web_player", "admin_cookie_secure", public_url.startswith("https://")),
     )
-    for section, key, value in updates:
+    for section, key, value in web_updates:
         staged, ok = set_config_field(staged, section, key, value)
         if not ok:
             warn(f"配置模板缺少 {section}.{key}，未启用屏幕共享")
-            return content, False
+            return data, False
+
+    plugin_cfg = _read_plugin_config_json("screen_share", include_example=True)
+    plugin_cfg.update({
+        "enabled": True,
+        "agora_app_id": app_id.lower(),
+        "agora_app_certificate": certificate.lower(),
+    })
+    _write_plugin_config_json("screen_share", plugin_cfg)
     return staged, True
 
 
 def prompt_optional_settings() -> None:
     """把常用的可选配置过一遍，全都可以直接回车跳过。"""
-    path = ROOT / "config.py"
-    content = path.read_text(encoding="utf-8")
+    data = _read_settings_yaml()
     changed: list[str] = []
 
     print()
-    print("  下面几项都是可选的，直接回车跳过，之后也能在 config.py 里改。")
+    print("  下面几项都是可选的，直接回车跳过，之后也能在 config/settings.yaml 里改。")
 
     admin_password = ask_secret("后台管理密码", secret_hint="设了才能打开 /admin 管理页，输入不回显")
     if admin_password:
-        content, ok = set_config_field(content, "WEB_PLAYER_CONFIG", "admin_password", admin_password)
+        data, ok = set_config_field(data, "web_player", "admin_password", admin_password)
         if ok:
-            content, _ = set_config_field(content, "WEB_PLAYER_CONFIG", "admin_enabled", True)
+            data, _ = set_config_field(data, "web_player", "admin_enabled", True)
             changed.append("后台管理")
 
-    content, screen_share_enabled = configure_screen_share(content)
+    data, screen_share_enabled = configure_screen_share(data)
     if screen_share_enabled:
         changed.append("网页屏幕共享")
 
     netease_cookie = ask_secret("网易云 Cookie", secret_hint="填了才能听 VIP 音质，输入不回显，可留空")
     if netease_cookie:
-        content, ok = set_config_field(content, "NETEASE_CLOUD", "cookie", netease_cookie)
+        data, ok = set_config_field(data, "netease", "cookie", netease_cookie)
         if ok:
             changed.append("网易云账号")
 
     proxy = ask("代理地址", secret_hint="如 http://127.0.0.1:7890，不用代理就留空")
     if proxy:
-        content, ok = set_config_field(content, "OOPZ_CONFIG", "proxy", proxy)
+        data, ok = set_config_field(data, "oopz", "proxy", proxy)
         if ok:
             changed.append("代理")
 
     admin_uid = ask("你的 Oopz 用户 UID", secret_hint="设了之后只有你能用管理命令")
     if admin_uid:
-        content, ok = set_admin_uids(content, [u.strip() for u in admin_uid.split(",") if u.strip()])
+        data, ok = set_admin_uids(data, [u.strip() for u in admin_uid.split(",") if u.strip()])
         if ok:
             changed.append("管理员名单")
 
     if not changed:
         say("可选配置全部跳过，保持默认")
         return
-    path.write_text(content, encoding="utf-8")
+    _write_settings_yaml(data)
     say(f"已写入：{'、'.join(changed)}")
 
 
 def prompt_credentials() -> bool:
     """问一次账号密码。返回是否写入成功。"""
     print()
-    print("  Bot 需要一个 Oopz 账号才能登录。密码只会写进本机的 config.py，不上传。")
-    print("  直接回车可跳过，之后手动编辑 config.py 也行。")
+    print("  Bot 需要一个 Oopz 账号才能登录。密码只会写进本机的 config/settings.yaml，不上传。")
+    print("  直接回车可跳过，之后手动编辑 config/settings.yaml 也行。")
     try:
         phone = input("  Oopz 手机号/账号: ").strip()
         if not phone:
@@ -595,7 +809,7 @@ def prompt_credentials() -> bool:
     except Exception as exc:
         warn(f"写入配置失败：{exc}")
         return False
-    say("账号密码已写入 config.py")
+    say("账号密码已写入 config/settings.yaml")
     return True
 
 
@@ -628,19 +842,37 @@ def configured_redis_password() -> str:
     env_password = os.environ.get("BOT_REDIS_PASSWORD")
     if env_password is not None:
         return env_password.strip()
-    content = _config_text()
-    span = _section_span(content, "REDIS_CONFIG")
-    if span is None:
-        return ""
-    return _string_field(content[span[0] : span[1]], "password", "").strip()
+    return config_section_string("redis", "password", "").strip()
+
+
+def docker_container_exists(name: str) -> bool:
+    return quiet_ok(["docker", "container", "inspect", name])
 
 
 def start_redis_container() -> bool:
-    quiet_ok(["docker", "rm", "-f", "oopzbot-redis"])
+    if docker_container_exists(REDIS_CONTAINER_NAME):
+        try:
+            res = run(
+                ["docker", "start", REDIS_CONTAINER_NAME],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            warn(f"启动已有 Redis 容器 {REDIS_CONTAINER_NAME} 失败（已保留原容器）: {exc}")
+            return False
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip()
+            suffix = f": {detail}" if detail else ""
+            warn(f"启动已有 Redis 容器 {REDIS_CONTAINER_NAME} 失败（已保留原容器）{suffix}")
+            return False
+        return wait_for_redis()
+
     password = configured_redis_password()
     cmd = [
-        "docker", "run", "-d", "--name", "oopzbot-redis",
+        "docker", "run", "-d", "--name", REDIS_CONTAINER_NAME,
         "--restart", "unless-stopped",
+        "-v", f"{REDIS_VOLUME_NAME}:/data",
         "-p", f"127.0.0.1:{REDIS_PORT}:6379",
     ]
     if password:
@@ -729,63 +961,52 @@ def setup_redis(install: bool) -> None:
 # --------------------------------------------------------------------------
 
 
+def netease_base_url() -> str:
+    return os.environ.get("BOT_NETEASE_BASE_URL") or config_section_string(
+        "netease", "base_url", "http://127.0.0.1:3000"
+    )
+
+
+def netease_dir() -> Path | None:
+    if env_flag("BOT_DISABLE_AUTO_START_NETEASE"):
+        return None
+    endpoint = urlparse(netease_base_url())
+    if endpoint.scheme != "http" or endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    path = config_section_string("netease", "auto_start_path", NETEASE_DEFAULT_DIR).strip()
+    return ROOT / path if path else None
+
+
+def netease_ready() -> bool:
+    directory = netease_dir()
+    if directory is not None:
+        binary = directory / install_ncm.EXECUTABLE
+        return binary.is_file() and os.access(binary, os.X_OK)
+    try:
+        with urlopen(netease_base_url().rstrip("/") + "/", timeout=2) as response:
+            return response.status == 200
+    except (OSError, ValueError):
+        return False
+
+
 def setup_netease(install: bool) -> None:
-    target = netease_dir()
-    if (target / "app.js").exists():
-        say(f"网易云 API 已就绪：{target.name}/")
+    directory = netease_dir()
+    if directory is None:
+        say("网易云 API 由外部服务提供")
+        return
+    if netease_ready():
+        say(f"网易云 API 已就绪，使用 {directory / install_ncm.EXECUTABLE}")
         return
     if not install:
-        warn("没有网易云 API，点歌功能不可用")
+        warn("缺少 ncm-server，点歌功能不可用")
         return
-    if shutil.which("git") and (shutil.which("npm") or shutil.which("npm.cmd")):
-        if install_netease_from_source(target):
-            say("网易云 API 就绪，Bot 启动时会自动拉起")
-            return
-        warn("网易云 API 安装失败")
-    else:
-        warn("缺少 git 或 Node.js / npm")
-
-    if start_netease_container():
-        say("已用 Docker 启动网易云 API 容器")
+    say(f"正在下载 ncm-server {install_ncm.VERSION}")
+    try:
+        binary = install_ncm.install(directory)
+    except Exception as exc:
+        warn(f"安装 ncm-server 失败，点歌功能暂不可用。{exc}")
         return
-    warn("网易云 API 的源码安装和 Docker 兜底都失败，点歌功能暂不可用")
-    warn("请根据上方 Git、npm 或 Docker 的错误处理后重跑本脚本")
-
-
-def install_netease_from_source(target: Path) -> bool:
-    """拉取维护中的 fork 并装依赖。目录里有 app.js 时 Bot 才会自动拉起它。"""
-    say(f"拉取网易云 API 源码到 {target.name}/")
-    if target.exists() and any(target.iterdir()):
-        warn(f"{target.name}/ 已存在但缺少 app.js，先手动清理再重跑")
-        return False
-    if not run_ok(["git", "clone", "--depth", "1", NETEASE_REPO, str(target)]):
-        return False
-    if not (target / "app.js").exists():
-        warn("拉下来的源码里没有 app.js，可能上游结构变了")
-        return False
-    say("安装网易云 API 依赖")
-    npm = "npm.cmd" if IS_WINDOWS else "npm"
-    # 上游的 prepare 脚本会调用只放在 devDependencies 里的 husky。
-    # 生产安装省略 devDependencies 后再执行 prepare，必然报 husky: not found。
-    # API 的运行只需要 dependencies，因此生产部署不执行这些开发期生命周期脚本。
-    return run_ok([npm, "install", "--omit=dev", "--ignore-scripts"], cwd=target)
-
-
-def start_netease_container() -> bool:
-    if not shutil.which("docker"):
-        return False
-    say("尝试用 Docker 启动网易云 API")
-    quiet_ok(["docker", "rm", "-f", "oopzbot-netease"])
-    if not run_ok([
-        "docker", "run", "-d", "--name", "oopzbot-netease",
-        "--restart", "unless-stopped", "-p", "127.0.0.1:3000:3000", NETEASE_DOCKER_IMAGE,
-    ]):
-        return False
-    if wait_for_port("127.0.0.1", 3000, 20):
-        return True
-    warn("Docker 容器已创建，但网易云 API 在 20 秒内没有监听 3000 端口")
-    run_ok(["docker", "logs", "--tail", "50", "oopzbot-netease"])
-    return False
+    say(f"已安装 {binary}，Bot 启动时会自动拉起")
 
 
 # --------------------------------------------------------------------------
@@ -902,36 +1123,35 @@ def start_clash(python: Path) -> subprocess.Popen | None:
 
 def screen_share_readiness() -> tuple[bool, bool, list[str]]:
     """返回（是否启用、是否就绪、不就绪原因），不回显任何凭据。"""
-    enabled = config_section_flag("SCREEN_SHARE_CONFIG", "enabled")
+    plugin_cfg = _read_plugin_config_json("screen_share")
+    enabled = bool(plugin_cfg.get("enabled", False))
     if not enabled:
         return False, True, []
     reasons: list[str] = []
-    if not valid_agora_credential(
-        config_section_string("SCREEN_SHARE_CONFIG", "agora_app_id")
-    ):
+    if not valid_agora_credential(str(plugin_cfg.get("agora_app_id") or "")):
         reasons.append("声网 App ID 未正确配置")
-    if not valid_agora_credential(
-        config_section_string("SCREEN_SHARE_CONFIG", "agora_app_certificate")
-    ):
+    if not valid_agora_credential(str(plugin_cfg.get("agora_app_certificate") or "")):
         reasons.append("声网 App Certificate 未正确配置")
-    if not valid_screen_share_url(config_section_string("WEB_PLAYER_CONFIG", "url")):
+    if not valid_screen_share_url(config_section_string("web_player", "url")):
         reasons.append("对外 Web 地址不是 HTTPS（或 localhost HTTP）")
     if not redis_alive():
         reasons.append("Redis 未就绪")
-    if not screen_share_assets_ready():
-        reasons.append("屏幕共享网页资源不完整")
+    if not (installed_plugins_dir() / "screen_share" / "__init__.py").is_file():
+        reasons.append("尚未从插件市场安装 screen_share 插件")
+    elif not screen_share_assets_ready():
+        reasons.append("屏幕共享插件网页资源不完整，请在插件市场重新安装或升级")
     return True, not reasons, reasons
 
 
 def report(python: Path) -> dict[str, bool]:
     checks = {
         "Python 依赖": python.exists(),
-        "浏览器（语音）": browser_ready(python),
+        "浏览器（插件截图 / 网页凭据）": browser_ready(python),
         "Web 前端（后台 / 播放器）": ui_assets_ready(),
         "Redis（队列持久化 / 屏幕共享）": redis_alive(),
-        "网易云 API（点歌）": (netease_dir() / "app.js").exists(),
+        "网易云 API（点歌）": netease_ready(),
     }
-    config_ok = (ROOT / "config.py").exists() and has_usable_credentials(read_credentials())
+    config_ok = settings_file_path().exists() and has_usable_credentials(read_credentials())
     checks["Oopz 凭据"] = config_ok
     print()
     print("环境体检")
@@ -1000,18 +1220,18 @@ def main() -> int:
     if not skip_install:
         step("安装 Python 依赖")
         install_requirements(python)
-        step("安装浏览器（语音推流用）")
+        step("安装浏览器（插件截图 / 网页凭据）")
         install_browser(python)
 
     step("准备配置文件与目录")
     ensure_dirs()
-    created = ensure_config_files()
+    try:
+        created = ensure_config_files(python)
+    except LegacyConfigMigrationError:
+        return 1
 
     step("检查 Web 前端资源")
     setup_ui_assets(install=not skip_install)
-
-    step("检查屏幕共享网页资源")
-    setup_screen_share_assets(install=not skip_install)
 
     step("检查 Redis")
     setup_redis(install=not skip_install)
@@ -1025,12 +1245,12 @@ def main() -> int:
         say("凭据已配置")
     elif args.no_input:
         warn("缺少 Oopz 凭据，且当前是无人值守模式，不启动")
-        warn("请在 config.py 填写 login_phone / login_password 后重跑")
+        warn("请在 config/settings.yaml 的 oopz 段填写 login_phone / login_password 后重跑")
         report(python)
         return 1
     elif not prompt_credentials():
         warn("没有凭据，Bot 无法登录，先不启动")
-        warn(f"请编辑 {ROOT / 'config.py'} 的 login_phone / login_password 后重跑本脚本")
+        warn(f"请编辑 {settings_file_path()} 的 login_phone / login_password 后重跑本脚本")
         report(python)
         return 1
 

@@ -39,6 +39,7 @@ export interface QueueSong {
   duration?: number;
   durationText?: string;
   platform?: string;
+  item_token?: string;
   _current?: boolean;
   [k: string]: unknown;
 }
@@ -133,16 +134,35 @@ export function mergeLyrics(rawLrc?: string | null, rawTlyric?: string | null): 
   });
 }
 
+export function playerStreamUrl(): string {
+  return apiUrl("/api/stream");
+}
+
+export class PlayerHttpError extends Error {
+  status: number;
+  constructor(status: number, message?: string) {
+    super(message || `HTTP ${status}`);
+    this.status = status;
+  }
+}
+
 export async function fetchPlayerStatus(signal?: AbortSignal): Promise<PlayerStatus> {
   const r = await fetch(apiUrl("/api/status"), { signal, cache: "no-store" });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
+  if (!r.ok) throw new PlayerHttpError(r.status);
+  const d = await r.json();
+  if (d && typeof d.error === "string" && d.error) {
+    throw new Error(d.error);
+  }
+  return d;
 }
 
 export async function fetchPlayerQueue(signal?: AbortSignal): Promise<QueueSong[]> {
   const r = await fetch(apiUrl("/api/queue"), { signal, cache: "no-store" });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) throw new PlayerHttpError(r.status);
   const d = await r.json();
+  if (d && typeof d.error === "string" && d.error) {
+    throw new Error(d.error);
+  }
   return Array.isArray(d.queue) ? d.queue : [];
 }
 
@@ -155,13 +175,25 @@ export async function fetchPlayerLyric(
     id: String(id),
     platform: normalizePlatform(platform),
   });
-  const r = await fetch(apiUrl(`/api/lyric?${query.toString()}`), { signal });
-  if (!r.ok) return { lyric: "", tlyric: "" };
+  const r = await fetch(apiUrl(`/api/lyric?${query.toString()}`), { signal, cache: "no-store" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const d = await r.json();
+  if (d && typeof d.error === "string" && d.error) {
+    throw new Error(d.error);
+  }
   return { lyric: String(d.lyric || ""), tlyric: String(d.tlyric || "") };
 }
 
-export async function sendControl(payload: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+export interface ControlResponse {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  switched?: boolean;
+  empty?: boolean;
+  volume?: number;
+}
+
+export async function sendControl(payload: Record<string, unknown>): Promise<ControlResponse> {
   const r = await fetch(apiUrl("/api/control"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -172,21 +204,52 @@ export async function sendControl(payload: Record<string, unknown>): Promise<{ o
 
 export async function sendQueueAction(
   action: "top" | "remove",
-  index: number
-): Promise<{ ok: boolean; error?: string }> {
+  index: number,
+  itemToken?: string
+): Promise<{ ok: boolean; error?: string; code?: string }> {
+  const payload: Record<string, unknown> = { action, index };
+  if (itemToken) payload.item_token = itemToken;
   const r = await fetch(apiUrl("/api/queue/action"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, index }),
+    body: JSON.stringify(payload),
   });
   return r.json();
 }
 
-export async function searchTracks(keyword: string, signal?: AbortSignal): Promise<QueueSong[]> {
-  const r = await fetch(apiUrl(`/api/search?keyword=${encodeURIComponent(keyword)}`), { signal });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+export type SearchPlatformId = "netease" | "qq" | "bilibili";
+
+export function trackKey(song: Pick<QueueSong, "id" | "platform">): string {
+  return `${normalizePlatform(song.platform)}:${String(song.id)}`;
+}
+
+export async function searchTracks(
+  keyword: string,
+  platform: SearchPlatformId = "netease",
+  signal?: AbortSignal
+): Promise<QueueSong[]> {
+  const qs = `keyword=${encodeURIComponent(keyword)}&platform=${encodeURIComponent(platform)}`;
+  const r = await fetch(apiUrl(`/api/search?${qs}`), { signal });
+  if (!r.ok) {
+    let errText = `HTTP ${r.status}`;
+    try {
+      const errBody = await r.json();
+      if (errBody && typeof errBody.error === "string" && errBody.error) {
+        errText = errBody.error;
+      }
+    } catch {
+      // 非 JSON 错误体（如网关 502）直接回退 HTTP 状态码
+    }
+    throw new Error(errText);
+  }
   const d = await r.json();
-  return (Array.isArray(d.results) ? d.results : []).filter((s: QueueSong) => s && s.id);
+  if (d && typeof d.error === "string" && d.error) {
+    throw new Error(d.error);
+  }
+  const normalized = normalizePlatform(platform);
+  return (Array.isArray(d.results) ? d.results : [])
+    .filter((s: QueueSong) => s && s.id)
+    .map((s: QueueSong) => ({ ...s, platform: s.platform || normalized }));
 }
 
 export async function addTrackToQueue(song: QueueSong): Promise<{ ok: boolean; error?: string }> {

@@ -1,7 +1,14 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   nginx:
     image: nginx:alpine
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       bot:
         condition: service_healthy
@@ -22,6 +29,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *default-logging
     environment:
       BOT_REDIS_PASSWORD: "${BOT_REDIS_PASSWORD:-}"
     command:
@@ -60,6 +68,7 @@ services:
         BOT_GID: "${BOT_GID:-1000}"
     init: true
     restart: unless-stopped
+    logging: *default-logging
     # 应覆盖 20 秒应用关停预算，并为容器调度和退出留出余量。
     stop_grace_period: 30s
     depends_on:
@@ -77,7 +86,8 @@ services:
       TZ: "${TZ:-Asia/Shanghai}"
       BOT_REDIS_HOST: "${BOT_REDIS_HOST:-redis}"
       BOT_REDIS_PORT: "${BOT_REDIS_PORT:-6379}"
-      BOT_REDIS_PASSWORD: "${BOT_REDIS_PASSWORD:-}"
+      # 不设默认值：未配置时保留 config/settings.yaml 中的密码与代理设置。
+      BOT_REDIS_PASSWORD:
       BOT_REDIS_DB: "${BOT_REDIS_DB:-0}"
       BOT_NETEASE_BASE_URL: "${BOT_NETEASE_BASE_URL:-http://netease-api:3000}"
       # Compose 的 Nginx 与健康检查固定连接容器内 8080 端口。
@@ -89,19 +99,23 @@ services:
       BOT_REDIS_SOCKET_TIMEOUT: "${BOT_REDIS_SOCKET_TIMEOUT:-5.0}"
       BOT_REDIS_HEALTH_CHECK_INTERVAL: "${BOT_REDIS_HEALTH_CHECK_INTERVAL:-30}"
       BOT_OOPZ_PROXY: "${BOT_OOPZ_PROXY:-direct}"
-      # 不设默认值：未配置时保留 config.py，显式空 WS 地址则恢复自动配对。
+      # 不设默认值：未配置时保留 config/settings.yaml，显式空 WS 地址则恢复自动配对。
       BOT_OOPZ_BASE_URL:
       BOT_OOPZ_WS_URL:
-      BOT_DISABLE_AUTO_START_NETEASE: "${BOT_DISABLE_AUTO_START_NETEASE:-0}"
+      BOT_DISABLE_AUTO_START_NETEASE: "${BOT_DISABLE_AUTO_START_NETEASE:-1}"
       BOT_DISABLE_VOICE: "${BOT_DISABLE_VOICE:-0}"
+      # 云端插件仓库可选覆盖（默认落盘在已挂载的 /app/data/plugins）
+      BOT_PLUGINS_DIR:
+      BOT_PLUGIN_MARKET_PROXY:
+      BOT_PLUGIN_MARKET_MIRROR:
       BOT_LOG_CONSOLE_LEVEL: "${BOT_LOG_CONSOLE_LEVEL:-INFO}"
       BOT_LOG_FILE_LEVEL: "${BOT_LOG_FILE_LEVEL:-DEBUG}"
     expose:
       - "8080"
     shm_size: "1gb"
     volumes:
-      # runtime.py/private_key.py 经镜像内符号链接暴露为 /app/*.py；目录级
-      # 挂载允许管理后台在同一文件系统内原子 os.replace，而单文件 bind 不行。
+      # 直接挂载整个 config/ 目录（含 settings.yaml、private_key.pem 与插件配置），
+      # 允许管理后台和凭据更新在同一文件系统内执行原子 os.replace。
       - ./config:/app/config
       - ./data:/app/data
       - ./logs:/app/logs
@@ -112,17 +126,12 @@ services:
         ipv4_address: "${BOT_BACKEND_IP:-172.30.254.3}"
 
   netease-api:
-    image: moefurina/ncm-api:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: netease-api
     restart: unless-stopped
-    environment:
-      TZ: Asia/Shanghai
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - node -e "require('http').get('http://127.0.0.1:3000/',res=>process.exit(res.statusCode<500?0:1)).on('error',()=>process.exit(1))"
-      interval: 5s
-      timeout: 3s
-      retries: 20
+    logging: *default-logging
     expose:
       - "3000"
     networks:

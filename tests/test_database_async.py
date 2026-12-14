@@ -10,16 +10,15 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from core import database  # noqa: E402
-from core.database import (  # noqa: E402
+from storage import database  # noqa: E402
+from storage.database import (  # noqa: E402
+    SCHEMA_VERSION,
     ImageCache,
-    MessageStatsDB,
-    ReminderDB,
-    ScheduledMessageDB,
     SongCache,
     Statistics,
-    cn_today,
+    close_database,
     db_connection,
+    get_schema_version,
     init_database,
 )
 
@@ -33,8 +32,9 @@ class AsyncDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
             database, "DB_PATH", os.path.join(self._tmpdir.name, "test_cache.db")
         )
         patcher.start()
-        self.addCleanup(patcher.stop)
         self.addCleanup(self._tmpdir.cleanup)
+        self.addCleanup(patcher.stop)
+        self.addAsyncCleanup(close_database)
         await init_database()
 
     @staticmethod
@@ -47,8 +47,8 @@ class AsyncDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class DatabaseSchemaTest(AsyncDatabaseTestCase):
-    async def test_init_database_creates_core_tables(self) -> None:
-        """启动路径直接 await 建表，不再经线程桥接。"""
+    async def test_init_database_creates_only_core_tables_and_sets_schema_version(self) -> None:
+        """启动路径直接 await 建表，仅初始化核心表，不掺杂插件表。"""
         tables = await self._table_names()
         self.assertLessEqual(
             {
@@ -56,60 +56,96 @@ class DatabaseSchemaTest(AsyncDatabaseTestCase):
                 "song_cache",
                 "play_history",
                 "statistics",
-                "message_stats",
-                "scheduled_messages",
-                "reminders",
+                "area_invite_requests",
             },
             tables,
         )
+        self.assertFalse(
+            {"message_stats", "scheduled_messages", "reminders"} & tables,
+            "插件表应由各自插件初始化，不应留在核心 init_database 中",
+        )
+        self.assertEqual(await get_schema_version(), SCHEMA_VERSION)
+
+    async def test_connection_pool_reuses_persistent_connection_and_closes_cleanly(self) -> None:
+        async with db_connection() as first:
+            first_conn = first
+        async with db_connection() as second:
+            second_conn = second
+        self.assertIs(first_conn, second_conn)
+
+        await close_database()
+        async with db_connection() as third:
+            third_conn = third
+        self.assertIsNot(first_conn, third_conn)
 
     async def test_init_database_is_idempotent(self) -> None:
         await init_database()
         self.assertIn("statistics", await self._table_names())
 
-    async def test_init_database_drops_indexes_left_by_old_versions(self) -> None:
+    async def test_init_database_drops_core_indexes_left_by_old_versions(self) -> None:
         legacy = {
-            "idx_message_stats_date": "message_stats (date)",
             "idx_play_history_played_at": "play_history (played_at)",
             "idx_play_history_user": "play_history (user_id, played_at)",
-            "idx_reminders_fire_at": "reminders (fire_at, fired)",
         }
         async with db_connection() as conn:
             for name, target in legacy.items():
                 await conn.execute(f"CREATE INDEX {name} ON {target}")
+            await conn.execute("PRAGMA user_version = 0")
 
         await init_database()
 
+        self.assertEqual(await get_schema_version(), SCHEMA_VERSION)
         async with (
             db_connection() as conn,
             conn.execute("SELECT name FROM sqlite_master WHERE type='index'") as cursor,
         ):
             indexes = {row["name"] for row in await cursor.fetchall()}
         self.assertFalse(indexes & legacy.keys())
-        self.assertIn("idx_reminders_fired_fire_at", indexes)
+        self.assertIn("idx_play_history_song_played", indexes)
+        self.assertIn("idx_play_history_played_desc", indexes)
+
+    async def test_init_database_upgrades_v1_to_v2_play_history_indexes(self) -> None:
+        async with db_connection() as conn:
+            await conn.execute("DROP INDEX IF EXISTS idx_play_history_song_played")
+            await conn.execute("DROP INDEX IF EXISTS idx_play_history_played_desc")
+            await conn.execute("PRAGMA user_version = 1")
+
+        await init_database()
+
+        self.assertEqual(await get_schema_version(), SCHEMA_VERSION)
+        async with (
+            db_connection() as conn,
+            conn.execute("SELECT name FROM sqlite_master WHERE type='index'") as cursor,
+        ):
+            indexes = {row["name"] for row in await cursor.fetchall()}
+        self.assertIn("idx_play_history_song_played", indexes)
+        self.assertIn("idx_play_history_played_desc", indexes)
 
 
 class TransactionBoundaryTest(AsyncDatabaseTestCase):
     async def test_connection_commits_on_success(self) -> None:
         async with db_connection() as conn:
-            await conn.execute(
-                "INSERT INTO reminders "
-                "(user_id, channel_id, area_id, message_text, fire_at, fired, created_at) "
-                "VALUES ('u1', 'c1', 'a1', 'hi', '2026-01-01 00:00:00', 0, '2026-01-01 00:00:00')"
-            )
-        rows = await ReminderDB.get_all_pending()
-        self.assertEqual(len(rows), 1)
+            await conn.execute("INSERT INTO statistics (date, total_plays) VALUES ('2026-01-01', 2)")
+        async with (
+            db_connection() as conn,
+            conn.execute("SELECT total_plays FROM statistics WHERE date = '2026-01-01'") as cursor,
+        ):
+            row = await cursor.fetchone()
+        assert row is not None
+        self.assertEqual(row["total_plays"], 2)
 
     async def test_connection_rolls_back_on_exception(self) -> None:
         with self.assertRaises(RuntimeError):
             async with db_connection() as conn:
-                await conn.execute(
-                    "INSERT INTO reminders "
-                    "(user_id, channel_id, area_id, message_text, fire_at, fired, created_at) "
-                    "VALUES ('u2', 'c1', 'a1', 'bye', '2026-01-01 00:00:00', 0, '2026-01-01 00:00:00')"
-                )
+                await conn.execute("INSERT INTO statistics (date, total_plays) VALUES ('2026-01-02', 5)")
                 raise RuntimeError("模拟事务中途失败")
-        self.assertEqual(await ReminderDB.get_all_pending(), [])
+        async with (
+            db_connection() as conn,
+            conn.execute("SELECT COUNT(1) AS c FROM statistics WHERE date = '2026-01-02'") as cursor,
+        ):
+            row = await cursor.fetchone()
+        assert row is not None
+        self.assertEqual(row["c"], 0)
 
     async def test_failed_transaction_does_not_leak_to_later_writes(self) -> None:
         with self.assertRaises(RuntimeError):
@@ -121,103 +157,6 @@ class TransactionBoundaryTest(AsyncDatabaseTestCase):
         self.assertIsNotNone(today)
         assert today is not None
         self.assertEqual(today["total_plays"], 1)
-
-
-class ScheduledMessageFlowTest(AsyncDatabaseTestCase):
-    async def test_crud_round_trip(self) -> None:
-        task_id = await ScheduledMessageDB.create(
-            "晨间问候", 8, 0, "channel-1", "area-1", "早上好", "0,1,2,3,4,5,6"
-        )
-        self.assertGreater(task_id, 0)
-
-        tasks = await ScheduledMessageDB.get_all()
-        self.assertEqual([t["id"] for t in tasks], [task_id])
-
-        self.assertTrue(await ScheduledMessageDB.update(task_id, message_text="早安"))
-        task = await ScheduledMessageDB.get_by_id(task_id)
-        assert task is not None
-        self.assertEqual(task["message_text"], "早安")
-
-        self.assertIs(await ScheduledMessageDB.toggle(task_id), False)
-        self.assertIs(await ScheduledMessageDB.toggle(task_id), True)
-        self.assertTrue(await ScheduledMessageDB.delete(task_id))
-        self.assertEqual(await ScheduledMessageDB.get_all(), [])
-
-    async def test_due_task_is_returned_once_per_day(self) -> None:
-        task_id = await ScheduledMessageDB.create(
-            "整点播报", 8, 0, "channel-1", "area-1", "整点了", "0,1,2,3,4,5,6"
-        )
-        due = await ScheduledMessageDB.get_due_tasks(9, 0, 0, "2026-01-01")
-        self.assertEqual([t["id"] for t in due], [task_id])
-
-        await ScheduledMessageDB.mark_fired(task_id, "2026-01-01")
-        self.assertEqual(await ScheduledMessageDB.get_due_tasks(9, 0, 0, "2026-01-01"), [])
-        self.assertEqual(
-            [t["id"] for t in await ScheduledMessageDB.get_due_tasks(9, 0, 1, "2026-01-02")],
-            [task_id],
-        )
-
-    async def test_weekday_filter_excludes_other_days(self) -> None:
-        await ScheduledMessageDB.create(
-            "周一提醒", 8, 0, "channel-1", "area-1", "周一了", "0"
-        )
-        self.assertEqual(await ScheduledMessageDB.get_due_tasks(9, 0, 3, "2026-01-01"), [])
-
-
-class ReminderFlowTest(AsyncDatabaseTestCase):
-    async def test_pending_reminder_fires_once(self) -> None:
-        reminder_id = await ReminderDB.create(
-            "user-1", "channel-1", "area-1", "喝水", "2026-01-01 08:00:00"
-        )
-        pending = await ReminderDB.get_pending("2026-01-01 09:00:00")
-        self.assertEqual([r["id"] for r in pending], [reminder_id])
-
-        await ReminderDB.mark_fired(reminder_id)
-        self.assertEqual(await ReminderDB.get_pending("2026-01-01 09:00:00"), [])
-
-    async def test_future_reminder_is_not_pending(self) -> None:
-        await ReminderDB.create("user-1", "c", "a", "开会", "2026-12-31 08:00:00")
-        self.assertEqual(await ReminderDB.get_pending("2026-01-01 09:00:00"), [])
-
-    async def test_user_scoped_queries(self) -> None:
-        rid = await ReminderDB.create("user-1", "c", "a", "任务", "2026-12-31 08:00:00")
-        await ReminderDB.create("user-2", "c", "a", "别人的任务", "2026-12-31 08:00:00")
-
-        self.assertEqual(await ReminderDB.count_user_pending("user-1"), 1)
-        self.assertEqual([r["id"] for r in await ReminderDB.get_user_pending("user-1")], [rid])
-        self.assertFalse(await ReminderDB.delete_user_reminder(rid, "user-2"))
-        self.assertTrue(await ReminderDB.delete_user_reminder(rid, "user-1"))
-        self.assertEqual(await ReminderDB.count_user_pending("user-1"), 0)
-
-
-class MessageStatsTest(AsyncDatabaseTestCase):
-    async def asyncTearDown(self) -> None:
-        await MessageStatsDB.stop(timeout=1.0)
-
-    async def test_increment_is_buffered_until_flush(self) -> None:
-        today = cn_today()
-        await MessageStatsDB.increment(today, "channel-1", "area-1", "user-1")
-        self.assertEqual(await MessageStatsDB.get_today_total(), 0)
-
-        await MessageStatsDB.flush()
-        self.assertEqual(await MessageStatsDB.get_today_total(), 1)
-
-    async def test_repeated_increments_accumulate(self) -> None:
-        today = cn_today()
-        for _ in range(3):
-            await MessageStatsDB.increment(today, "channel-1", "area-1", "user-1")
-        await MessageStatsDB.increment(today, "channel-1", "area-1", "user-2")
-        await MessageStatsDB.flush()
-
-        self.assertEqual(await MessageStatsDB.get_today_total("area-1"), 4)
-        self.assertEqual(await MessageStatsDB.get_active_users_today("area-1"), 2)
-        ranking = await MessageStatsDB.get_user_ranking("area-1", days=7, limit=10)
-        self.assertEqual([(r["user_id"], r["total"]) for r in ranking], [("user-1", 3), ("user-2", 1)])
-
-    async def test_stop_flushes_buffered_rows(self) -> None:
-        await MessageStatsDB.increment(cn_today(), "channel-1", "area-1", "user-1")
-        await MessageStatsDB.stop(timeout=1.0)
-        self.assertEqual(await MessageStatsDB.get_today_total(), 1)
 
 
 class MusicCacheTest(AsyncDatabaseTestCase):
@@ -236,7 +175,6 @@ class MusicCacheTest(AsyncDatabaseTestCase):
         self.assertEqual(today["total_plays"], 2)
         self.assertEqual(today["platform_breakdown"], {"netease": 2})
 
-        # 清理只删播放流水，歌曲缓存本身保留。
         self.assertEqual(await SongCache.clear_play_history(), 2)
         async with (
             db_connection() as conn,
@@ -245,7 +183,17 @@ class MusicCacheTest(AsyncDatabaseTestCase):
             row = await cursor.fetchone()
         assert row is not None
         self.assertEqual(row["c"], 0)
-        self.assertEqual(len(await SongCache.get_recent_songs(10)), 1)
+        self.assertEqual(await SongCache.get_recent_songs(10), [])
+        self.assertEqual(await SongCache.get_top_songs(10), [])
+        # 累计统计与 song_cache 缓存行本身仍保留
+        self.assertEqual((await Statistics.get_summary())["total_plays"], 2)
+        async with (
+            db_connection() as conn,
+            conn.execute("SELECT COUNT(1) AS c FROM song_cache") as cursor,
+        ):
+            cache_row = await cursor.fetchone()
+        assert cache_row is not None
+        self.assertEqual(cache_row["c"], 1)
 
     async def test_image_cache_round_trip(self) -> None:
         attachment = {"fileKey": "k1", "url": "https://example.com/a.webp", "width": 300, "height": 300}
@@ -276,52 +224,30 @@ class MusicCacheTest(AsyncDatabaseTestCase):
         self.assertEqual(len(await Statistics.get_recent(days=7)), 1)
         self.assertEqual((await Statistics.get_summary())["total_plays"], 3)
 
+    async def test_statistics_get_recent_filters_by_cn_date_window(self) -> None:
+        from datetime import datetime, timedelta
 
-class MigratedCallSiteTest(AsyncDatabaseTestCase):
-    """曾用 ``asyncio.to_thread`` 包装 async 函数的调用点，回归到真正落库。"""
+        from storage.database import CN_TZ, db_connection
 
-    async def test_scheduler_service_tick_marks_task_fired(self) -> None:
-        from plugins.scheduler.service import ScheduledMessageService
+        today = datetime.now(CN_TZ).date()
+        dates = [
+            today.isoformat(),
+            (today - timedelta(days=6)).isoformat(),
+            (today - timedelta(days=7)).isoformat(),
+            (today - timedelta(days=17)).isoformat(),
+            (today - timedelta(days=50)).isoformat(),
+        ]
+        async with db_connection() as conn:
+            for d in dates:
+                await conn.execute(
+                    "INSERT OR REPLACE INTO statistics (date, total_plays, cache_hits, cache_misses, platform_breakdown) "
+                    "VALUES (?, 1, 0, 1, '{}')",
+                    (d,),
+                )
+            await conn.commit()
 
-        task_id = await ScheduledMessageDB.create(
-            "整点播报", 0, 0, "channel-1", "area-1", "整点了", "0,1,2,3,4,5,6"
-        )
-        sender = mock.AsyncMock()
-        await ScheduledMessageService(sender)._tick()
-
-        sender.send_message.assert_awaited_once()
-        task = await ScheduledMessageDB.get_by_id(task_id)
-        assert task is not None
-        self.assertEqual(task["last_fired_date"], database.cn_today())
-
-    async def test_reminder_service_tick_sends_and_marks_fired(self) -> None:
-        from plugins.scheduler.service import ReminderService
-
-        await ReminderDB.create("user-1", "channel-1", "area-1", "喝水", "2020-01-01 08:00:00")
-        sender = mock.AsyncMock()
-        await ReminderService(sender)._tick()
-
-        sender.send_message.assert_awaited_once()
-        self.assertEqual(await ReminderDB.get_all_pending(), [])
-
-    async def test_reminder_service_create_persists_reminder(self) -> None:
-        from plugins.scheduler.service import ReminderService
-
-        service = ReminderService(mock.AsyncMock())
-        reply = await service.create_reminder("30分钟后 喝水", "channel-1", "area-1", "user-1")
-
-        self.assertIn("已设置提醒", reply)
-        self.assertEqual(await ReminderDB.count_user_pending("user-1"), 1)
-
-    async def test_reminder_service_enforces_per_user_quota(self) -> None:
-        from plugins.scheduler.service import ReminderService
-
-        service = ReminderService(mock.AsyncMock(), max_per_user=1)
-        await service.create_reminder("30分钟后 第一件事", "channel-1", "area-1", "user-1")
-        reply = await service.create_reminder("40分钟后 第二件事", "channel-1", "area-1", "user-1")
-
-        self.assertIn("最多只能有", reply)
-        self.assertEqual(await ReminderDB.count_user_pending("user-1"), 1)
+        recent = await Statistics.get_recent(days=7)
+        self.assertEqual([item["date"] for item in recent], dates[:2])
 
     async def test_admin_top_songs_snapshot_reads_play_history(self) -> None:
         from web.admin.shared._snapshots import _top_songs_from_play_history
@@ -333,6 +259,145 @@ class MigratedCallSiteTest(AsyncDatabaseTestCase):
         items, total = await _top_songs_from_play_history(page=1, page_size=10)
         self.assertEqual(total, 2)
         self.assertEqual({item["song_id"] for item in items}, {"1001", "1002"})
+
+    async def test_clear_play_history_empties_recent_and_top_while_preserving_caches_and_stats(self) -> None:
+        """清空播放历史后最近播放和排行榜均为空，缓存与累计统计保留，重播一首只出现这一首（回归 28）。"""
+        from web.admin.shared._snapshots import _top_songs_from_play_history
+
+        cover_id = await ImageCache.save(
+            "1001",
+            "netease",
+            "https://example.test/cover.jpg",
+            {"fileKey": "k1", "url": "https://example.test/k1.png", "width": 200, "height": 200},
+        )
+        song_a = {"name": "夜曲", "artists": "周杰伦", "album": "十一月的萧邦"}
+        song_b = {"name": "晴天", "artists": "周杰伦", "album": "叶惠美"}
+        await SongCache.record_play("1001", "netease", song_a, cover_id, "ch-1", "u-1")
+        await SongCache.record_play("1002", "netease", song_b, None, "ch-1", "u-1")
+        await SongCache.record_play("1001", "netease", song_a, cover_id, "ch-1", "u-2")
+
+        recent_before = await SongCache.get_recent_songs(10)
+        self.assertEqual([item["song_id"] for item in recent_before], ["1001", "1002"])
+        top_before, top_total_before = await _top_songs_from_play_history(page=1, page_size=10)
+        self.assertEqual(top_total_before, 2)
+        self.assertEqual(top_before[0]["song_id"], "1001")
+        self.assertEqual(top_before[0]["play_count"], 2)
+
+        deleted = await SongCache.clear_play_history()
+        self.assertEqual(deleted, 3)
+
+        top_after, top_total_after = await _top_songs_from_play_history(page=1, page_size=10)
+        self.assertEqual(top_total_after, 0)
+        self.assertEqual(top_after, [])
+        self.assertEqual(await SongCache.get_top_songs(10), [])
+        self.assertEqual(await SongCache.get_recent_songs(10), [])
+
+        # 歌曲缓存、图片缓存与累计统计不受清空历史影响
+        self.assertIsNotNone(await ImageCache.get_by_source("1001", "netease"))
+        self.assertEqual((await Statistics.get_summary())["total_plays"], 3)
+        async with (
+            db_connection() as conn,
+            conn.execute("SELECT COUNT(1) AS c FROM song_cache") as cursor,
+        ):
+            row = await cursor.fetchone()
+        assert row is not None
+        self.assertEqual(row["c"], 2)
+
+        # 重播其中一首后，排行榜和最近播放都只出现这一首
+        await SongCache.record_play("1002", "netease", song_b, None, "ch-1", "u-3")
+        recent_replay = await SongCache.get_recent_songs(10)
+        top_replay, top_total_replay = await _top_songs_from_play_history(page=1, page_size=10)
+        self.assertEqual([item["song_id"] for item in recent_replay], ["1002"])
+        self.assertEqual(top_total_replay, 1)
+        self.assertEqual([item["song_id"] for item in top_replay], ["1002"])
+        self.assertEqual(top_replay[0]["play_count"], 1)
+
+
+class PlaybackRecordingRegressionTest(AsyncDatabaseTestCase):
+    """验证音频真正开始播放后才记账、归属原点歌人、防重复与防过期会话记账（回归 27）。"""
+
+    def _build_handler(self):
+        import asyncio
+
+        from music.handler import MusicHandler
+        from music.playback_engine import PlaybackEngine
+        from storage.memory_fallback import _InMemoryRedis
+        from storage.music_queue import QueueManager
+
+        mem = _InMemoryRedis()
+        queue = QueueManager("area-1")
+        queue.client = mock.AsyncMock(return_value=mem)  # type: ignore[method-assign]
+
+        handler = MusicHandler.__new__(MusicHandler)
+        handler._playback_lock = asyncio.Lock()
+        handler._voice_lock = asyncio.Lock()
+        handler._voice_channel_area = "area-1"
+        handler._voice_channel_id = "vc-1"
+        handler._voice_enter_time = 0.0
+        handler._playback_generation = 1
+        handler._play_start_time = 0.0
+        handler._play_duration = 180.0
+        handler._stream_tasks = set()
+        handler._queue_cache = {"area-1": queue}
+        handler._state_listeners = []
+        handler._cover_prefetch = {}
+        handler._supervisor = None
+        handler._mark_web_active_area = mock.AsyncMock()
+        handler._get_web_link = mock.AsyncMock(return_value="")
+        handler._release_web_link_if_needed = mock.AsyncMock()
+        handler.sender = mock.Mock(send_message=mock.AsyncMock(), playing_state=None)
+        handler.netease = mock.Mock(get_song_url=mock.AsyncMock(return_value=""))
+        handler.platforms = mock.Mock(get=mock.Mock(return_value=handler.netease))
+        voice = mock.Mock(
+            available=True,
+            is_playing=False,
+            service=mock.Mock(stop=mock.AsyncMock()),
+            set_playing=mock.Mock(),
+            preload_audio=mock.Mock(),
+            play_audio=mock.AsyncMock(return_value={"ok": True}),
+        )
+        handler.voice = voice
+        handler.playback = PlaybackEngine(handler)
+        self.addCleanup(handler.playback.close_sync_hook)
+        return handler, queue, voice
+
+    async def _counts(self) -> tuple[list[dict], dict[str, int], int]:
+        async with db_connection() as conn:
+            async with conn.execute("SELECT song_cache_id, user_id, channel_id FROM play_history ORDER BY id") as c:
+                history = [dict(r) for r in await c.fetchall()]
+            async with conn.execute("SELECT song_id, play_count, image_cache_id FROM song_cache") as c:
+                songs = {r["song_id"]: int(r["play_count"]) for r in await c.fetchall()}
+        summary = await Statistics.get_summary()
+        return history, songs, int(summary["total_plays"])
+
+    async def test_failed_stream_and_failed_refetch_do_not_record_play(self) -> None:
+        import asyncio
+
+        handler, queue, voice = self._build_handler()
+        voice.play_audio = mock.AsyncMock(side_effect=RuntimeError("stream fail"))
+        handler.netease.get_song_url = mock.AsyncMock(return_value="https://example.test/fresh.mp3")
+
+        song = {
+            "song_id": "s-fail",
+            "platform": "netease",
+            "name": "失败之歌",
+            "artists": "歌手",
+            "url": "https://example.test/old.mp3",
+            "channel": "ch-1",
+            "area": "area-1",
+            "user": "user-A",
+        }
+        session = handler._advance_playback_generation_locked()
+        await handler.playback.set_current_song(song, "area-1", queue)
+        handler.playback.start_stream_task(song, session)
+        await asyncio.gather(*list(handler._stream_tasks))
+
+        await handler.playback.attach_cover_cache_metadata(song, image_cache_id=42)
+        self.assertFalse(handler.playback._pending_cover_meta)
+        history, songs, total_plays = await self._counts()
+        self.assertEqual(history, [])
+        self.assertEqual(songs, {})
+        self.assertEqual(total_plays, 0)
 
 
 if __name__ == "__main__":
