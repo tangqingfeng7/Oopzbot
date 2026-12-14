@@ -31,7 +31,7 @@ Copy-Item config/settings.example.yaml config/settings.yaml
 | `jwt_token` | JWT Token |
 | `default_area` | 默认区域 ID |
 | `default_channel` | 默认频道 ID |
-| `voice_chat` | 是否接收所有已加入域的语音频道文字消息并响应命令，默认 `true`；服务端不推送语音频道消息，因此每 3 秒拉取有人在的语音频道，有人在的频道由进出频道事件维护；运行中新加入的域需重启后生效 |
+| `voice_chat` | 是否接收所有已加入域的语音频道文字消息并响应命令，默认 `true`；服务端不推送语音频道消息。Bot 只拉取有其他成员的频道，每轮最多并发 4 个请求，结束后等待 1 秒。运行中新加入的域需重启后生效 |
 | `base_url` | 网关 API 地址（默认 `https://gateway.oopz.cn`） |
 | `ws_url` | 留空时按 `base_url` 配对官方 WebSocket 线路；显式地址优先 |
 | `use_announcement_style` | Bot 发送消息默认是否使用公告样式（`styleTags: ["IMPORTANT"]`）。可在 admin 后台 → 域配置 → 公告样式 给单个域覆盖 |

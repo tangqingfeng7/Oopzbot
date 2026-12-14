@@ -273,15 +273,7 @@ class NeteaseCloud:
         return results
 
     async def get_song_url(self, song_id: int, expected_duration_ms: int = 0, song_name: str = "") -> str | None:
-        """获取歌曲播放 URL。level 可选 standard(体积小/弱网友好) 或 exhigh(音质更好)。
-
-        实测 NeteaseCloudMusicApi 本地服务存在缓存错乱 bug：
-        请求 id=A 有时会返回上一次 id=B 的 URL（响应里的 id 字段会暴露这一点）。
-        因此这里：
-        1. 给每次请求加 `timestamp` 破上游缓存；
-        2. 拿到响应后校验 `first["id"]` 必须等于 `song_id`，
-           否则丢弃这次响应（避免播错歌：UI 显示的是 A，实际推流是 B）。
-        """
+        """按配置音质取播放链接，跳过串歌和试听结果。"""
         level = NETEASE_CLOUD.get("audio_quality", "standard")
         self._last_song_url_error = ""
         logger.debug(
@@ -295,13 +287,14 @@ class NeteaseCloud:
             song_id_int = int(song_id)
         except (TypeError, ValueError):
             song_id_int = None
-        requests_to_try = (
-            ("/song/url/v1", {"id": song_id, "level": level}),
-            ("/song/url", {"id": song_id}),
-        )
+        # 常规音质可按码率直接取链接。无损和更高音质需要 v1 的 level 参数。
+        bitrate = {"standard": 128000, "higher": 192000, "exhigh": 320000}.get(level)
+        by_level = ("/song/url/v1", {"id": song_id, "level": level})
+        by_rate = ("/song/url", {"id": song_id, "br": bitrate} if bitrate else {"id": song_id})
+        requests_to_try = (by_rate, by_level) if bitrate else (by_level, by_rate)
+        methods = ("POST", "GET") if self.cookie else ("GET",)
         for path, params in requests_to_try:
-            attempts = [("POST", True), ("GET", False)] if self.cookie else [("GET", False)]
-            for method, include_cookie_param in attempts:
+            for method in methods:
                 # timestamp 破 NeteaseCloudMusicApi 的本地缓存，避免拿到上一首的 URL
                 req_params = dict(params)
                 req_params["timestamp"] = int(time.time() * 1000)
@@ -370,6 +363,7 @@ class NeteaseCloud:
                             summary,
                         )
                         continue
+                    self._last_song_url_error = ""
                     return first["url"]
                 logger.debug(
                     "网易云播放链接为空: song_id=%s method=%s path=%s summary=%s",
@@ -378,8 +372,6 @@ class NeteaseCloud:
                     path,
                     summary,
                 )
-                if include_cookie_param:
-                    logger.debug("网易云 POST cookie body 未拿到可用播放链接，继续尝试 GET 兼容路径")
         if self._last_song_url_error:
             logger.warning(
                 "网易云播放链接被拒绝: song_id=%s level=%s reason=%s",

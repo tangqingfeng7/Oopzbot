@@ -33,7 +33,8 @@ from storage.proxy import ProxySettings, resolve_proxy_settings_with_env
 
 logger = get_logger("OopzSession")
 
-_VOICE_CHAT_POLL_SECONDS = 3
+_VOICE_CHAT_POLL_SECONDS = 1
+_VOICE_CHAT_CONCURRENCY = 4
 _VOICE_CHAT_RETRY_SECONDS = 15.0
 _SESSION_READY_TIMEOUT = 30.0
 
@@ -457,6 +458,18 @@ class OopzSession:
     async def _run_voice_chat_history(self) -> None:
         await self._load_voice_channels()
         logger.info("已开始读取语音频道文字消息: %d 个语音频道", len(self._voice_chat_history))
+        slots = asyncio.Semaphore(_VOICE_CHAT_CONCURRENCY)
+
+        async def poll(channel: str) -> None:
+            async with slots:
+                history = self._voice_chat_history.get(channel)
+                if history is None or channel not in self._voice_chat_active:
+                    return
+                try:
+                    await self._poll_voice_chat(channel, history)
+                except Exception as exc:
+                    logger.warning("读取语音频道文字消息失败 channel=%s: %s", channel, exc)
+
         while True:
             if (
                 self._voice_chat_areas_need_reload or self._voice_chat_areas_pending
@@ -465,14 +478,8 @@ class OopzSession:
                     await self._load_voice_channels()
                 else:
                     await self._load_voice_channels(list(self._voice_chat_areas_pending))
-            for channel in list(self._voice_chat_active):
-                history = self._voice_chat_history.get(channel)
-                if history is None:
-                    continue
-                try:
-                    await self._poll_voice_chat(channel, history)
-                except Exception as exc:
-                    logger.warning("读取语音频道文字消息失败 channel=%s: %s", channel, exc)
+            if self._voice_chat_active:
+                await asyncio.gather(*(poll(channel) for channel in self._voice_chat_active))
             await asyncio.sleep(_VOICE_CHAT_POLL_SECONDS)
 
     async def _handle_sdk_private_message(self, message: Message, _ctx) -> None:

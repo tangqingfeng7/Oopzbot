@@ -289,6 +289,41 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
             await session._load_voice_channels()
         return session, dispatch
 
+    async def test_voice_chat_polls_occupied_channels_concurrently_with_limit(self):
+        session, _dispatch = await self._voice_chat_session()
+        for i in range(5):
+            session._track_voice_channel("area", f"ch-{i}", ["user"])
+        release = asyncio.Event()
+        full = asyncio.Event()
+        complete = asyncio.Event()
+        started: set[str] = set()
+        finished: set[str] = set()
+
+        async def poll(channel, _history):
+            started.add(channel)
+            if len(started) == 4:
+                full.set()
+            await release.wait()
+            finished.add(channel)
+            if finished == session._voice_chat_active:
+                complete.set()
+
+        with (
+            patch.object(session, "_load_voice_channels", AsyncMock()),
+            patch.object(session, "_poll_voice_chat", poll),
+        ):
+            task = asyncio.create_task(session._run_voice_chat_history())
+            try:
+                await asyncio.wait_for(full.wait(), 1)
+                self.assertEqual(len(started), 4)
+                release.set()
+                await asyncio.wait_for(complete.wait(), 1)
+                self.assertNotIn("empty", started)
+                self.assertNotIn("bot_only", started)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def test_voice_chat_tracks_all_voice_channels_but_polls_occupied_ones(self):
         session, _dispatch = await self._voice_chat_session()
 

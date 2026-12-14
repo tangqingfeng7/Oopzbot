@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -118,12 +119,21 @@ class AppContextBuilder:
                 logger.warning("命令处理器尚未就绪，忽略一条启动期消息")
                 return
             key = f"{message.get('area') or ''}:{message.get('channel') or ''}"
+            enqueued = time.monotonic()
 
             async def handle() -> None:
+                started = time.monotonic()
                 try:
                     await current.handle_message(message)
                 except SensitiveContentError:
                     logger.debug("回复被平台风控拦截，已忽略（发送层已记录）")
+                finally:
+                    ended = time.monotonic()
+                    if ended - enqueued >= 1:
+                        logger.debug(
+                            "消息处理较慢 channel=%s 排队=%.2fs 处理=%.2fs",
+                            message.get("channel"), started - enqueued, ended - started,
+                        )
 
             dispatcher.submit(key, handle)
 

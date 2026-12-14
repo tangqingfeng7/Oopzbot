@@ -95,6 +95,7 @@ class SenderGateway:
         area = self._default_area(area)
         channel = self._default_channel(channel)
         version = kwargs.get("version") or ("v2" if channel in self.voice_channels else "v1")
+        started = time.monotonic()
         try:
             result = await self.bot.messages.send_message(
                 str(text),
@@ -115,6 +116,9 @@ class SenderGateway:
                 raise SensitiveContentError(str(exc)) from exc
             raise
 
+        elapsed = time.monotonic() - started
+        if elapsed >= 1:
+            logger.debug("发送消息较慢 channel=%s 耗时=%.2fs", channel, elapsed)
         if auto_recall is not False:
             await self._schedule_auto_recall(result.message_id, area, channel, result.timestamp)
         return result

@@ -37,6 +37,59 @@ def _handler_stub(plugins: Any = None, music: Any = None) -> Any:
     )
 
 
+class MessageDispatcherTest(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_channel_keeps_order_without_blocking_another_channel(self) -> None:
+        from app.message_dispatcher import MessageDispatcher
+
+        dispatcher = MessageDispatcher(workers=2, maxsize=2)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        other_done = asyncio.Event()
+        order: list[str] = []
+
+        async def slow() -> None:
+            started.set()
+            await release.wait()
+            order.append("first")
+
+        dispatcher.submit("music", slow)
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            self.assertTrue(dispatcher.submit("music", order.append, "second"))
+            self.assertTrue(dispatcher.submit("music", order.append, "third"))
+            self.assertFalse(dispatcher.submit("music", order.append, "overflow"))
+            self.assertTrue(dispatcher.submit("help", other_done.set))
+            await asyncio.wait_for(other_done.wait(), 1)
+            self.assertEqual(order, [])
+            self.assertEqual(dispatcher.pending_count, 2)
+        finally:
+            release.set()
+            self.assertTrue(await dispatcher.stop(timeout=1))
+        self.assertEqual(order, ["first", "second", "third"])
+        self.assertEqual(dispatcher.pending_count, 0)
+        self.assertEqual(dispatcher.dropped_count, 1)
+
+    async def test_timeout_discards_waiting_messages_and_stops_workers(self) -> None:
+        from app.message_dispatcher import MessageDispatcher
+
+        dispatcher = MessageDispatcher(workers=1)
+        started = asyncio.Event()
+        waiting = mock.Mock()
+
+        async def slow() -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        dispatcher.submit("music", slow)
+        await asyncio.wait_for(started.wait(), 1)
+        dispatcher.submit("other", waiting)
+        dispatcher.submit("music", waiting)
+        self.assertFalse(await dispatcher.stop(timeout=0.01))
+        self.assertTrue(await dispatcher.stop(timeout=1))
+        self.assertEqual(dispatcher.pending_count, 0)
+        waiting.assert_not_called()
+
+
 class ShutdownCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     async def test_shutdown_order_keeps_dependencies_alive_during_dispatcher_drain(self) -> None:
         from app.shutdown_coordinator import ShutdownCoordinator
@@ -379,6 +432,7 @@ class MusicListenerLifecycleTest(unittest.IsolatedAsyncioTestCase):
         handler.playback = PlaybackEngine(handler)
         self.addCleanup(handler.playback.close_sync_hook)
         handler.playback.auto_play_monitor = fake_monitor
+        handler._cleanup_stale_playback_on_startup = AsyncMock()
         handler._create_task = lambda coro, name=None: asyncio.create_task(coro, name=name)
 
         await handler.start_auto_play_monitor()

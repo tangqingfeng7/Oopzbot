@@ -2,24 +2,24 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
 from core.logger import get_logger
 
 logger = get_logger("MessageDispatcher")
-_STOP = object()
 
 
 class MessageDispatcher:
-    """按 key 固定分片，保证单频道顺序并隔离不同频道。"""
+    """空闲 worker 按就绪顺序领取频道，同一频道的消息依次执行。"""
 
     def __init__(self, workers: int = 4, maxsize: int = 512, name: str = "MsgWorker"):
         self._worker_count = max(1, int(workers))
-        self._queues: list[asyncio.Queue[tuple[object, tuple[Any, ...]]]] = [
-            asyncio.Queue(maxsize=max(1, int(maxsize)))
-            for _ in range(self._worker_count)
-        ]
+        self._maxsize = max(1, int(maxsize))
+        self._pending = 0
+        self._queues: dict[str, deque[tuple[Callable[..., Any], tuple[Any, ...]]]] = {}
+        self._ready: asyncio.Queue[str] = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._name = name
         self._started = False
@@ -32,7 +32,7 @@ class MessageDispatcher:
 
     @property
     def pending_count(self) -> int:
-        return sum(queue.qsize() for queue in self._queues)
+        return self._pending
 
     def start(self) -> None:
         """在当前事件循环创建固定数量的 worker task。"""
@@ -41,8 +41,8 @@ class MessageDispatcher:
         loop = asyncio.get_running_loop()
         self._started = True
         self._workers = [
-            loop.create_task(self._worker_loop(queue), name=f"{self._name}-{index}")
-            for index, queue in enumerate(self._queues)
+            loop.create_task(self._worker_loop(), name=f"{self._name}-{index}")
+            for index in range(self._worker_count)
         ]
 
     def submit(self, key: str, fn: Callable[..., Any], *args: Any) -> bool:
@@ -50,11 +50,10 @@ class MessageDispatcher:
         if self._stopping:
             return False
         self.start()
-        shard = self._queues[hash(key) % self._worker_count]
-        try:
-            shard.put_nowait((fn, args))
-            return True
-        except asyncio.QueueFull:
+        queue = self._queues.get(key)
+        if self._pending >= self._maxsize * self._worker_count or (
+            queue is not None and len(queue) >= self._maxsize
+        ):
             self._dropped += 1
             logger.warning(
                 "消息处理队列已满，丢弃一条消息 (key=%s, 累计丢弃 %d)",
@@ -62,6 +61,12 @@ class MessageDispatcher:
                 self._dropped,
             )
             return False
+        if queue is None:
+            queue = self._queues[key] = deque()
+            self._ready.put_nowait(key)
+        queue.append((fn, args))
+        self._pending += 1
+        return True
 
     async def stop(self, timeout: float = 5.0) -> bool:
         """在总预算内排空队列并停止 worker；停过的实例不可重启。"""
@@ -72,23 +77,21 @@ class MessageDispatcher:
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0.0, timeout)
-        joins = [asyncio.create_task(queue.join()) for queue in self._queues]
+        drained = True
         try:
-            await asyncio.wait_for(
-                asyncio.gather(*joins),
-                timeout=max(0.0, deadline - loop.time()),
-            )
+            await asyncio.wait_for(self._ready.join(), timeout=max(0.0, timeout))
         except asyncio.TimeoutError:
-            cancelled = self._cancel_waiting_tasks()
-            logger.warning("关停超时，取消 %d 条尚未开始的消息", cancelled)
-        finally:
-            for task in joins:
-                if not task.done():
-                    task.cancel()
+            drained = False
+            logger.warning("关停超时，取消 %d 条尚未开始的消息", self._pending)
+            while not self._ready.empty():
+                del self._queues[self._ready.get_nowait()]
+                self._ready.task_done()
+            for queue in self._queues.values():
+                queue.clear()
+            self._pending = 0
 
-        for queue in self._queues:
-            queue.put_nowait((_STOP, ()))
-
+        for task in self._workers:
+            task.cancel()
         done, pending = await asyncio.wait(
             self._workers,
             timeout=max(0.0, deadline - loop.time()),
@@ -96,37 +99,17 @@ class MessageDispatcher:
         for task in done:
             if not task.cancelled() and task.exception() is not None:
                 logger.error("消息 worker 异常退出", exc_info=task.exception())
-        for task in pending:
-            logger.warning("服务停止超时: %s，任务仍未退出", task.get_name())
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-
-        self._workers = []
+        self._workers = list(pending)
         self._started = False
-        return not pending
+        return drained and not pending
 
-    def _cancel_waiting_tasks(self) -> int:
-        cancelled = 0
-        for queue in self._queues:
-            while True:
-                try:
-                    fn, _args = queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-                queue.task_done()
-                if fn is _STOP:
-                    queue.put_nowait((_STOP, ()))
-                    break
-                cancelled += 1
-        return cancelled
-
-    async def _worker_loop(self, shard: asyncio.Queue) -> None:
+    async def _worker_loop(self) -> None:
         while True:
-            fn, args = await shard.get()
+            key = await self._ready.get()
+            queue = self._queues[key]
+            fn, args = queue.popleft()
+            self._pending -= 1
             try:
-                if fn is _STOP:
-                    return
                 result = fn(*args)
                 if inspect.isawaitable(result):
                     await result
@@ -135,4 +118,9 @@ class MessageDispatcher:
             except Exception:
                 logger.exception("消息处理任务异常")
             finally:
-                shard.task_done()
+                # 执行期间同频道的新消息只入队，结束后才允许下一个 worker 领取。
+                if queue:
+                    self._ready.put_nowait(key)
+                else:
+                    del self._queues[key]
+                self._ready.task_done()

@@ -34,6 +34,8 @@ _file_handler: RotatingFileHandler | None = None
 
 _QUIET_THIRD_PARTY_LOGGERS = (
     "aiosqlite",
+    "aiortc",
+    "aioice",
     "urllib3",
     "httpcore",
     "httpx",
