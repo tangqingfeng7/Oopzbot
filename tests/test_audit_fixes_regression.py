@@ -424,11 +424,11 @@ class MustFix5And6PlaybackRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 stop=AsyncMock(),
                 leave=AsyncMock(),
                 join=AsyncMock(return_value={}),
+                get_state=AsyncMock(return_value="joined"),
                 set_volume=AsyncMock(return_value=True),
             ),
             cancel_preloads=Mock(),
             set_playing=Mock(),
-            wait_for_warmup=AsyncMock(),
             playback_ended=asyncio.Event(),
         )
         handler.sender = SimpleNamespace(
@@ -507,7 +507,7 @@ class MustFix5And6PlaybackRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 "AREA1",
                 queue,
             )
-            handler.playback.mark_paused("AREA1", 25.0)
+            await handler.playback.sync_position(queue, 25.0, paused=True)
             await queue.add_to_queue({"song_id": "2", "name": "QueuedSong"})
             self.assertTrue(await handler.playback.is_playing(queue=queue))
 
@@ -585,6 +585,7 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
                 pause=AsyncMock(return_value=True),
                 resume=AsyncMock(return_value=True),
                 seek=AsyncMock(return_value=True),
+                get_state=AsyncMock(return_value="joined"),
             ),
             cancel_preloads=Mock(),
             set_playing=Mock(),
@@ -723,6 +724,28 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await queue.get_current())
             self.assertNotIn("AREA1", handler.playback._pending_clear_retry_areas)
 
+    async def test_disconnected_native_voice_keeps_pending_queue(self) -> None:
+        redis = _InMemoryRedis()
+        handler = self._make_handler(redis)
+        self.addCleanup(handler.playback.close_sync_hook)
+        handler.voice.service.get_state.return_value = "idle"
+        handler.voice.is_playing = False
+        handler.playback.wait_next_check = AsyncMock(return_value=True)
+        handler.playback.start_stream_task = Mock()
+        handler._resolve_background_area = Mock(return_value="AREA1")
+        queue = handler._get_queue("AREA1")
+        queue.client = AsyncMock(return_value=redis)
+        await queue.set_current({"song_id": "1", "name": "当前曲目"})
+        await queue.add_to_queue({"song_id": "2", "name": "待播曲目"})
+
+        await handler.playback.auto_play_monitor()
+
+        handler.voice.service.leave.assert_awaited_once()
+        self.assertIsNone(handler._voice_channel_id)
+        self.assertIsNone(await queue.get_current())
+        self.assertEqual([item["song_id"] for item in await queue.get_queue()], ["2"])
+        handler.playback.start_stream_task.assert_not_called()
+
     async def test_link_idle_timer_reuses_monitor_queue_reads(self) -> None:
         redis = _InMemoryRedis()
         handler = self._make_handler(redis)
@@ -840,7 +863,33 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await queue.get_queue_length(), 0)
                     self.assertNotIn("AREA1", handler.playback._pending_clear_retry_areas)
 
-    async def test_worth_6_resume_prefers_in_memory_pause_elapsed_when_redis_pause_write_failed(self) -> None:
+    async def test_monitor_corrects_position_once_after_native_reconnect(self) -> None:
+        handler = self._make_handler(_InMemoryRedis())
+        self.addCleanup(handler.playback.close_sync_hook)
+        queue = handler._get_queue("AREA1")
+        queue.client = AsyncMock(return_value=_InMemoryRedis())
+        handler._mark_web_active_area = AsyncMock()
+        handler.playback.wait_next_check = AsyncMock(return_value=True)
+        await handler.playback.set_current_song({"name": "重连", "duration_ms": 180000}, "AREA1", queue)
+        await handler.playback.sync_position(queue, 50.0)
+        status = {"connected": False, "state": "playing", "currentTime": 32.0}
+        handler.voice.service.get_state.return_value = "playing"
+        handler.voice.service.backend = SimpleNamespace(get_status=AsyncMock(return_value=status))
+        changes: list[str] = []
+        handler.add_state_listener(changes.append)
+
+        await handler.playback.auto_play_monitor()
+        self.assertEqual(changes, [])
+        status["connected"] = True
+        await handler.playback.auto_play_monitor()
+        state = await queue.get_play_state()
+        assert state is not None
+        self.assertAlmostEqual(time.time() - state["start_time"], 32.0, delta=0.5)
+        self.assertEqual(handler._play_start_time, state["start_time"])
+        await handler.playback.auto_play_monitor()
+        self.assertEqual(changes, ["AREA1"])
+
+    async def test_resume_uses_native_position_when_redis_pause_write_failed(self) -> None:
         redis = _InMemoryRedis()
         handler = self._make_handler(redis)
         queue = QueueManager("AREA1")
@@ -855,8 +904,9 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
                 "AREA1",
                 queue,
             )
-            # 模拟已经播了 36 秒，Redis 里还是最初的 play_state（无 pause_elapsed）
-            handler._play_start_time = time.time() - 36.0
+            # 断线期间网页计时继续走，音轨停在第 36 秒。
+            handler.voice.service.get_current_time = AsyncMock(return_value=36.0)
+            handler._play_start_time = time.time() - 60.0
             await queue.set_play_state({"start_time": handler._play_start_time, "duration": 200.0, "loading": False})
 
             # 暂停时写 Redis 失败
@@ -864,7 +914,7 @@ class Worth2And3And6WebControlTest(unittest.IsolatedAsyncioTestCase):
                 ok_pause = await handler._web_control._handle_pause(queue)
                 self.assertTrue(ok_pause)
 
-            # Redis 恢复后点击继续播放：应该保留 ~36 秒进度，而不是归零
+            self.assertEqual(handler.playback._active_state.pause_elapsed, 36.0)
             ok_resume = await handler._web_control._handle_resume(queue)
             self.assertTrue(ok_resume)
             resumed_elapsed = time.time() - handler._play_start_time
@@ -2009,7 +2059,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
                     available=True,
                     is_playing=True,
                     set_playing=Mock(),
-                    service=SimpleNamespace(stop=AsyncMock(side_effect=RuntimeError("browser crashed"))),
+                    service=SimpleNamespace(stop=AsyncMock(side_effect=RuntimeError("voice disconnected"))),
                 ),
             )
             handler.playback = PlaybackEngine(cast(Any, handler))
@@ -2067,7 +2117,7 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("VC-A1", session._voice_chat_active)
         self.assertEqual(session._voice_chat_areas_pending, set())
 
-    async def test_resume_after_browser_recovery_clears_lost_paused_track_and_keeps_queue(self) -> None:
+    async def test_resume_without_track_clears_paused_state_and_keeps_queue(self) -> None:
         from music.handler import MusicHandler
         from music.playback_engine import PlaybackEngine
         from music.web_control import WebControlExecutor
@@ -2081,12 +2131,6 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
             await queue.set_current({"song_id": "1", "name": "PausedSong"})
             await queue.set_play_state({"start_time": 100.0, "duration": 180.0, "paused": True, "pause_elapsed": 30.0})
             await queue.add_to_queue({"song_id": "2", "name": "NextSong"})
-
-            backend = SimpleNamespace(recovery_count=0)
-
-            async def _fake_resume() -> bool:
-                backend.recovery_count += 1
-                return False
 
             handler = MusicHandler.__new__(MusicHandler)
             handler._supervisor = None
@@ -2105,11 +2149,12 @@ class Round2AuditFixesTest(unittest.IsolatedAsyncioTestCase):
                     available=True,
                     is_playing=False,
                     set_playing=Mock(),
-                    service=SimpleNamespace(backend=backend, resume=_fake_resume, get_state=AsyncMock(return_value="idle")),
+                    service=SimpleNamespace(
+                        resume=AsyncMock(return_value=False), get_state=AsyncMock(return_value="idle"),
+                    ),
                 ),
             )
             handler.playback = PlaybackEngine(cast(Any, handler))
-            handler.playback.mark_paused("AREA1", 30.0)
             handler.playback.notify_playing_state_stopped = Mock()
             handler.notify_state_changed = Mock()
 
@@ -2314,7 +2359,7 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
             await session._run_voice_chat_history()
         self.assertEqual(poll_calls, 2)
 
-    async def test_audio_playback_stops_browser_when_aborted_after_publish(self) -> None:
+    async def test_audio_playback_stops_when_aborted_after_publish(self) -> None:
         from music.audio_playback import AudioPlayback, PlaybackAbortedError
 
         allow = True
@@ -2358,7 +2403,10 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
 
         netease = SimpleNamespace(get_song_url=AsyncMock(return_value="https://example.test/fresh.mp3"))
         host = SimpleNamespace(
-            voice=SimpleNamespace(available=True, play_audio=_fake_play_audio),
+            voice=SimpleNamespace(
+                available=True, play_audio=_fake_play_audio,
+                service=SimpleNamespace(get_current_time=AsyncMock(return_value=2.5)),
+            ),
             sender=SimpleNamespace(),
             platforms=SimpleNamespace(get=lambda name: netease if name == "netease" else None),
             netease=netease,
@@ -2399,6 +2447,9 @@ class SecurityAndRuntimeFixesRegressionTest(unittest.IsolatedAsyncioTestCase):
                 song=song,
             )
             saved = await queue.get_current()
+            state = await queue.get_play_state()
+            assert state is not None
+            self.assertAlmostEqual(time.time() - state["start_time"], 2.5, delta=0.5)
 
         engine.close_sync_hook()
         netease.get_song_url.assert_awaited_once_with(

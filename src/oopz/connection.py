@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import aiohttp
 from aiohttp_socks import ProxyConnector
@@ -20,13 +20,16 @@ from oopz_sdk.models.event import ChannelCreateEvent, ChannelDeleteEvent, Channe
 from oopz_sdk.services import BaseService
 from oopz_sdk.services.channel import Channel
 from oopz_sdk.transport.http import HttpResponse, HttpTransport
+from oopz_sdk.transport.voice_native import NativeVoiceTransport
 from oopz_sdk.transport.ws import WebSocketTransport
 from oopz_sdk.utils.payload import safe_json
 
 from core.constants import HTTP_CONNECT_TIMEOUT
-from oopz.voice_browser import ProjectBrowserVoiceTransport
 from storage.cache import TtlCache
 from storage.proxy import ProxySettings
+
+if TYPE_CHECKING:
+    from oopz.voice_native import MusicSession
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +50,6 @@ class ProjectChannel(Channel):
     ) -> None:
         if event.area:
             self.invalidate_channel_caches(event.area)
-
 
     async def create_channel(
         self, area: str, *args: Any, **kwargs: Any,
@@ -86,7 +88,7 @@ class ProjectHttpTransport(HttpTransport):
         self.project_proxy = proxy
 
     async def request(self, method: str, url_path: str, body=None, **kwargs) -> HttpResponse:
-        # 退出域接口只接受 query 参数；SDK 0.17 仍将 area 放在 JSON body 中。
+        # 退出域接口只接受 query 参数，SDK 将 area 放在 JSON body 中。
         if method.upper() == "DELETE" and url_path == "/client/v1/area/v1/quit" and isinstance(body, dict):
             kwargs["params"] = {**body, **(kwargs.get("params") or {})}
             body = None
@@ -145,7 +147,7 @@ class ProjectWebSocketTransport(WebSocketTransport):
                 ),
             )
 
-        # SDK 0.17 的代理选择器不识别 ws/wss，HTTP 代理须显式传入握手。
+        # SDK 的代理选择器不识别 ws/wss，HTTP 代理须显式传入握手。
         proxy_url = None
         if self.project_proxy.enabled and not _socks_proxy(self.project_proxy):
             proxy_url = self.project_proxy.server
@@ -180,6 +182,34 @@ class ProjectWebSocketTransport(WebSocketTransport):
             ) from exc
 
 
+class ProjectNativeVoiceTransport(NativeVoiceTransport):
+    """每首歌都重新创建音轨，进房和播放期间设置的音量需在发布前生效。"""
+
+    _volume = 100
+
+    @staticmethod
+    async def _open_session(join_args: dict[str, Any]):
+        from oopz.voice_native import MusicSession
+
+        session = MusicSession(**join_args)
+        await session.open()
+        return session
+
+    def _attach(self, session) -> None:
+        cast("MusicSession", session).get_volume = lambda: self._volume
+        super()._attach(session)
+
+    async def _do_volume(self, volume: int) -> bool:
+        self._volume = volume
+        if self._player is not None:
+            self._player.set_volume(volume)
+        return True
+
+    async def leave(self) -> None:
+        # SDK 的 close 会退出房间并停止语音线程，下次进房时按需启动。
+        await self.close()
+
+
 def _iter_sdk_services(bot: Any) -> list[BaseService]:
     """发现 OopzBot 及其 REST 客户端上挂载的全部 SDK BaseService 实例。"""
 
@@ -195,7 +225,7 @@ def _iter_sdk_services(bot: Any) -> list[BaseService]:
     return services
 
 
-def install_project_transports(bot, proxy: ProxySettings, proxy_value: object) -> None:
+def install_project_transports(bot, proxy: ProxySettings) -> None:
     """在 OopzBot 启动前替换各 service 共享的传输对象。"""
 
     transport = ProjectHttpTransport(
@@ -218,7 +248,4 @@ def install_project_transports(bot, proxy: ProxySettings, proxy_value: object) -
         proxy=proxy,
         stale_timeout=90.0,
     )
-    bot.voice.backend = ProjectBrowserVoiceTransport(
-        bot.config,
-        proxy_value=proxy_value,
-    )
+    bot.voice.backend = ProjectNativeVoiceTransport(bot.config)

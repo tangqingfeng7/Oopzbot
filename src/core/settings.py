@@ -71,7 +71,7 @@ _LEGACY_SETTINGS_PLUGIN_SECTIONS: dict[str, str] = {
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "oopz": {
-        "app_version": "69514",
+        "app_version": "",
         "channel": "Web",
         "platform": "windows",
         "web": True,
@@ -88,7 +88,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "voice_chat": True,
         "use_announcement_style": False,
         "agora_app_id": "358eebceadb94c2a9fd91ecd7b341602",
-        "agora_init_timeout": 1800,
         "proxy": "",
     },
     "proxy_alias": {

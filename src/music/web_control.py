@@ -1,5 +1,3 @@
-import inspect
-import time
 from collections.abc import Mapping
 from typing import cast
 
@@ -250,50 +248,26 @@ class WebControlExecutor:
         }
 
     async def _handle_pause(self, queue) -> bool:
-        if self.h.voice and self.h.voice.available and await self.h.voice.service.pause():
-            area = str(getattr(queue, "area", "") or getattr(self.h, "_voice_channel_area", "") or "").strip()
-            self.h.voice.set_playing(False)
-            elapsed = max(0.0, time.time() - self.h._play_start_time)
-            self.h.playback.mark_paused(area, elapsed)
-            await self.h._update_play_state_redis(
-                queue=queue,
-                loading=False,
-                paused=True,
-                pause_elapsed=elapsed,
-            )
-            self.h.playback.notify_playing_state_paused()
-            return True
-        return False
+        voice = self.h.voice
+        if not (voice and voice.available and await voice.service.pause()):
+            return False
+        voice.set_playing(False)
+        await self.h.playback.sync_position(queue, await voice.service.get_current_time(), paused=True)
+        self.h.playback.notify_playing_state_paused()
+        return True
 
     async def _handle_resume(self, queue) -> bool:
         if not (self.h.voice and self.h.voice.available):
             return False
         area = str(getattr(queue, "area", "") or getattr(self.h, "_voice_channel_area", "") or "").strip()
-        backend = getattr(self.h.voice.service, "backend", None)
-        raw_before = getattr(backend, "recovery_count", None)
-        recovery_before = raw_before if isinstance(raw_before, int) and not isinstance(raw_before, bool) else None
-        resumed = await self.h.voice.service.resume()
-        if not resumed:
-            raw_after = getattr(backend, "recovery_count", None)
-            recovery_after = raw_after if isinstance(raw_after, int) and not isinstance(raw_after, bool) else None
-            track_lost = (
-                recovery_before is not None
-                and recovery_after is not None
-                and recovery_after > recovery_before
-            )
-            if not track_lost:
-                get_state = getattr(self.h.voice.service, "get_state", None)
-                if callable(get_state):
-                    try:
-                        state = get_state()
-                        if inspect.isawaitable(state):
-                            state = await state
-                        if isinstance(state, str) and state.strip().lower() not in {"playing", "paused"}:
-                            track_lost = True
-                    except Exception as exc:
-                        logger.debug("执行 resume 失败后检查浏览器状态失败: %s", exc)
-            if track_lost:
-                logger.warning("恢复播放时语音浏览器已重启且原音轨已丢失，清理当前曲目状态 area=%s", area)
+        if not await self.h.voice.service.resume():
+            try:
+                state = await self.h.voice.service.get_state()
+            except Exception as exc:
+                logger.debug("查询语音播放状态失败: %s", exc)
+                return False
+            if state in {"joined", "idle"}:
+                logger.warning("恢复播放时原音轨已丢失，清理当前曲目状态 area=%s", area)
                 self.h.voice.set_playing(False)
                 self.h._advance_playback_generation_locked()
                 await self.h.playback.clear_current_playback(area, queue)
@@ -302,62 +276,15 @@ class WebControlExecutor:
             return False
         self.h.voice.set_playing(True)
         self.h.playback.notify_playing_state_resumed()
-        raw_active = self.h.playback.active_play_state(area)
-        ps: Mapping[str, object] | None = raw_active if isinstance(raw_active, Mapping) else None
-        if ps is None:
-            try:
-                redis_ps = await queue.get_play_state()
-                if isinstance(redis_ps, Mapping):
-                    ps = redis_ps
-            except Exception as e:
-                logger.debug(f"执行 resume 时读取 play_state 失败: {e}")
-        if not ps:
-            self.h.playback.mark_resumed(area, start_time=self.h._play_start_time)
-            return True
-        raw_elapsed = ps.get("pause_elapsed")
-        elapsed = float(raw_elapsed) if isinstance(raw_elapsed, (int, float, str)) and not isinstance(raw_elapsed, bool) else 0.0
-        self.h._play_start_time = time.time() - elapsed
-        self.h.playback.mark_resumed(area, start_time=self.h._play_start_time)
-        await self.h._update_play_state_redis(
-            queue=queue,
-            start_time=self.h._play_start_time,
-            loading=False,
-            paused=False,
-            pause_elapsed=None,
-        )
+        await self.h.playback.sync_position(queue, await self.h.voice.service.get_current_time())
         return True
 
     async def _handle_seek(self, queue, seek_time: float) -> bool:
-        if not (self.h.voice and self.h.voice.available):
+        voice = self.h.voice
+        if not (voice and voice.available and await voice.service.seek(seek_time)):
             return False
-        if not await self.h.voice.service.seek(seek_time):
-            return False
-        area = str(getattr(queue, "area", "") or getattr(self.h, "_voice_channel_area", "") or "").strip()
-        was_paused = False
-        active_ps = self.h.playback.active_play_state(area)
-        if isinstance(active_ps, Mapping):
-            was_paused = bool(active_ps.get("paused"))
-        else:
-            try:
-                ps = await queue.get_play_state()
-                if ps:
-                    was_paused = bool(ps.get("paused"))
-            except Exception as e:
-                logger.debug(f"seek 时读取 play_state 失败: {e}")
-        self.h._play_start_time = time.time() - seek_time
-        self.h.playback.mark_seeked(
-            area,
-            start_time=self.h._play_start_time,
-            paused=was_paused,
-            pause_elapsed=seek_time if was_paused else None,
-        )
-        await self.h._update_play_state_redis(
-            queue=queue,
-            start_time=self.h._play_start_time,
-            loading=False,
-            paused=was_paused,
-            pause_elapsed=seek_time if was_paused else None,
-        )
+        paused = await voice.service.get_state() == "paused"
+        await self.h.playback.sync_position(queue, await voice.service.get_current_time(), paused=paused)
         return True
 
     async def _handle_volume(self, vol: int) -> bool:

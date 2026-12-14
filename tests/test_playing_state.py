@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from oopz_sdk import OopzConfig
+from oopz_sdk.services.person import Person
+from oopz_sdk.state.cache import CacheStore
 from oopz_sdk.transport.http import HttpResponse, HttpTransport
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -29,17 +32,18 @@ from oopz.playing_state import (  # noqa: E402
 )
 
 
-def _response(status_code: int = 200, ok: bool = True) -> HttpResponse:
-    text = json.dumps({"status": ok, "data": None})
+def _response(status_code: int = 200, ok: bool = True, data=None) -> HttpResponse:
+    text = json.dumps({"status": ok, "data": data})
     return HttpResponse(status_code=status_code, text=text, headers={}, content=text.encode())
 
 
 def _fake_transport():
-    transport = HttpTransport(Mock(get_headers=lambda: {}), Mock())
+    config = OopzConfig(person_uid="bot-uid")
+    transport = HttpTransport(config, Mock())
     request = AsyncMock(return_value=_response())
     transport.request = request
     sender = SimpleNamespace(
-        bot=SimpleNamespace(rest=SimpleNamespace(transport=transport)),
+        bot=SimpleNamespace(person=Person(Mock(), config, transport, Mock(), CacheStore(config))),
         send_message=AsyncMock(),
     )
     return sender, request
@@ -87,15 +91,9 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
 
     def test_build_music_activity_maps_platforms(self) -> None:
         netease = build_music_activity({"platform": "netease", "name": "晴天"})
-        self.assertEqual(
-            netease.to_api_payload(),
-            {
-                "display": "MUSIC",
-                "playingState": "",
-                "musicState": "网易云音乐",
-                "songState": "晴天",
-            },
-        )
+        self.assertEqual(netease.display, "MUSIC")
+        self.assertEqual(netease.music_state, "网易云音乐")
+        self.assertEqual(netease.song_state, "晴天")
         qq = build_music_activity({"platform": "qq", "name": "七里香"})
         self.assertEqual(qq.music_state, "QQ音乐")
         bili = build_music_activity({"platform": "bilibili", "name": "起风了"})
@@ -164,6 +162,16 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             _last_payload(request)["display"],
             "GAME",
         )
+
+    async def test_rejected_activity_stays_pending(self) -> None:
+        sender, request = _fake_transport()
+        manager = PlayingStateManager(sender)
+        request.return_value = _response(data={"ok": False, "message": "动态设置失败"})
+        await manager.on_song_started({"name": "歌曲 A"})
+        snapshot = manager.snapshot()
+        self.assertTrue(snapshot["pending"])
+        self.assertIsNone(snapshot["confirmed"])
+        self.assertIn("动态设置失败", snapshot["sync_error"])
 
     async def test_disabled_always_clears_online_state(self) -> None:
         cfg.PLAYING_STATE_CONFIG.update(
@@ -490,12 +498,6 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
         from web.admin.config import admin_probe_playing_state_icon
 
         sender, request = _fake_transport()
-        sender.bot.config = SimpleNamespace(person_uid="bot-uid")
-        sender.bot.person = SimpleNamespace(
-            get_person_detail_full=AsyncMock(
-                return_value=SimpleNamespace(playing_game_image="https://generalcdn.oopz.cn/game_icons/test_250.webp")
-            )
-        )
         manager = PlayingStateManager(sender)
         sender.playing_state = manager
         cfg.PLAYING_STATE_CONFIG.update({
@@ -515,25 +517,33 @@ class PlayingStateUnitTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.await_count, 0)
 
             # 未知编号：在线探测并立刻还原原动态
+            request.side_effect = [
+                _response(),
+                _response(data={"playingGameImage": "https://generalcdn.oopz.cn/game_icons/test_250.webp"}),
+                _response(),
+            ]
             r_remote = await admin_probe_playing_state_icon(game_id=999250)
             self.assertEqual(r_remote.status_code, 200)
             preview = json.loads(bytes(r_remote.body))
             self.assertTrue(preview["restored"])
             self.assertIn("test_250.webp", preview["icon_url"])
-            self.assertEqual(request.await_count, 2)
-            self.assertEqual(request.await_args_list[0].kwargs["body"]["gameId"], 999250)
-            self.assertEqual(request.await_args_list[1].kwargs["body"]["playingState"], "原动态")
-            self.assertEqual(request.await_args_list[1].kwargs["body"]["gameId"], 1)
+            probe, query, restore = request.await_args_list
+            self.assertEqual(probe.kwargs["body"]["gameId"], 999250)
+            self.assertEqual(query.args[0], "GET")
+            self.assertEqual(query.kwargs["params"], {"uid": "bot-uid"})
+            self.assertEqual(restore.kwargs["body"]["playingState"], "原动态")
+            self.assertEqual(restore.kwargs["body"]["gameId"], 1)
 
     async def test_failed_icon_restore_leaves_original_activity_pending(self) -> None:
         sender, request = _fake_transport()
-        sender.bot.config = SimpleNamespace(person_uid="bot")
-        sender.bot.person = SimpleNamespace(get_person_detail_full=AsyncMock(
-            return_value=SimpleNamespace(playing_game_image="https://example.test/icon.webp"),
-        ))
         manager = PlayingStateManager(sender)
         await manager.on_song_started({"name": "歌曲 A"})
-        request.side_effect = [_response(), _response(503), _response()]
+        request.side_effect = [
+            _response(),
+            _response(data={"playingGameImage": "https://example.test/icon.webp"}),
+            _response(503),
+            _response(),
+        ]
         with patch.dict("oopz.playing_state._PROBED_ICON_CACHE", clear=True):
             preview = await manager.probe_game_icon(999251)
             self.assertTrue(preview["found"])

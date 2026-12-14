@@ -25,12 +25,11 @@ oopz:
   # 协议与语音底参数，一般保持默认
   base_url: "https://gateway.oopz.cn"
   ws_url: ""                    # WebSocket 地址，留空按 base_url 自动匹配
-  app_version: "69514"
+  app_version: ""               # 留空使用 SDK 默认版本
   channel: "Web"
   platform: "windows"
   web: true
   agora_app_id: "358eebceadb94c2a9fd91ecd7b341602" # 留空或设 BOT_DISABLE_VOICE=1 关闭语音
-  agora_init_timeout: 1800      # 语音浏览器初始化超时（秒）
 
 # 全局管理员 UID 列表（频道里发 /setup 可看自己的 UID；留空时所有管理命令关闭）
 admin_uids: []

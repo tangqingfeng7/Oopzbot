@@ -66,7 +66,8 @@ jobs:
           import shutil
           from pathlib import Path
           from playwright.sync_api import sync_playwright
-          from oopz_sdk.transport.voice_browser import _DEFAULT_BROWSER_ARGS
+          from plugin_host.sdk import _BROWSER_LAUNCH_ARGS
+          import oopz.voice_native
 
           assert os.getuid() == 1000, os.getuid()
           assert os.getgid() == 1000, os.getgid()
@@ -102,7 +103,7 @@ jobs:
               for name, options in launches:
                   browser = playwright.chromium.launch(
                       headless=True,
-                      args=list(_DEFAULT_BROWSER_ARGS),
+                      args=_BROWSER_LAUNCH_ARGS,
                       **options,
                   )
                   page = browser.new_page()

@@ -13,7 +13,7 @@ from oopz_sdk.models import Message
 from oopz_sdk.testing.factories import make_config
 
 from app import oopz_session
-from oopz.voice_browser import ProjectBrowserVoiceTransport
+from oopz.connection import ProjectNativeVoiceTransport
 from plugin_host.runtime import build_bot_infrastructure
 from storage.proxy import ProxySettings
 
@@ -36,10 +36,7 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(sender.bot, self.session.bot)
         self.assertIs(sender.bot.messages, self.session.bot.rest.messages)
         self.assertIs(sender.bot.messages.transport, self.session.bot.rest.transport)
-        backend = sender.bot.voice.backend
-        self.assertIsInstance(backend, ProjectBrowserVoiceTransport)
-        assert isinstance(backend, ProjectBrowserVoiceTransport)
-        self.assertTrue(backend._voice_html_path().is_file())
+        self.assertIsInstance(sender.bot.voice.backend, ProjectNativeVoiceTransport)
 
     async def test_credentials_update_rebinds_sender_and_voice(self):
         sender = self.session.sender
@@ -148,7 +145,7 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
                 old_token = "tok-old"
                 persist = AsyncMock(return_value=["settings.yaml"])
 
-                def make_candidate(_cfg, _proxy, _pv, *, on_ready=None, _mode=mode):
+                def make_candidate(_cfg, _proxy, *, on_ready=None, _mode=mode):
                     async def start_impl():
                         if _mode == "immediate":
                             raise RuntimeError("immediate boom")
@@ -432,7 +429,7 @@ class OopzSessionTest(unittest.IsolatedAsyncioTestCase):
 
 
 class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
-    async def test_bot_disable_voice_keeps_empty_app_id_and_skips_voice_warmup(self) -> None:
+    async def test_bot_disable_voice_keeps_empty_app_id_and_skips_voice_service(self) -> None:
         from app.background_services import BackgroundServiceRunner
         from app.context_builder import AppContextBuilder
         from app.task_supervisor import TaskSupervisor
@@ -465,7 +462,6 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
                 config, _proxy, _raw = await oopz_session.build_bot_config()
                 self.assertEqual(config.agora_app_id, "")
 
-                # 组装上下文时不应创建 AudioPlayback，后台服务也不会启动语音预热任务
                 fake_session = Mock()
                 fake_session.sender = Mock(
                     _proxy_value=False,
@@ -502,10 +498,6 @@ class DisableVoiceEnvTest(unittest.IsolatedAsyncioTestCase):
 
                     runner = BackgroundServiceRunner()
                     await runner._start_music_services(ctx)
-                    self.assertEqual(
-                        [t.get_name() for t in supervisor.tasks if t.get_name() == "voice-browser-warmup"],
-                        [],
-                    )
                     fake_session.sender.bot.voice.start.assert_not_awaited()
                 finally:
                     assert ctx.dispatcher is not None

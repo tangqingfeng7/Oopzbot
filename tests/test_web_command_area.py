@@ -270,6 +270,7 @@ class ConsumeWebCommandTest(unittest.IsolatedAsyncioTestCase):
         handler._play_duration = 180
         handler._get_queue.return_value = mock.AsyncMock()
         handler.voice = mock.Mock(available=True, play_audio=mock.AsyncMock())
+        handler.voice.service.get_current_time = mock.AsyncMock(return_value=0.0)
         handler.playback = PlaybackEngine(handler)
         handler.playback.notify_playing_state_started = mock.Mock()
 

@@ -180,7 +180,7 @@ def is_posix_root() -> bool:
 
 
 def install_browser(python: Path) -> None:
-    """装 Playwright Chromium，语音推流要用。装不上不致命，只是没有语音。"""
+    """为截图插件和网页凭据工具安装 Chromium。"""
     if browser_ready(python):
         say("浏览器已就绪")
         return
@@ -191,7 +191,7 @@ def install_browser(python: Path) -> None:
     if run_ok(cmd):
         say("浏览器就绪")
     else:
-        warn("浏览器安装失败，语音功能将不可用（其余功能不受影响）")
+        warn("浏览器安装失败，截图插件和网页凭据工具暂不可用")
         if not IS_WINDOWS:
             warn(f"可手动重试：sudo {python} -m playwright install --with-deps chromium")
 
@@ -1235,7 +1235,7 @@ def screen_share_readiness() -> tuple[bool, bool, list[str]]:
 def report(python: Path) -> dict[str, bool]:
     checks = {
         "Python 依赖": python.exists(),
-        "浏览器（语音）": browser_ready(python),
+        "浏览器（插件截图 / 网页凭据）": browser_ready(python),
         "Web 前端（后台 / 播放器）": ui_assets_ready(),
         "Redis（队列持久化 / 屏幕共享）": redis_alive(),
         "网易云 API（点歌）": netease_ready(),
@@ -1309,7 +1309,7 @@ def main() -> int:
     if not skip_install:
         step("安装 Python 依赖")
         install_requirements(python)
-        step("安装浏览器（语音推流用）")
+        step("安装浏览器（插件截图 / 网页凭据）")
         install_browser(python)
 
     step("准备配置文件与目录")

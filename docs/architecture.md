@@ -58,14 +58,14 @@ NeteaseCloud API (:3000)
   │  ├ runtime.py (共享对象) │ 控制播放 /      │  ├ handler.py        │
   │  ├ player.py             │ 推送播放状态    │  └ playback_engine.py│
   │  └ admin/ (后台接口)     │ 共用音乐平台缓存 │                      │
-  │    (FastAPI :8080)       │                │  oopz/voice_browser  │
+  │    (FastAPI :8080)       │                │  audio_playback.py   │
   └──────────┬───────────────┘                └──────────┬───────────┘
              │                                           │
    ┌─────────┴──────────┐                        Agora RTC (语音频道)
    │  Nginx / OpenResty │                                │
-   │  :80 → 301 HTTPS   │           项目 agora_player.html
-   │  :443 (HTTPS+SSL)  │           Playwright/Selenium（崩了自动重启重进）
-   │  /api/stream (SSE) │           音频推流/暂停/跳转/音量
+   │  :80 → 301 HTTPS   │                        SDK 原生语音后端
+   │  :443 (HTTPS+SSL)  │                        aiortc / PyAV
+   │  /api/stream (SSE) │                        播放控制与断线续播
    └─────────┬──────────┘
              │
         浏览器 (Web UI)
@@ -77,7 +77,7 @@ NeteaseCloud API (:3000)
 
 主程序跑在**单个 asyncio 事件循环**里：平台通信、数据库、Redis、HTTP 和 Web 服务都是异步的，不再自己开一堆工作线程。
 
-只有少数必须阻塞的操作会放到线程里跑（比如下载文件、处理图片走 `asyncio.to_thread`）；语音推流用的浏览器（Playwright / Selenium）由 SDK 在单独线程里驱动，浏览器一旦意外崩溃或断开，`ProjectBrowserVoiceTransport` 会自动重启并重新进频道。
+文件下载、图片处理等阻塞操作通过 `asyncio.to_thread` 执行。SDK 在独立线程内维护 Agora 会话，通过 PyAV 解码音频、aiortc 发送音频。遇到可重试的断线，SDK 重连后会继续播放当前音轨。
 
 | 类别 | 技术 |
 |------|------|
@@ -90,7 +90,7 @@ NeteaseCloud API (:3000)
 | HTTP 客户端 | aiohttp（`storage/http_client.py` 统一管连接池、代理和超时） |
 | 加密签名 | cryptography（RSA PKCS1v15 + SHA256），由 SDK 完成 |
 | 音乐 API | NeteaseCloudMusicApi（Node.js） |
-| 语音推流 | Agora Web SDK（优先 Playwright，不行再退回 Selenium） |
+| 语音推流 | Oopz SDK 原生后端（aiortc、PyAV、UDP） |
 
 ## 项目结构
 
@@ -109,7 +109,7 @@ NeteaseCloud API (:3000)
 │   ├── app/                             # 启动组装、Oopz 会话、后台服务、消息分发与优雅退出
 │   ├── core/                            # settings.yaml / private_key.pem 读写、域配置、路径、日志、常量
 │   ├── storage/                         # SQLite、OneBot 迁移、Redis 与内存兜底、队列、HTTP 与安全抓取
-│   ├── oopz/                            # Oopz 连接、发消息、凭据保存、名称缓存、在玩状态、voice_browser.py
+│   ├── oopz/                            # Oopz 连接、发消息、凭据保存、名称缓存、游戏和听歌动态、原生语音
 │   ├── music/                           # handler.py、playback_engine.py、audio_playback.py、多平台源与控制
 │   ├── bot/                             # 命令入口与路由、权限、成员/角色、入域通知/邀请、帮助、体检、撤回
 │   ├── plugin_host/                     # 插件基类/配置/SDK、加载器、注册表、云端市场、脚手架与管理服务
@@ -141,7 +141,7 @@ NeteaseCloud API (:3000)
 
 ### Oopz 通信层
 
-平台协议（签名、WebSocket、事件模型、OneBot 适配器）由安装的 `oopz-sdk` 提供，语音推流页面放在 `src/oopz/assets/voice/agora_player.html`。
+`oopz-sdk` 提供签名、WebSocket、事件模型、OneBot 适配器、动态读写和原生语音。
 
 项目自己维护的适配层：
 
@@ -150,7 +150,7 @@ NeteaseCloud API (:3000)
 | `oopz/sender_gateway.py` | 封装发消息、默认频道、按域公告样式、上传图片、自动撤回和域管理操作 |
 | `app/oopz_session.py` | 组装 `OopzConfig`，管 SDK 启停和事件回调；凭据缺失或快过期时自动重登 |
 | `oopz/connection.py` | 管 HTTP/WebSocket 代理、超时、断线探活和频道变更后的缓存清理 |
-| `oopz/voice_browser.py` | 语音推流浏览器管理（Playwright 优先，Selenium 兜底），浏览器挂了自动拉起并重新进频道 |
+| `oopz/voice_native.py` | 发布每条新音轨前应用已保存的音量 |
 | `oopz/credentials.py` | 把凭据原子写进 `config/settings.yaml` 和 `config/private_key.pem`，写一半失败会回滚 |
 
 SDK 遇到非 200、空返回或业务失败时直接抛 `OopzApiError`，限流抛 `OopzRateLimitError`。
@@ -220,8 +220,8 @@ web/player.py (create_web_app + WebRuntimeState)
   │  ├── 读写 Redis：music:<area>:current / queue / play_state / play_mode, music:volume
   │  └── 进程内直接调 MusicHandler.dispatch_web_command → PlaybackEngine
   ▼
-SDK Voice → oopz/voice_browser.py → agora_player.html（崩了自动恢复）
-  │  Agora Web SDK：推流/暂停/跳转/音量
+music/audio_playback.py → SDK Voice → 原生语音后端
+  │  PyAV 解码，aiortc 通过 UDP 发送音频
   ▼
 Agora RTC (语音频道)
 ```

@@ -115,7 +115,6 @@ const FORM_FIELDS: FieldDef[] = [
   { path: "oopz.use_announcement_style", group: "oopz", key: "use_announcement_style", type: "bool" },
   { path: "oopz.login_phone", group: "oopz", key: "login_phone", type: "str" },
   { path: "oopz.agora_app_id", group: "oopz", key: "agora_app_id", type: "str" },
-  { path: "oopz.agora_init_timeout", group: "oopz", key: "agora_init_timeout", type: "int" },
 
   { path: "netease.base_url", group: "netease", key: "base_url", type: "str" },
   { path: "netease.audio_download_timeout", group: "netease", key: "audio_download_timeout", type: "int" },
@@ -276,7 +275,6 @@ export function ConfigPage() {
         "oopz.use_announcement_style": get("oopz.use_announcement_style"),
         "oopz.login_phone": get("oopz.login_phone"),
         "oopz.agora_app_id": get("oopz.agora_app_id"),
-        "oopz.agora_init_timeout": get("oopz.agora_init_timeout"),
 
         "netease.base_url": get("netease.base_url"),
         "netease.audio_download_timeout": get("netease.audio_download_timeout"),

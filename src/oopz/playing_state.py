@@ -5,7 +5,7 @@ import contextlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +15,6 @@ from web import config as cfg
 
 logger = get_logger("PlayingState")
 
-_SAVE_PATH = "/person/v1/playingState/save"
-_GET_SELECTORS_PATH = "/person/v1/playingState/getSelectors"
-_SAVE_SELECTOR_PATH = "/person/v1/playingState/saveSelector"
-_DEL_SELECTOR_PATH = "/person/v1/playingState/delSelector"
-_PRIVACY_QUERY_PATH = "/client/v1/person/v1/privacy/v1/query"
 _GAME_ICONS_FILE = PROJECT_ROOT_PATH / "data" / "game_icons.json"
 
 _PLATFORM_MUSIC_APP: dict[str, str] = {
@@ -218,75 +213,45 @@ def music_app_for_platform(platform: object, fallback: str = "网易云音乐") 
 
 @dataclass(frozen=True)
 class PlayingActivity:
-    """一次提交给 Oopz 的动态载荷。"""
+    """Bot 展示的动态。来源仅用于后台展示，不影响同步去重。"""
 
     display: str = ""
     playing_state: str = ""
     music_state: str = ""
     song_state: str = ""
     game_id: int = 0
-    source: str = "empty"  # empty | default | music | disabled | probe
-
-    def to_api_payload(self) -> dict[str, Any]:
-        if self.display == "GAME" and self.playing_state:
-            payload: dict[str, Any] = {
-                "display": "GAME",
-                "playingState": self.playing_state,
-                "musicState": "",
-                "songState": "",
-            }
-            if self.game_id > 0:
-                payload["gameId"] = self.game_id
-            return payload
-        if self.display == "MUSIC" and (self.music_state or self.song_state):
-            return {
-                "display": "MUSIC",
-                "playingState": "",
-                "musicState": self.music_state or "网易云音乐",
-                "songState": self.song_state,
-            }
-        return {
-            "display": "",
-            "playingState": "",
-            "musicState": "",
-            "songState": "",
-        }
+    source: str = field(default="empty", compare=False)
 
     @property
     def is_empty(self) -> bool:
-        return self.to_api_payload()["display"] == ""
+        return not self.display
 
     def describe(self) -> str:
-        payload = self.to_api_payload()
-        display = payload["display"]
-        if display == "GAME":
-            text = str(payload["playingState"])
+        if self.display == "GAME":
+            text = self.playing_state
             if self.game_id > 0:
                 preset = _PRESETS_BY_ID.get(self.game_id)
                 if preset is not None and preset.name.lower() == text.lower():
                     return f"正在玩 {text} [图标 #{self.game_id}]"
-                icon_label = f"{preset.name} #{self.game_id}" if preset is not None else f"#{self.game_id}"
+                icon_label = f"{preset.name} #{self.game_id}" if preset else f"#{self.game_id}"
                 return f"正在玩 {text} [借用图标: {icon_label}]"
             return f"正在玩 {text}"
-        if display == "MUSIC":
-            app = str(payload["musicState"] or "网易云音乐")
-            song = str(payload["songState"])
-            if song:
-                return f"正在听 {song}（{app}）"
-            return f"正在听歌中（{app}）"
+        if self.display == "MUSIC":
+            if self.song_state:
+                return f"正在听 {self.song_state}（{self.music_state}）"
+            return f"正在听歌中（{self.music_state}）"
         return "未展示动态"
 
     def to_dict(self) -> dict[str, Any]:
-        payload = self.to_api_payload()
-        preset = _PRESETS_BY_ID.get(self.game_id) if self.game_id > 0 else None
-        icon_url = game_icon_url_for_id(self.game_id) if payload["display"] == "GAME" else ""
+        preset = _PRESETS_BY_ID.get(self.game_id)
+        icon_url = game_icon_url_for_id(self.game_id)
         return {
-            "display": payload["display"],
-            "playing_state": payload["playingState"],
-            "music_state": payload["musicState"],
-            "song_state": payload["songState"],
-            "game_id": self.game_id if payload["display"] == "GAME" else 0,
-            "game_icon_name": preset.name if preset is not None and payload["display"] == "GAME" else "",
+            "display": self.display,
+            "playing_state": self.playing_state,
+            "music_state": self.music_state,
+            "song_state": self.song_state,
+            "game_id": self.game_id,
+            "game_icon_name": preset.name if preset is not None else "",
             "icon_url": icon_url,
             "source": self.source,
             "summary": self.describe(),
@@ -409,27 +374,26 @@ class PlayingStateManager:
             "music_track": self._music_activity.to_dict() if self._music_activity is not None else None,
         }
 
-    def _transport(self) -> Any | None:
-        bot = getattr(self._sender, "bot", None)
-        rest = getattr(bot, "rest", None)
-        return getattr(rest, "transport", None)
-
     def _is_confirmed(self, activity: PlayingActivity) -> bool:
-        return (
-            not self._sync_error and self._confirmed is not None
-            and self._confirmed.to_api_payload() == activity.to_api_payload()
-        )
+        return not self._sync_error and self._confirmed == activity
 
     async def _push_activity(self, activity: PlayingActivity, *, force: bool = False) -> bool:
         if not force and self._is_confirmed(activity):
             self._confirmed = activity
             return True
-        transport = self._transport()
-        if transport is None:
+        if self._sender is None:
             self._sync_error = "Bot 尚未连接"
             return False
+        person = self._sender.bot.person
         try:
-            await transport.request_json("POST", _SAVE_PATH, body=activity.to_api_payload())
+            if activity.display == "GAME":
+                result = await person.set_game_state(activity.playing_state, game_id=activity.game_id)
+            elif activity.display == "MUSIC":
+                result = await person.set_music_state(activity.music_state, activity.song_state)
+            else:
+                result = await person.clear_playing_state()
+            if not result.ok:
+                raise RuntimeError(result.message or "平台未接受动态")
         except Exception as exc:
             self._sync_error = f"上报失败：{exc}"
             logger.warning("同步当前动态失败: %s", exc)
@@ -478,10 +442,7 @@ class PlayingStateManager:
             cached_url = _PROBED_ICON_CACHE[gid]
             return {"game_id": gid, "name": "", "icon_url": cached_url, "found": bool(cached_url)}
 
-        bot = getattr(self._sender, "bot", None)
-        person_svc = getattr(bot, "person", None)
-        uid = str(getattr(getattr(bot, "config", None), "person_uid", "") or "").strip()
-        if self._transport() is None or person_svc is None or not uid:
+        if self._sender is None:
             return {"game_id": gid, "name": "", "icon_url": "", "found": False, "error": "Bot 尚未连接"}
 
         icon_url = ""
@@ -490,8 +451,8 @@ class PlayingStateManager:
             probe_error = ""
             try:
                 if await self._push_activity(probe, force=True):
-                    detail = await person_svc.get_person_detail_full(uid, force=True)
-                    icon_url = str(getattr(detail, "playing_game_image", "") or "").strip()
+                    state = await self._sender.bot.person.get_playing_state()
+                    icon_url = state.playing_game_image.strip()
                     _PROBED_ICON_CACHE[gid] = icon_url
                 else:
                     probe_error = self._sync_error
@@ -567,41 +528,3 @@ class PlayingStateManager:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         await self.clear_online()
-
-    async def get_selectors(self) -> list[dict[str, Any]]:
-        transport = self._transport()
-        if transport is None:
-            return []
-        response = await transport.request("GET", _GET_SELECTORS_PATH)
-        data = response.json().get("data") if response.status_code == 200 else []
-        return data if isinstance(data, list) else []
-
-    async def save_selector(self, playing_state: str) -> bool:
-        transport = self._transport()
-        text = _clean_text(playing_state, max_len=_MAX_TEXT_LEN)
-        if transport is None or not text:
-            return False
-        response = await transport.request("POST", _SAVE_SELECTOR_PATH, body={"playingState": text})
-        body = response.json() if response.status_code == 200 else {}
-        return bool(isinstance(body, dict) and body.get("status"))
-
-    async def delete_selector(self, selector_id: int) -> bool:
-        transport = self._transport()
-        if transport is None:
-            return False
-        response = await transport.request("POST", _DEL_SELECTOR_PATH, body={"id": int(selector_id)})
-        body = response.json() if response.status_code == 200 else {}
-        return bool(isinstance(body, dict) and body.get("status"))
-
-    async def ensure_privacy_display_enabled(self) -> bool | None:
-        """查询当前账号的「显示当前动态」隐私开关，未开启时返回 False。"""
-        transport = self._transport()
-        if transport is None:
-            return None
-        response = await transport.request("GET", _PRIVACY_QUERY_PATH)
-        if response.status_code != 200:
-            return None
-        data = response.json().get("data")
-        if isinstance(data, dict) and "displayPlayingState" in data:
-            return bool(data["displayPlayingState"])
-        return None

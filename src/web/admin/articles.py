@@ -500,8 +500,7 @@ async def admin_article_comments(
     safe_cursor = max(0, cursor)
 
     try:
-        # SDK 0.17.0 的 ArticleComment 模型未声明 subComments 字段会被 extra="ignore" 过滤，
-        # 这里优先通过 transport 拉取完整响应以保留楼中楼回复列表；若无 transport 则回退 SDK 方法。
+        # ArticleComment 会过滤 subComments，直接读取完整响应以保留楼中楼回复。
         transport = getattr(sender.bot.articles, "transport", None)
         request_data = getattr(transport, "request_data", None)
         if callable(request_data):

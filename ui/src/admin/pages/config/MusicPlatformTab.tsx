@@ -260,15 +260,6 @@ export function MusicPlatformTab({
               onChange={(e) => setField("oopz.agora_app_id", e.target.value)}
             />
           </div>
-          <div className="ed-field">
-            <label className="ed-field__label">浏览器启动超时（秒，重启后生效）</label>
-            <input
-              className="ed-input"
-              type="number"
-              value={String(vals["oopz.agora_init_timeout"] ?? "")}
-              onChange={(e) => setField("oopz.agora_init_timeout", e.target.value)}
-            />
-          </div>
         </div>
       </section>
 

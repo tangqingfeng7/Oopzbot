@@ -37,9 +37,7 @@ Copy-Item config/settings.example.yaml config/settings.yaml
 | `use_announcement_style` | Bot 发送消息默认是否使用公告样式（`styleTags: ["IMPORTANT"]`）。可在 admin 后台 → 域配置 → 公告样式 给单个域覆盖 |
 | `proxy` | 代理配置：留空走系统代理；`false` / `"direct"` 表示直连 |
 | `agora_app_id` | Oopz 语音频道使用的 Agora App ID |
-| `agora_init_timeout` | 语音浏览器初始化等待秒数 |
-
-首次进入语音频道时才启动语音浏览器。退房后保留约 5 分钟，期间再次进频道可直接复用。空闲释放后，下次进频道需要重新加载语音 SDK。
+| `app_version` | 留空使用 SDK 默认版本，登录返回的版本优先 |
 
 `login_phone`、`login_password` 是主要登录配置。程序启动时如果这两项有值，会先用账号密码直接登录并刷新 `person_uid`、`device_id`、`jwt_token` 和 `config/private_key.pem`。
 
@@ -72,7 +70,7 @@ BOT_OOPZ_WS_URL=wss://ws1.oopz.cn
 
 环境变量优先于 `config/settings.yaml`；`BOT_OOPZ_WS_URL=` 空值可清除旧配置中的固定地址，恢复自动配对。
 配对仅在启动时创建 SDK 配置时执行。已知配对为 `gateway/ws`、`gateway1/ws1`、
-`gateway2/ws2`、`gateway-web1/ws-web1`，均使用 `.oopz.cn` 官方域名与 HTTPS/WSS。
+`gateway2/ws2`、`gateway-web1/ws-web1`、`gateway-n/ws-n`，均使用 `.oopz.cn` 官方域名与 HTTPS/WSS。
 未知 HTTP 网关不会被猜测成新的 WebSocket 域名，未指定事件地址时仍使用主线路。
 
 这些设置只选择 API 与事件线路，不会改写账号密码登录接口。
@@ -373,30 +371,11 @@ SDK 内置 OneBot v11 服务默认关闭。启用后，当前 Oopz Bot 会继续
 
 ### Agora 语音频道 (`agora_app_id`)
 
-`oopz.agora_app_id` 为 Oopz 平台使用的 Agora App ID，用于语音频道推流。通过无头浏览器运行 Agora Web SDK，内置崩溃检测与自动重进恢复。
+保留 `oopz.agora_app_id` 的默认值即可启用语音。设为 `""` 或设置环境变量 `BOT_DISABLE_VOICE=1` 可关闭语音推流。
 
-#### 浏览器后端
+Bot 使用 SDK 的原生语音后端。进房时启动语音线程，退房时释放。每首歌从第一帧就使用已保存的音量。连接中断时，SDK 会对可重试的错误自动重连，并从断点继续播放。重连失败后，Bot 退出语音频道并保留待播队列。
 
-| 后端 | 说明 |
-|------|------|
-| **Playwright**（优先） | 安装：`pip install playwright` 后执行 `playwright install chromium`。Linux/macOS 推荐。 |
-| **Selenium**（回退） | 当 Playwright 不可用时自动启用（如 Windows 上 greenlet DLL 错误）。需已安装 `selenium`、`webdriver-manager`（见 `requirements.txt`），以及本机 **Chrome** 或 **Edge** 浏览器。 |
-
-程序会依次尝试：Playwright → Selenium（Chrome，含 webdriver-manager / Selenium Manager）→ Selenium（Edge，仅 Windows）。启动成功时日志会显示 `后端=playwright` 或 `后端=selenium`。
-
-#### 故障排除
-
-- **“DLL load failed while importing _greenlet”**  
-  Windows 上 Playwright 依赖的 greenlet 可能缺 VC++ 运行库。无需处理，程序会自动改用 Selenium；确保已安装 Chrome 或 Edge 并执行 `pip install -r requirements.txt`。
-
-- **“Unable to obtain driver for chrome”**  
-  Selenium 无法找到或下载 ChromeDriver。可尝试：  
-  1. 确认本机已安装 [Chrome](https://www.google.com/chrome/) 或 Edge，并重新运行 `python main.py`（会尝试多种方式及 Edge）。  
-  2. 手动下载与 Chrome 版本匹配的 [ChromeDriver](https://googlechromelabs.github.io/chrome-for-testing/)（如 chromedriver-win64.zip），解压后将 `chromedriver.exe` 所在目录加入系统 **PATH**。  
-  3. Edge 驱动可从此处下载并加入 PATH：[Edge WebDriver](https://developer.microsoft.com/en-us/microsoft-edge/tools/webdriver/)。
-
-- **不启用语音推流**  
-  在 `oopz` 中不填 `agora_app_id`（或留空），则不会初始化浏览器，音乐点歌仍可用，仅无法在语音频道内播放。
+推流需要到 Agora 的出站 UDP。HTTP 代理只能转发支持代理的请求，无法代替 UDP 音频链路。部署在容器内时，请确认容器网络也允许出站 UDP。
 
 ## 环境变量覆盖
 
@@ -422,8 +401,6 @@ Compose 直接将宿主机 `./config` 绑定挂载到容器内 `/app/config`，�
 | `BOT_PLUGIN_MARKET_PROXY` | 覆盖 `plugin_market.proxy`，指定插件市场专用代理 | 是 |
 | `BOT_PLUGIN_MARKET_MIRROR` | 覆盖 `plugin_market.github_mirror`，指定 GitHub 镜像加速前缀 | 是 |
 | `OOPZ_PHONE` / `OOPZ_PASSWORD` | 启动及 HTTP/WS 认证失效时自动刷新 Oopz 凭据；两项分别优先于 `oopz.login_phone` / `login_password` | 否 |
-| `BOT_CHROMIUM_EXECUTABLE_PATH` / `CHROME_BIN` | 指定语音 Playwright 后端使用的 Chromium 路径，前者优先；未设置时使用 Playwright 默认浏览器 | 否 |
-| `CHROME_PATH` | 仅用于 Windows 语音推流的 Selenium Chrome 回退；在 webdriver-manager 和 Selenium Manager 的默认 Chrome 尝试均失败后才使用 | 否 |
 | `OOPZ_DEBUG_WS_EVENTS` | `1` / `true` / `yes` / `on`（不区分大小写）时记录收到的原始 WebSocket 事件 body；在模块导入时读取，修改后需重启 | 否 |
 | `BOT_DISABLE_VOICE` | 禁用语音推流 | 是 |
 | `BOT_DISABLE_AUTO_START_NETEASE` | 禁用自动启动网易云 API | 是 |

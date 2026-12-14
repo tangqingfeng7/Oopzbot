@@ -636,6 +636,7 @@ class WebAppFactoryAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         music._state_listeners = []
         music._service_stop_event = asyncio.Event()
         music.voice = Mock(available=True, is_playing=True, playback_ended=asyncio.Event())
+        music.voice.service.get_state = AsyncMock(return_value="joined")
         music.voice.set_playing = Mock(side_effect=lambda v: setattr(music.voice, "is_playing", v))
         music.sender = Mock(playing_state=Mock(on_song_stopped=AsyncMock()), send_message=AsyncMock())
         music._leave_current_voice_channel = AsyncMock()

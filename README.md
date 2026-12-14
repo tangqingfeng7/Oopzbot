@@ -99,9 +99,8 @@ chmod +x deploy.sh
 网易云 Cookie、代理、管理员 UID），每项都能直接回车跳过。Oopz 密码、后台管理密码、网易云 Cookie 与
 App Certificate 均使用不回显输入，不会打印到部署日志；Docker 兜底启动的 Redis 与网易云 API 容器默认仅绑定 `127.0.0.1`。
 
-装不上的东西一律降级：没有 Redis 就用内存队列（重启后队列丢失），但屏幕共享会为保护权限状态而停用；
-没有网易云 API 就没有点歌，没有浏览器就没有语音——其余功能照常。只有缺少
-Oopz 凭据会拦住启动。
+缺少 Redis 时使用内存队列，重启后队列会清空，屏幕共享也会停用。网易云点歌需要网易云 API。
+语音推流需要允许出站 UDP。Chromium 供插件截图和网页凭据工具使用。
 
 常用参数：
 
@@ -117,7 +116,7 @@ Oopz 凭据会拦住启动。
 - Python 3.10+
 - Redis（可选：连不上会自动退到内存队列，但屏幕共享会停用）
 - Node.js 18+（直接本机跑时需要，用来编 `ui/` 前端页面和跑网易云音乐 API；用 Docker 的话打镜像时会自动编好，跑起来的容器里不会装 Node.js）
-- Chrome / Edge 或 Playwright Chromium（语音频道播放会用到）
+- 语音频道播放需要出站 UDP，截图插件和网页凭据工具需要 Playwright Chromium
 
 ### 复制配置文件
 
@@ -143,7 +142,7 @@ cp config/settings.example.yaml config/settings.yaml
 
 **在管理后台更新凭据**
 
-Bot 运行后，打开管理后台的配置页，在“音乐与平台 → OOPZ 与代理”里填写 Oopz 账号和密码，点击“登录并获取”。后台会先调用 Oopz 登录接口，遇到网络或响应异常时会自动改用浏览器登录。成功后会更新这两个文件。
+Bot 运行后，打开管理后台的配置页，在“音乐与平台 → OOPZ 与代理”里填写 Oopz 账号和密码，点击“登录并获取”。后台通过 SDK 调用 Oopz 登录接口，失败时显示具体原因。成功后会更新这两个文件。
 
 - `config/settings.yaml`：写入 `oopz.app_version`、`device_id`、`person_uid`、`jwt_token`
 - `config/private_key.pem`：写入 RSA 私钥（PEM 格式）
@@ -174,6 +173,7 @@ python tools/credential_tool.py --save
 
 ```powershell
 pip install -r requirements.txt
+# 可选，供截图插件和网页凭据工具使用
 python -m playwright install chromium
 
 # 编译管理后台与 Web 播放器前端
@@ -200,6 +200,7 @@ python main.py
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+# 可选，供截图插件和网页凭据工具使用
 python -m playwright install --with-deps chromium
 
 # 编译管理后台与 Web 播放器前端

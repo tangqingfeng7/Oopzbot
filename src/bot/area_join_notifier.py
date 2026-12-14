@@ -712,11 +712,7 @@ def _active_onebot_v11_adapters(sender: SenderGateway | None) -> list:
 
 
 async def _publish_onebot_v11_payload(adapter, payload: dict) -> None:
-    """将已构造的 OneBot v11 事件写入适配器队列并分发给全部事件接收器。
-
-    说明：oopz_sdk 0.17.0 的 OneBotV11Adapter.emit_event 仅转换消息/撤回/好友请求，
-    尚未提供公开的通用原始事件发布方法（如 emit_payload）。若未来 SDK 新增公开方法则优先使用。
-    """
+    """将已构造的 OneBot v11 事件写入适配器队列并分发给全部事件接收器。"""
     public_emit = getattr(adapter, "emit_payload", None)
     if callable(public_emit):
         result = public_emit(payload)

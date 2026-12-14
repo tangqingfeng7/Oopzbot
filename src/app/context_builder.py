@@ -163,7 +163,7 @@ class AppContextBuilder:
                 )
             else:
                 voice = None
-                logger.info("语音功能已禁用，跳过语音服务装配与浏览器预热")
+                logger.info("语音功能已禁用")
             session.voice = voice
             handler = CommandHandler(
                 gateway,

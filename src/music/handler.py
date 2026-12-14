@@ -153,7 +153,6 @@ class MusicHandler:
         self._voice_channel_id: str | None = None
         self._voice_channel_area: str | None = None
         self._voice_enter_time: float = 0
-        self._voice_idle_since: float = 0
         self._playlist_idle_since: float = 0
         self._web_link_released_due_to_idle: bool = False
         self._released_web_token: str = ""
@@ -435,11 +434,7 @@ class MusicHandler:
                     self.notify_state_changed(from_area)
             try:
                 if not self._voice_channel_id:
-                    self._voice_idle_since = time.monotonic()
-                    await asyncio.gather(
-                        self.voice.wait_for_warmup(),
-                        self._cleanup_stale_voice_membership(area),
-                    )
+                    await self._cleanup_stale_voice_membership(area)
                 sign = await self.voice.service.join(
                     area=area,
                     channel=voice_channel_id,
@@ -449,7 +444,6 @@ class MusicHandler:
             except Exception as exc:
                 logger.warning("Bot 进入语音频道失败: %s", exc)
                 return {"error": str(exc)}
-            self._voice_idle_since = 0
             self._voice_channel_id = voice_channel_id
             self._voice_channel_area = area
             self._playback_generation += 1
@@ -490,7 +484,7 @@ class MusicHandler:
         if self._voice_channel_id == voice_ch_id and self._voice_channel_area == area:
             if await self._still_registered_in_voice(voice_ch_id, area):
                 return voice_ch_id
-            logger.info("服务端已不再把 bot 记为语音频道成员，重新进入")
+            logger.info("语音会话已失效，重新进入频道")
             await self._reset_stale_voice_session(
                 self._voice_channel_area or area,
                 expected_channel=voice_ch_id,
@@ -531,7 +525,7 @@ class MusicHandler:
                 if isinstance(ended, asyncio.Event):
                     ended.set()
                 return {"status": True}
-            logger.info("服务端已不再把 bot 记为语音频道成员，重新进入")
+            logger.info("语音会话已失效，重新进入频道")
             await self._reset_stale_voice_session(
                 self._voice_channel_area or area,
                 expected_channel=voice_channel_id,
@@ -549,7 +543,7 @@ class MusicHandler:
         *,
         expected_channel: str = "",
     ) -> None:
-        """服务端已掉线需要同频道重进时：断开旧连接并清理旧域当前曲目/进度/活动状态，保留待播队列。"""
+        """断开失效的语音会话，清理当前曲目和进度，保留待播队列。"""
         if getattr(self, "_playback_lock", None) is None:
             self._playback_lock = asyncio.Lock()
         normalized_area = str(old_area or "").strip()
@@ -626,6 +620,8 @@ class MusicHandler:
             logger.warning(f"清理残留语音状态失败: {e}")
 
     async def _still_registered_in_voice(self, channel: str, area: str) -> bool:
+        if self.voice and await self.voice.service.get_state() == "idle":
+            return False
         bot_uid = self._current_bot_uid()
         if not bot_uid:
             return True
@@ -660,18 +656,6 @@ class MusicHandler:
             # 即使远端退房失败或超时，也清除本地播放会话，阻止自动播放监控继续续播。
             self._voice_channel_id = None
             self._voice_channel_area = None
-            self._voice_idle_since = time.monotonic()
-
-    async def _release_idle_voice_browser(self) -> None:
-        """退房后短暂保留浏览器，方便连续点歌或换频道。"""
-        if self.voice is None or not self._voice_idle_since or time.monotonic() - self._voice_idle_since < 300:
-            return
-        async with self._voice_lock:
-            if self._voice_channel_id or not self._voice_idle_since:
-                return
-            self._voice_idle_since = 0
-            await self.voice.close_browser()
-            logger.info("退房空闲 5 分钟，已释放语音浏览器")
 
     async def invalidate_voice_session(self) -> None:
         """语音服务销毁前使当前播放会话失效，避免旧推流任务继续写入旧频道。"""
@@ -690,7 +674,6 @@ class MusicHandler:
                 self._voice_channel_id = None
                 self._voice_channel_area = None
                 self._voice_enter_time = 0
-                self._voice_idle_since = 0
             if area:
                 await self.playback.clear_current_playback(area, self._get_queue(area))
             self.playback.notify_playing_state_stopped()
@@ -1459,17 +1442,6 @@ class MusicHandler:
             self.playback.auto_play_monitor(stop_event=self._service_stop_event),
             name="music-auto-play",
         )
-
-    async def _update_play_state_redis(self, queue=None, **overrides):
-        """更新 Redis 中的 play_state，支持暂停/恢复/跳转时的状态同步"""
-        try:
-            ps = {"start_time": self._play_start_time, "duration": self._play_duration}
-            ps.update(overrides)
-            target_queue = queue or self.queue
-            await target_queue.set_play_state(ps)
-            self.notify_state_changed(getattr(target_queue, "area", ""))
-        except Exception as e:
-            logger.debug(f"更新 play_state 失败: {e}")
 
     def add_state_listener(self, listener: Callable[[str], None]) -> None:
         """注册播放状态变更回调（供 Web SSE 实时推送使用）。"""

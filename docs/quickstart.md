@@ -20,7 +20,7 @@ chmod +x deploy.sh
 - Python 3.10+
 - Redis 服务器（可选：连不上会自动退到内存队列，但屏幕共享会因权限状态不可靠而停用）
 - Node.js 18+（直接本机跑时需要，用来编 `ui/` 前端页面和跑网易云音乐 API；用 Docker 的话打镜像时会自动编好，跑起来的容器里不带 Node.js）
-- **语音频道推流**：Playwright + Chromium，或 Selenium + Chrome/Edge（见下方说明）
+- 语音频道使用 SDK 原生推流，部署环境需允许出站 UDP。详见 [Agora 语音频道](configuration.md#agora-语音频道-agora_app_id)。
 
 ## 1. 安装依赖并构建前端
 
@@ -29,10 +29,7 @@ pip install -r requirements.txt
 npm --prefix ui ci && npm --prefix ui run build
 ```
 
-**语音频道推流（Agora）二选一即可：**
-
-- **推荐**：`playwright install chromium`（安装 Playwright 自带的 Chromium）
-- **若 Windows 出现 greenlet DLL 错误**：程序会自动改用 Selenium，需本机已安装 [Chrome](https://www.google.com/chrome/) 或 Edge；驱动由 `webdriver-manager` 或 Selenium 自动管理。详见 [配置说明 - Agora 语音频道](configuration.md#agora-语音频道-agora_app_id)。
+使用截图插件或网页凭据工具时，执行 `python -m playwright install chromium` 安装浏览器。
 
 ## 2. 部署网易云音乐 API
 
@@ -48,7 +45,7 @@ npm install
 
 账号密码登录是主要登录方式。推荐先从 `config/settings.example.yaml` 复制生成 `config/settings.yaml`，在 `oopz` 段里填写 `login_phone` 和 `login_password`，Bot 启动时会自动刷新 Oopz 凭据，并写入 `config/settings.yaml` 与 `config/private_key.pem`（如果之前使用旧版 `config.py` / `private_key.py`，首次启动会自动完成无损迁移）。
 
-Bot 运行后，需要换号或更新凭据时，进入管理后台的配置页，在“音乐与平台 → OOPZ 与代理”里填写 Oopz 账号和密码并点击“登录并获取”。后台会优先调用 Oopz 登录接口，失败时再改用浏览器登录。
+Bot 运行后，需要换号或更新凭据时，进入管理后台的配置页，在“音乐与平台 → OOPZ 与代理”里填写 Oopz 账号和密码并点击“登录并获取”。后台通过 SDK 调用 Oopz 登录接口，失败时显示具体原因。
 
 如果后台登录不可用，也可以使用命令行凭据工具从网页端抓取，详见 [凭据获取工具](credential-tool.md)。
 
@@ -131,9 +128,7 @@ root 所有，请执行 `sudo chown -R 1000:1000 config data logs`；如果 `.en
 选择了其他非 root `BOT_UID` / `BOT_GID`，相应替换两个数字。
 Docker 部署直接将宿主机 `./config` 挂载到容器内 `/app/config`，程序直接读写 `/app/config/settings.yaml` 和 `/app/config/private_key.pem`。账号密码刷新和管理后台会以原子方式安全写回它们，因此 Compose 有意以可写目录方式挂载；请继续按敏感文件管理，不要提交到 Git。已有 Docker 部署若仍留有旧版 `config/runtime.py` 和 `config/private_key.py`，容器首次启动时会自动迁移。
 
-镜像已在共享的 `PLAYWRIGHT_BROWSERS_PATH` 中安装 Chromium 和 Chromium
-Headless Shell，容器内的非 root Bot 可直接使用语音频道推流，无需再手工
-执行 `playwright install`。镜像构建时，Node 阶段会检查并编译管理后台和 Web 播放器，再把前端产物复制到 Python 运行镜像。运行容器里不带 Node.js。屏幕共享网页随插件市场中的 `screen_share` 插件安装和更新。
+镜像已为截图插件安装 Chromium 和 Chromium Headless Shell。语音频道推流需要容器能通过 UDP 访问 Agora。镜像构建时，Node 阶段会检查并编译管理后台和 Web 播放器，再把前端产物复制到 Python 运行镜像。运行容器里不带 Node.js。屏幕共享网页随插件市场中的 `screen_share` 插件安装和更新。
 
 | 服务 | 端口 | 说明 |
 |------|------|------|

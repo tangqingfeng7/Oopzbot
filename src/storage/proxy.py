@@ -209,22 +209,3 @@ def resolve_proxy_settings_with_env(proxy_value=None) -> ProxySettings:
         if value:
             return resolve_proxy_settings(value)
     return settings
-
-
-def get_playwright_proxy(proxy_value=None) -> dict | None:
-    settings = resolve_proxy_settings_with_env(proxy_value)
-    if not settings.enabled:
-        return None
-
-    proxy = {"server": f"{settings.scheme}://{settings.host}:{settings.port}"}
-    if settings.username:
-        proxy["username"] = settings.username
-        proxy["password"] = settings.password or ""
-    return proxy
-
-
-def get_selenium_proxy_argument(proxy_value=None) -> str | None:
-    settings = resolve_proxy_settings_with_env(proxy_value)
-    if not settings.enabled:
-        return None
-    return f"--proxy-server={settings.server}"

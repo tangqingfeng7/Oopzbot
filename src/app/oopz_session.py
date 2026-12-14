@@ -215,18 +215,13 @@ async def build_bot_config(
         private_key=_load_private_key(),
         base_url=str(OOPZ_CONFIG.get("base_url") or "https://gateway.oopz.cn"),
         ws_url=str(OOPZ_CONFIG.get("ws_url") or ""),
-        app_version=str(OOPZ_CONFIG.get("app_version") or "69514"),
+        app_version=str(OOPZ_CONFIG.get("app_version") or OopzConfig.app_version),
         channel=str(OOPZ_CONFIG.get("channel") or "Web"),
         platform=str(OOPZ_CONFIG.get("platform") or "windows"),
         web=bool(OOPZ_CONFIG.get("web", True)),
         use_announcement_style=bool(OOPZ_CONFIG.get("use_announcement_style", False)),
         agora_app_id=_resolve_agora_app_id(),
-        agora_init_timeout=int(OOPZ_CONFIG.get("agora_init_timeout") or 1800),
-        voice_browser_executable_path=str(
-            os.environ.get("BOT_CHROMIUM_EXECUTABLE_PATH")
-            or os.environ.get("CHROME_BIN")
-            or ""
-        ),
+        voice_backend="native",
         headers=dict(DEFAULT_HEADERS),
         retry=RetryConfig(max_attempts=3),
         request_config=RequestConfig(timeout=(10, 60)),
@@ -362,7 +357,7 @@ class OopzSession:
             on_other_event=on_other_event,
             on_raw_event=on_raw_event,
         )
-        gateway.bot = gateway._create_bot(config, proxy, proxy_value)
+        gateway.bot = gateway._create_bot(config, proxy)
         gateway._proxy_value = proxy_value
         gateway.sender = SenderGateway(
             gateway.bot, proxy_value=proxy_value, rebuild_credentials=gateway.rebuild_credentials,
@@ -514,7 +509,7 @@ class OopzSession:
     async def _handle_sdk_error(self, _ctx, error) -> None:
         logger.error("Oopz-SDK 事件错误: %s", error)
 
-    def _create_bot(self, config, proxy, proxy_value: object, *, on_ready=None) -> OopzBot:
+    def _create_bot(self, config, proxy, *, on_ready=None) -> OopzBot:
         relogin = config._get_auth_relogin()
 
         async def active_relogin():
@@ -534,7 +529,7 @@ class OopzSession:
         bot.on("voice.enter")(self._handle_voice_enter)
         bot.on("voice.leave")(self._handle_voice_leave)
         bot.on("channel.delete")(self._handle_channel_delete)
-        install_project_transports(bot, proxy, proxy_value)
+        install_project_transports(bot, proxy)
         return bot
 
     async def rebuild_credentials(
@@ -561,7 +556,7 @@ class OopzSession:
                     await committed.wait()
                 await self._handle_sdk_ready(ctx)
 
-            candidate = self._create_bot(config, proxy, proxy_value, on_ready=on_ready)
+            candidate = self._create_bot(config, proxy, on_ready=on_ready)
             task = None
             saved: list[str] = []
             cancelled = False

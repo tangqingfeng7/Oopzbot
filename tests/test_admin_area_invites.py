@@ -165,7 +165,7 @@ class PrivateInviteCaptureTest(unittest.IsolatedAsyncioTestCase):
             patch("app.oopz_session.OopzBot", return_value=bot),
             patch("app.oopz_session.install_project_transports"),
         ):
-            gateway._create_bot(Mock(), None, None)
+            gateway._create_bot(Mock(), None)
         bot.on_private_message.assert_called_once_with(gateway._handle_sdk_private_message)
 
 

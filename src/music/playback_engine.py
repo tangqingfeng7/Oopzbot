@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 logger = get_logger("MusicPlayback")
 
 _AUTO_PLAY_CHECK_INTERVAL = 10
+_POSITION_DRIFT_SECONDS = 1.0
 _PLAY_FADE_DELAY = 5
 _DEFAULT_PLAY_DURATION = 300
 _PLAY_MODE_STOP = "stop"
@@ -76,7 +77,7 @@ class PlaybackHost(Protocol):
 
     async def _leave_current_voice_channel(self) -> None: ...
 
-    async def _release_idle_voice_browser(self) -> None: ...
+    async def _reset_stale_voice_session(self, old_area: str, *, expected_channel: str) -> None: ...
 
     async def _release_web_link_if_needed(self, queue: QueueManager, *, idle: bool) -> None: ...
 
@@ -116,18 +117,13 @@ class _ActivePlaybackState:
     pause_elapsed: float | None = None
 
     def to_play_state(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
+        return {
             "start_time": self.start_time,
             "duration": self.duration,
             "loading": self.loading,
+            "paused": self.paused,
+            "pause_elapsed": self.pause_elapsed,
         }
-        if self.paused:
-            payload["paused"] = True
-            payload["pause_elapsed"] = self.pause_elapsed
-        else:
-            payload["paused"] = False
-            payload["pause_elapsed"] = None
-        return payload
 
 
 class PlaybackEngine:
@@ -152,47 +148,23 @@ class PlaybackEngine:
         if unregister is not None:
             unregister()
 
-    def active_play_state(self, area: str = "") -> dict[str, Any] | None:
-        active = self._active_state
-        if active is None:
-            return None
-        target = str(area or "").strip()
-        if target and active.area != target:
-            return None
-        return active.to_play_state()
-
-    def mark_paused(self, area: str, elapsed: float) -> None:
-        target = str(area or "").strip()
-        active = self._active_state
-        if active is not None and (not target or active.area == target):
-            active.paused = True
-            active.pause_elapsed = elapsed
-            active.loading = False
-
-    def mark_resumed(self, area: str, *, start_time: float) -> None:
-        target = str(area or "").strip()
-        active = self._active_state
-        if active is not None and (not target or active.area == target):
-            active.start_time = start_time
-            active.paused = False
-            active.pause_elapsed = None
-            active.loading = False
-
-    def mark_seeked(
-        self,
-        area: str,
-        *,
-        start_time: float,
-        paused: bool,
-        pause_elapsed: float | None,
+    async def sync_position(
+        self, queue: QueueManager, position: float, *, paused: bool = False,
     ) -> None:
-        target = str(area or "").strip()
+        """按原生音轨已播放的秒数更新进程内进度和网页播放器。"""
         active = self._active_state
-        if active is not None and (not target or active.area == target):
-            active.start_time = start_time
-            active.paused = paused
-            active.pause_elapsed = pause_elapsed
-            active.loading = False
+        if active is None or active.area != queue.area:
+            return
+        active.start_time = time.time() - position
+        self._host._play_start_time = active.start_time
+        active.loading = False
+        active.paused = paused
+        active.pause_elapsed = position if paused else None
+        try:
+            await queue.set_play_state(active.to_play_state())
+        except Exception as exc:
+            logger.debug("同步播放进度失败: %s", exc)
+        self._emit_state_changed(queue.area)
 
     async def clear_current_playback(self, area: str, queue: QueueManager) -> bool:
         """清除当前曲目和进度，保留待播队列。首次访问就断线时也要在恢复后清理旧键。
@@ -266,9 +238,16 @@ class PlaybackEngine:
             if isinstance(ended, asyncio.Event):
                 ended.clear()
             try:
-                connected_area = str(getattr(h, "_voice_channel_area", "") or "").strip()
-                if not connected_area:
-                    await h._release_idle_voice_browser()
+                connected_area = str(h._voice_channel_area or "").strip()
+                connected_channel = h._voice_channel_id
+                # 原生后端正常播完回到 joined，重连期间保留音轨，彻底断开才回到 idle。
+                if (
+                    connected_area and connected_channel and h.voice
+                    and await h.voice.service.get_state() == "idle"
+                ):
+                    logger.warning("语音连接已断开，保留待播队列")
+                    await h._reset_stale_voice_session(connected_area, expected_channel=connected_channel)
+                    continue
                 area = connected_area or h._resolve_background_area()
                 if not area:
                     try:
@@ -296,6 +275,18 @@ class PlaybackEngine:
                     if area:
                         queue = h._get_queue(area)
                         is_playing = await self.is_playing(queue=queue)
+
+                    # SDK 重连时保留音轨，实际播放进度会停在断线处。
+                    active = self._active_state
+                    if (
+                        is_playing and queue is not None and active is not None
+                        and active.area == area and not active.loading and not active.paused
+                    ):
+                        status = await h.voice.service.backend.get_status()
+                        if status["connected"] and status["state"] == "playing":
+                            position = status["currentTime"]
+                            if abs(time.time() - active.start_time - position) > _POSITION_DRIFT_SECONDS:
+                                await self.sync_position(queue, position)
 
                     if queue is not None and not is_playing:
                         finished_song = None
@@ -649,23 +640,7 @@ class PlaybackEngine:
                     if not h._playback_snapshot_is_current_locked(session):
                         return
                     self.notify_playing_state_started({"name": name, "platform": platform_name})
-                    h._play_start_time = time.time()
-                    if self._active_state is not None and self._active_state.area == area_id:
-                        self._active_state.start_time = h._play_start_time
-                        self._active_state.duration = h._play_duration
-                        self._active_state.loading = False
-                        self._active_state.paused = False
-                        self._active_state.pause_elapsed = None
-                    try:
-                        await q.set_play_state({
-                            "start_time": h._play_start_time,
-                            "duration": h._play_duration,
-                            "loading": False,
-                        })
-                        logger.info("音频实际开始播放，已校准 start_time: %s", name)
-                    except Exception as e:
-                        logger.debug("校准 start_time 写入 Redis 失败: %s", e)
-                    self._emit_state_changed(area_id)
+                    await self.sync_position(q, await voice.service.get_current_time())
 
                     if str(song_payload.get("song_id") or "").strip():
                         if play_uuid:
@@ -716,7 +691,6 @@ class PlaybackEngine:
                     url,
                     on_started=_on_audio_started,
                     headers=stream_headers,
-                    prefer_remote=platform_name == "netease",
                     platform_name=platform_name,
                     allow_retries=True,
                     should_play=_session_is_current,
@@ -758,7 +732,6 @@ class PlaybackEngine:
                                 new_url,
                                 on_started=_on_audio_started,
                                 headers=stream_headers,
-                                prefer_remote=platform_name == "netease",
                                 platform_name=platform_name,
                                 allow_retries=False,
                                 should_play=_session_is_current,

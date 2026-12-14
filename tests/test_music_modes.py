@@ -575,9 +575,8 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         """已在同一语音频道时不能再调用 _do_enter_voice/agora 重连，否则会断流。"""
         self.handler.voice = Mock()
         self.handler.voice.available = True
+        self.handler.voice.service.get_state = AsyncMock(return_value="playing")
         self.handler.sender = AsyncMock()
-        self.handler.sender.bot.channels.get_voice_channel_for_user.return_value = "voice-1"
-        # 服务端确认 bot 仍是该频道成员，这时才允许跳过重连
         self.handler.sender.bot.channels.get_voice_channel_for_user.return_value = "voice-1"
         self.handler._do_enter_voice = AsyncMock()
         self.handler.playback.is_playing = AsyncMock(return_value=True)
@@ -592,10 +591,26 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         self.handler._do_enter_voice.assert_not_called()
         self.handler.sender.send_message.assert_not_called()
 
+    async def test_rejoins_when_native_voice_disconnected_but_membership_remains(self) -> None:
+        self.handler.voice = Mock(available=True)
+        self.handler.voice.service.get_state = AsyncMock(return_value="idle")
+        self.handler.voice.service.leave = AsyncMock()
+        self.handler.sender = AsyncMock()
+        self.handler.sender.bot.channels.get_voice_channel_for_user.return_value = "voice-1"
+        self.handler.names = Mock()
+        self.handler._do_enter_voice = AsyncMock(return_value={"status": True})
+
+        result = await self.handler.enter_voice_channel("voice-1", "area-1")
+
+        self.assertTrue(result["status"])
+        self.handler.voice.service.leave.assert_awaited_once()
+        self.handler._do_enter_voice.assert_awaited_once_with("voice-1", "area-1")
+
     async def test_rejoins_when_server_dropped_the_membership(self) -> None:
         """服务端已不认 bot 是成员时必须重进，否则只有音频没有人。"""
         self.handler.voice = Mock()
         self.handler.voice.available = True
+        self.handler.voice.service.get_state = AsyncMock(return_value="joined")
         self.handler.voice.service.leave = AsyncMock()
         self.handler.sender = AsyncMock()
         self.handler.sender.bot.channels.get_voice_channel_for_user.return_value = "voice-1"
@@ -677,7 +692,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
         h._cleanup_stale_voice_membership = AsyncMock()
         h._restore_volume_from_redis = AsyncMock()
         h.voice = Mock(
-            available=True, is_playing=False, wait_for_warmup=AsyncMock(),
+            available=True, is_playing=False,
             service=Mock(join=AsyncMock(return_value="ok"), leave=AsyncMock()),
         )
         h.names = Mock(channel=Mock(return_value="A"))
@@ -688,7 +703,7 @@ class MusicModeTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await h.playback.is_playing(queue))
             self.assertTrue((await h.enter_voice_channel("vc-B", "area-2"))["busy"])
         h.voice.service.leave.assert_not_awaited()
-        h.playback.mark_resumed("area-1", start_time=time.time())
+        await h.playback.sync_position(queue, 0.0)
         changed: list[str] = []
         h.add_state_listener(changed.append)
         self.assertTrue((await h.enter_voice_channel("vc-B", "area-2"))["status"])

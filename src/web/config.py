@@ -88,7 +88,6 @@ CONFIG_FIELD_SCHEMA: dict[str, dict[str, dict]] = {
         "use_announcement_style": {"type": "bool", "default": False},
         "proxy": {"type": "str", "max_len": 300, "format": "proxy", "default": ""},
         "agora_app_id": {"type": "str", "max_len": 128, "default": "358eebceadb94c2a9fd91ecd7b341602"},
-        "agora_init_timeout": {"type": "int", "min": 10, "max": 7200, "default": 1800},
     },
     "netease": {
         "base_url": {"type": "str", "max_len": 300, "default": "http://localhost:3000"},
